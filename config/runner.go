@@ -112,7 +112,7 @@ func LoadRunner(path string) (Runner, error) {
 	if c := r.Codex; c != nil {
 		need(filepath.IsAbs(c.Socket) && filepath.IsAbs(c.MCPTokenFile), "codex.socket and codex.mcp_token_file (absolute or ~/)")
 	}
-	if r.Interval.Duration < 0 || (r.Claude != nil && r.Claude.EndGrace.Duration < 0) {
+	if r.Interval.Duration < 0 || (r.Claude != nil && r.Claude.EndGrace.Duration < 0) || (r.Proposer != nil && r.Proposer.Timeout.Duration < 0) {
 		errs = append(errs, errors.New("durations must not be negative"))
 	}
 	if errs != nil {

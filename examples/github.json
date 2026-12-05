@@ -2,7 +2,7 @@
   "watch": ["acme/shop", "acme/docs"],
   "write_scope": [
     {"repository": "acme/shop"},
-    {"repository": "acme/docs", "only_label": "e2e-test"}
+    {"repository": "acme/docs", "only_label": "automation"}
   ],
   "worker": "acme-bot",
   "owner_token_expires": "2030-01-31",

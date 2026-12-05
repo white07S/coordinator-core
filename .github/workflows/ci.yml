@@ -52,6 +52,10 @@ jobs:
           for i in 1 2 3 4; do /tmp/migrate TEST_DATABASE_URL_MIGRATIONS & done
           for job in $(jobs -p); do wait "$job"; done
           test "$(PGPASSWORD=ci-owner psql -h 127.0.0.1 -p 6433 -U coordinator_test_owner coordinator_test -Atc 'select count(*) from schema_migrations')" = "$(ls internal/store/migrations/*.sql | wc -l)"
+      - name: The README's configuration reference matches the schema
+        run: go test -run TestReadmeReferenceMatchesTheSchema ./config/
+      - name: The examples load (minimal and full)
+        run: go test -run TestExamplesLoad ./config/
       - name: Tests
         run: go test -race ./...
       - name: The leak scanner's own tests
