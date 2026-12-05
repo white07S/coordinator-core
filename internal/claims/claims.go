@@ -516,9 +516,13 @@ func (s *Service) OwnerLabel(repo, agent string) string {
 	return s.neutralLabel()
 }
 
+// NeutralLabel is the owner label of public claims. Except as a public claim's own, it is no
+// owner: claim_next, reconcile and its two-owners check all leave it out.
+func (s *Service) NeutralLabel() string { return s.neutralLabel() }
+
 // neutralLabel is the owner label of public claims.
 func (s *Service) neutralLabel() string {
-	if s.PublicOwnerLabel != "" {
+	if s != nil && s.PublicOwnerLabel != "" {
 		return s.PublicOwnerLabel
 	}
 	return "owner:agent"

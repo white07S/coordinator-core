@@ -73,7 +73,9 @@ there takes off the agent's own label, which `/assign` may have put on, so the i
 owner label; until that removal is delivered and mirrored the issue shows both, so the claiming
 agent's own label never counts as another owner on its public claim. Without an open claim the
 neutral label is nobody's: `claim_next` ignores it (an owner's edit that ends a claim may leave it
-behind), and no worker agent may be named so that it is its own label (checked at start).
+behind), and no agent that `/assign` or the dispatcher gives work to may be named so that it is
+its own label (checked at start); an agent registered by hand under such a name could not be
+assigned work.
 `/assign` still puts the agent's own label on: the maintainer's explicit request.
 
 **Writes to these fields converge; they do not replay.** An outbox row for a label or Status

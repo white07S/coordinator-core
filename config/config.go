@@ -349,6 +349,16 @@ type Dispatcher struct {
 	EndAfter   Duration `json:"end_after"`   // PR open and idle this long: ended (default 5m)
 }
 
+// AssignAgents is the agent /assign gives an issue to, by provider: the provider's dispatcher
+// worker, or the agent named after the provider where there is none.
+func (d Dispatcher) AssignAgents() map[string]string {
+	agents := map[string]string{"claude": "claude", "codex": "codex"}
+	for provider, w := range d.Workers {
+		agents[provider] = w.Agent
+	}
+	return agents
+}
+
 // DispatcherWorker is one provider's worker agent.
 type DispatcherWorker struct {
 	Agent string `json:"agent"`
@@ -546,15 +556,16 @@ func (c Config) check() error {
 		need(strings.HasPrefix(l, "owner:") && len(l) > len("owner:") && len(l) <= 50 && !strings.ContainsAny(l, ",\n"),
 			"tracker.github.public_owner_label (a label starting with \"owner:\", at most 50 characters)")
 	}
-	// The neutral label names no agent: no worker agent may have it as its own.
+	// The neutral label names no agent: no agent /assign or the dispatcher gives work to may have
+	// it as its own (it would read as nobody's).
 	neutral := c.Tracker.GitHub.PublicOwnerLabel
 	if neutral == "" {
 		neutral = "owner:agent"
 	}
-	for p, w := range c.Coordinator.Dispatcher.Workers {
-		if "owner:"+w.Agent == neutral {
-			errs = append(errs, fmt.Errorf("coordinator.dispatcher.workers.%s.agent: %q has the public owner label %q as its own; "+
-				"rename the agent or set tracker.github.public_owner_label", p, w.Agent, neutral))
+	for p, agent := range c.Coordinator.Dispatcher.AssignAgents() {
+		if "owner:"+agent == neutral {
+			errs = append(errs, fmt.Errorf("tracker.github.public_owner_label %q is the own label of %s's agent %q; "+
+				"choose another, or rename the agent (coordinator.dispatcher.workers.%s.agent)", neutral, p, agent, p))
 		}
 	}
 	if g := c.Tracker.GitHub; len(g.Public) > 0 {

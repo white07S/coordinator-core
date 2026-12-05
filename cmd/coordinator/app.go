@@ -134,11 +134,7 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 	prflow.Register(p, claimSvc)
 	// The owner's commands: /assign gives the issue to the provider's dispatcher worker,
 	// or to the provider's own agent where there is none.
-	agents := map[string]string{"claude": "claude", "codex": "codex"}
-	for provider, w := range dc.Workers {
-		agents[provider] = w.Agent
-	}
-	ownercmds.Register(p, &ownercmds.Handler{Claims: claimSvc, Owner: gh.Board.Login, Agents: agents})
+	ownercmds.Register(p, &ownercmds.Handler{Claims: claimSvc, Owner: gh.Board.Login, Agents: dc.AssignAgents()})
 	var rec *usage.Recorder
 	if cfg.Usage.Dir != "" {
 		rec = &usage.Recorder{Store: s, Source: usage.Dir{Path: cfg.Usage.Dir, Log: log},

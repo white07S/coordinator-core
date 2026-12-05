@@ -481,7 +481,8 @@ func (r *Reconciler) snapshot(ctx context.Context) ([]field, error) {
 				for _, l := range x.labels {
 					// The agent's own label on its public claim is not another owner: the claim takes it
 					// off (an /assign label), and until that is delivered and mirrored it is still there.
-					if strings.HasPrefix(l, "owner:") && l != label && l != "owner:"+x.agent {
+					// Nor is the neutral label of public claims anyone's.
+					if strings.HasPrefix(l, "owner:") && l != label && l != "owner:"+x.agent && l != r.Claims.NeutralLabel() {
 						others = append(others, l)
 					}
 				}
@@ -530,11 +531,12 @@ func (r *Reconciler) twoOwners(ctx context.Context) error {
 			return err
 		}
 		rows, err := tx.Query(ctx, `
-			select i.repo, i.number, array(select l from unnest(i.labels) l where l like 'owner:%' order by l)
+			select i.repo, i.number, array(select l from unnest(i.labels) l where l like 'owner:%' and l <> $2 order by l)
 			  from issues i
 			 where i.state = 'open' and not i.is_pr and i.repo = any($1)
-			   and (select count(*) from unnest(i.labels) l where l like 'owner:%') > 1
-			   and not exists (select 1 from claims c where c.repo = i.repo and c.issue = i.number and c.closed_at is null)`, r.Repos)
+			   -- the neutral label of public claims ($2) is nobody's
+			   and (select count(*) from unnest(i.labels) l where l like 'owner:%' and l <> $2) > 1
+			   and not exists (select 1 from claims c where c.repo = i.repo and c.issue = i.number and c.closed_at is null)`, r.Repos, r.Claims.NeutralLabel())
 		if err != nil {
 			return err
 		}

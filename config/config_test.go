@@ -552,7 +552,17 @@ func TestPublicOwnerLabelIsNoAgents(t *testing.T) {
 		break
 	}
 	b, _ := json.Marshal(doc)
-	if _, err := Load(write(t, string(b))); err == nil || !strings.Contains(err.Error(), `has the public owner label "owner:agent"`) {
+	if _, err := Load(write(t, string(b))); err == nil || !strings.Contains(err.Error(), `tracker.github.public_owner_label "owner:agent" is the own label of`) {
 		t.Fatalf("an agent named agent: %v", err)
+	}
+	// Without workers, /assign's agents are named after the providers.
+	base, _ = os.ReadFile("testdata/coordinator.json")
+	doc = map[string]any{}
+	_ = json.Unmarshal(base, &doc)
+	delete(doc["coordinator"].(map[string]any)["dispatcher"].(map[string]any), "workers")
+	doc["tracker"].(map[string]any)["github"].(map[string]any)["public_owner_label"] = "owner:claude"
+	b, _ = json.Marshal(doc)
+	if _, err := Load(write(t, string(b))); err == nil || !strings.Contains(err.Error(), `is the own label of claude's agent "claude"`) {
+		t.Fatalf("the label of /assign claude: %v", err)
 	}
 }

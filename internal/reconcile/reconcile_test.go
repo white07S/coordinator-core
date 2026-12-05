@@ -962,3 +962,56 @@ func TestPublicClaimOfAnAssignedIssue(t *testing.T) {
 		t.Fatal("the claim was released by its own removal of the /assign label")
 	}
 }
+
+// The neutral label of public claims is nobody's: beside a private claim it is no other owner
+// (the claim stays), and beside one assignment it is not a second owner (no comment).
+func TestNeutralLabelIsNoOwner(t *testing.T) {
+	w := newWorld(t)
+	a := w.agent()
+	n := w.issue("x")
+	if _, _, err := w.owner.AddLabels(context.Background(), github.Repo(w.repo), n, []string{"owner:agent"}); err != nil {
+		t.Fatal(err)
+	}
+	w.poll()
+	c := w.claimDelivered(a)
+	// Long settled: our write confirmed an hour ago, the claim as old.
+	exec(t, w.s, `update claims set opened_at = now() - interval '1 hour' where id = $1::uuid`, c.ID)
+	exec(t, w.s, `update field_writes set confirmed_at = now() - interval '1 hour', written_at = now() - interval '1 hour'`)
+	for range 2 {
+		w.round()
+		w.deliver()
+	}
+	if !w.open(c.ID) {
+		t.Fatal("a private claim was released for the neutral label beside it")
+	}
+	m := w.issue("y")
+	if _, _, err := w.owner.AddLabels(context.Background(), github.Repo(w.repo), m, []string{"owner:agent", "owner:" + a}); err != nil {
+		t.Fatal(err)
+	}
+	w.poll()
+	w.round()
+	w.deliver()
+	if got := w.comments(m, "nobody takes it"); got != 0 {
+		t.Fatalf("%d two-owners comments for the neutral label and one assignment", got)
+	}
+}
+
+// Upgrading with an open public claim made before: it carries the agent's own label; it goes on,
+// and reconcile adds the neutral label.
+func TestPublicClaimMadeBeforeTheUpgrade(t *testing.T) {
+	w := newWorld(t)
+	a := w.agent()
+	n := w.issue("x")
+	c := w.claimDelivered(a) // private then: owner:<a>
+	exec(t, w.s, `update claims set opened_at = now() - interval '1 hour' where id = $1::uuid`, c.ID)
+	exec(t, w.s, `update field_writes set confirmed_at = now() - interval '1 hour', written_at = now() - interval '1 hour'`)
+	w.claims.Public = func(string) bool { return true } // the upgrade
+	for range 3 {
+		w.round()
+		w.deliver()
+		w.poll()
+	}
+	if !w.open(c.ID) || !slices.Contains(w.labels(n), "owner:agent") {
+		t.Fatalf("open %v, labels %v", w.open(c.ID), w.labels(n))
+	}
+}
