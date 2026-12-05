@@ -39,6 +39,8 @@ func TestRunnerRefuses(t *testing.T) {
 		{"\n}\n", ",\n  \"proposer\": {\"command\": \"claude\", \"user\": \"#0\"}\n}\n"},
 		{"\n}\n", ",\n  \"proposer\": {\"command\": \"claude\", \"user\": \"" + me(t) + "\"}\n}\n"}, // the owner
 		{"\n}\n", ",\n  \"proposer\": {\"command\": \"claude\", \"user\": \"no-such-user-x\"}\n}\n"},
+		// A negative duration, the drafter's timeout too.
+		{`"interval": "15s"`, `"interval": "-15s"`},
 	} {
 		p := filepath.Join(t.TempDir(), "runner.json")
 		if err := os.WriteFile(p, []byte(strings.Replace(string(b), c.from, c.to, 1)), 0o600); err != nil {
@@ -56,4 +58,30 @@ func me(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return u.Username
+}
+
+// The drafter's timeout may not be negative: the same proposer with a positive one loads.
+func TestRunnerRefusesANegativeDrafterTimeout(t *testing.T) {
+	if _, err := user.Lookup("nobody"); err != nil {
+		t.Skip("no user nobody to stand in for the drafter")
+	}
+	b, err := os.ReadFile("testdata/runner.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	load := func(timeout string) error {
+		p := filepath.Join(t.TempDir(), "runner.json")
+		s := strings.Replace(string(b), "\n}\n", ",\n  \"proposer\": {\"command\": \"/usr/bin/claude\", \"user\": \"nobody\", \"timeout\": \""+timeout+"\"}\n}\n", 1)
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadRunner(p)
+		return err
+	}
+	if err := load("1m"); err != nil {
+		t.Fatalf("a positive timeout: %v", err)
+	}
+	if err := load("-1m"); err == nil || !strings.Contains(err.Error(), "durations must not be negative") {
+		t.Fatalf("a negative timeout: %v", err)
+	}
 }

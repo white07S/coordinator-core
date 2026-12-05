@@ -7,6 +7,7 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 - docs: the README's configuration reference lists every option of the service's and the
   runner's file, with its type, default, meaning and an example; CI checks that it names every option and no other.
+- config: the runner refuses a negative `proposer.timeout`, like its other durations.
 
 ## v0.1.0
 

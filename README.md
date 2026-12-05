@@ -126,7 +126,7 @@ is refused. `<provider>` is `claude` or `codex`; `[]` is an entry of a list.
 | `coordinator.budget.providers.<provider>.routine` | percent | required | routine work stops at this share of a window | `75` |
 | `coordinator.budget.providers.<provider>.urgent` | percent | required | urgent work stops at this share; at least `routine` | `95` |
 | `coordinator.budget.providers.<provider>.warn_unknown_after` | duration | none | a notice when no window has had a reading for this long | `"2h"` |
-| `coordinator.budget.providers.<provider>.orchestration.warn` | percent | none | reserved for the coordinator's own model use: checked (`routine ≤ warn ≤ stop ≤ 100`), not used yet | `75` |
+| `coordinator.budget.providers.<provider>.orchestration.warn` | percent | none | reserved for the coordinator's own model use: checked when `stop` is set (`routine ≤ warn ≤ stop ≤ 100`), not used yet | `75` |
 | `coordinator.budget.providers.<provider>.orchestration.stop` | percent | none | reserved, as `warn` | `85` |
 | `coordinator.auth.warn_before` | duration | required with `auth` (optional section) | a login's expiry is announced this long ahead | `"120h"` |
 | `coordinator.auth.stale_after` | duration | required with `auth` | a login check older than this is unknown | `"45m"` |
@@ -183,8 +183,8 @@ A path may start with `~/`, the runner's home.
 | `claude.mcp_token_file` | path | required with `claude` | the Claude worker agent's MCP token | `"~/.config/coordinator/mcp-claude-worker-token"` |
 | `claude.end_grace` | duration | `60s` | after `/exit`, a session still running is killed | `"60s"` |
 | `claude.review_dirs` | list of paths | none | folders a Claude reviewer may read besides its worktree (where the `rules.review` files are) | `["/etc/coordinator/rules"]` |
-| `codex.socket` | path | required with `codex` (optional section) | the Codex app-server daemon's socket | `"~/.codex/app-server-control/app-server-control.sock"` |
-| `codex.mcp_token_file` | path | required with `codex` | the Codex worker agent's MCP token | `"~/.config/coordinator/mcp-codex-worker-token"` |
+| `codex.socket` | absolute path or `~/` | required with `codex` (optional section) | the Codex app-server daemon's socket | `"~/.codex/app-server-control/app-server-control.sock"` |
+| `codex.mcp_token_file` | absolute path or `~/` | required with `codex` | the Codex worker agent's MCP token | `"~/.config/coordinator/mcp-codex-worker-token"` |
 | `proposer.command` | absolute path | required with `proposer` (optional section) | the drafter's Claude Code, for split proposals of size L issues | `"/home/drafter/.local/bin/claude"` |
 | `proposer.user` | Unix user | required with `proposer` | the drafter's own user (never root or the runner's), run through `sudo -n -u` | `"drafter"` |
 | `proposer.model` | model name | Claude Code's | the drafter's model | `"sonnet"` |
