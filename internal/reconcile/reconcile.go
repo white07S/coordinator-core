@@ -18,6 +18,7 @@ package reconcile
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -549,6 +550,11 @@ func (r *Reconciler) twoOwners(ctx context.Context) error {
 		}
 		for _, x := range found {
 			key := fmt.Sprintf("reconcile:owners:%s#%d:%s", x.repo, x.issue, strings.Join(x.owners, ","))
+			if r.Claims.IsPublic(x.repo) {
+				// The key is a hidden marker on the comment: the same set of owners, without their names.
+				sum := sha256.Sum256([]byte(strings.Join(x.owners, ",")))
+				key = fmt.Sprintf("reconcile:owners:%s#%d:%x", x.repo, x.issue, sum[:8])
+			}
 			if err := outbox.Enqueue(ctx, tx, outbox.Write{Repo: x.repo, Issue: x.issue, Key: key, Payload: outbox.Comment{
 				Body: r.ownersComment(x.repo, x.owners),
 			}}); err != nil {

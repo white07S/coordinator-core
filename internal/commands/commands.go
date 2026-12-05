@@ -249,7 +249,11 @@ func (h *Handler) apply(ctx context.Context, tx pgx.Tx, repo string, issue int, 
 		case claimID != "":
 			return fmt.Sprintf("`/assign %s`: `%s` is working on it; say `/release` first, then `/assign %s`.", cmd.Arg, h.Claims.Who(repo, claimAgent), cmd.Arg), nil
 		}
-		return fmt.Sprintf("`/assign %s`: assigned to `%s` (label `owner:%s`); it takes it before unassigned work.", cmd.Arg, h.Claims.Who(repo, agent), agent),
+		reply := fmt.Sprintf("`/assign %s`: assigned to `%s` (label `owner:%s`); it takes it before unassigned work.", cmd.Arg, agent, agent)
+		if h.Claims.IsPublic(repo) {
+			reply = fmt.Sprintf("`/assign %s`: assigned; it is taken before unassigned work.", cmd.Arg)
+		}
+		return reply,
 			outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: issue, Payload: outbox.LabelGroup{Prefix: "owner:", Value: "owner:" + agent}})
 	case "release":
 		if claimID == "" {
