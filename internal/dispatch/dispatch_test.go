@@ -161,7 +161,7 @@ func newWorld(t *testing.T) *world {
 	}
 	w.exec(`insert into agents (name, provider, token_hash) values ($1, 'claude', $2)`, w.worker, []byte(w.worker))
 	w.d = &Dispatcher{Enabled: true, Store: s, Claims: w.svc, Lease: lease, GitHub: w.pulls,
-		Models:  models.Policy{{Provider: "claude", Size: "L", Model: "opus", Effort: "max"}, {Provider: "claude", Model: "sonnet", Effort: "low"}},
+		Models:  models.Policy{{Provider: "claude", Size: "M", Model: "opus", Effort: "max"}, {Provider: "claude", Model: "sonnet", Effort: "low"}},
 		Workers: map[string]Worker{"claude": {Agent: w.worker}}, Incidents: &notify.Incidents{Notifier: w.rec}, Route: "ops"}
 	w.places(1, 1)
 	w.api = &API{Store: s, Claims: w.svc, Lease: lease, RunnerAgent: "runner", Enabled: true}
@@ -282,7 +282,7 @@ func (w *world) started() (string, Action) {
 // Concurrency holds; the runner's report makes the session running.
 func TestStartsWithinConcurrency(t *testing.T) {
 	w := newWorld(t)
-	w.issue(1, "L", "")
+	w.issue(1, "M", "")
 	w.issue(2, "S", "")
 	w.round()
 	resp := w.sync(SyncRequest{})

@@ -295,13 +295,32 @@ func (s *Service) claimNext(ctx context.Context, tx pgx.Tx, agent, sessionID str
 		}
 		if len(cands) < page {
 			if why == "" && g.prefersElsewhere != nil {
-				why = "nothing eligible: no issue in Todo that is unblocked, not human-only, and yours or unassigned for the " +
+				why = "nothing eligible: no issue in Todo that is unblocked, not human-only, not of Size L, not waiting for a " +
+					"maintainer (needs-template, possible-duplicate), and yours or unassigned for the " +
 					"grace period (issues that prefer " + *g.prefersElsewhere + " are left to it while it has budget)"
 			}
 			return nil, why, nil
 		}
 	}
 }
+
+// humanOnlySQL says the issue's body answers the form's "Who" with "human only": the last
+// "### Who" heading at the start of a line with its answer alone on a line below (an example
+// quoted earlier in the body does not count), as for Prefers.
+const humanOnlySQL = `coalesce((select m[1] from regexp_matches(i.body,
+	'^### Who[ \t\r]*\n(?:[ \t\r]*\n)*[ \t]*(agents may take it|human only)[ \t\r]*$', 'gn')
+	with ordinality r(m, k) order by k desc limit 1), '') = 'human only'`
+
+// blockedByBodySQL says the issue's body names, under the form's last "Blocked by" heading, an
+// issue (#12, or owner/name#12) that is not known to be closed: open, or not in the mirror (a
+// blocker that cannot be seen holds the issue rather than letting it through).
+const blockedByBodySQL = `exists (
+	select 1
+	  from (select m[1] as line from regexp_matches(i.body, '^### Blocked by[ \t\r]*\n(?:[ \t\r]*\n)*([^\n]*)', 'gn')
+	          with ordinality r(m, k) order by k desc limit 1) s,
+	       regexp_matches(s.line, '(?:^|[^A-Za-z0-9_./-])(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#([0-9]+)', 'g') ref
+	 where not exists (select 1 from issues bi where lower(bi.repo) = lower(coalesce(ref[1], i.repo))
+	                      and bi.number = ref[2]::int and bi.state = 'closed'))`
 
 // readySQL says an issue (i, its board item b) was moved to Todo with the owner's approval
 // (/ready, submit_task's ready), so it skips the grace. The mark counts for the move its
@@ -363,6 +382,15 @@ func (s *Service) candidates(ctx context.Context, tx pgx.Tx, agent string, offse
 		   and b.fields->'Status'->>'Name' = 'Todo'
 		   and not ('blocked' = any(i.labels))
 		   and not ('who:human-only' = any(i.labels))
+		   -- an issue made by hand is held to the form as one made through intake: never Size L
+		   -- (it is split), never while a maintainer has to look at its form or a possible
+		   -- duplicate, and its own "Who" and "Blocked by" answers count, not only the label and
+		   -- links that intake makes of them
+		   and coalesce(b.fields->'Size'->>'Name', '') <> 'L'
+		   and not ('needs-template' = any(i.labels))
+		   and not ('possible-duplicate' = any(i.labels))
+		   and not `+humanOnlySQL+`
+		   and not `+blockedByBodySQL+`
 		   -- one refactor of the weekly sweep in progress per repository
 		   and not (position('Refactor sweep fingerprint: ' in i.body) > 0 and exists (
 		         select 1 from claims r join issues ri on ri.repo = r.repo and ri.number = r.issue

@@ -967,3 +967,39 @@ func TestNeutralOwnerLabelIsNobodys(t *testing.T) {
 		t.Fatalf("b got %+v, want its own #2", c)
 	}
 }
+
+// An issue made by hand is held to the form: never Size L, never while it waits for a maintainer
+// (needs-template, possible-duplicate), and its body's own "Who" and "Blocked by" answers count.
+func TestHandMadeIssuesFollowTheForm(t *testing.T) {
+	w := newWorld(t)
+	a := w.agent("claude")
+	body := func(n int, b string) {
+		w.exec(`update issues set body = $3 where repo = $1 and number = $2`, w.repo, n, b)
+	}
+	w.issue(1, "Todo", old, 1)
+	w.exec(`update board_items set fields = jsonb_set(fields, '{Size}', '{"Name": "L"}') where repo = $1 and number = 1`, w.repo)
+	w.issue(2, "Todo", old, 2, "needs-template")
+	w.issue(3, "Todo", old, 3, "possible-duplicate")
+	w.issue(4, "Todo", old, 4)
+	body(4, "### Goal\n\nx\n\n### Who\n\nhuman only\n")
+	w.issue(5, "Todo", old, 5)
+	body(5, "### Blocked by\n\n#20, acme/elsewhere#3\n") // #20 open, the other not mirrored
+	w.issue(20, "Backlog", old, 20)
+	w.issue(6, "Todo", old, 6)
+	body(6, "### Blocked by\n\n#21\n") // #21 closed: free
+	w.issue(21, "Done", old, 21)
+	w.exec(`update issues set state = 'closed' where repo = $1 and number = 21`, w.repo)
+	w.issue(8, "Todo", old, 8)
+	body(8, "### Blocked by\n\nacme/elsewhere#3\n") // not in the mirror: held
+	w.issue(7, "Todo", old, 7)
+	body(7, "An example: ### Who human only\n\n### Who\n\nagents may take it\n\n### Blocked by\n\nnone\n")
+	var got []int
+	for range 5 {
+		if c := w.claim(a).Claim; c != nil {
+			got = append(got, c.Issue)
+		}
+	}
+	if fmt.Sprint(got) != "[6 7]" {
+		t.Fatalf("claimed %v, want [6 7]", got)
+	}
+}

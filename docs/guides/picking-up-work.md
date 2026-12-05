@@ -47,12 +47,14 @@ There are two ways in:
 For a hand-made issue, set the board fields yourself, and know which parts of the form are read
 from the text and which only from GitHub:
 
-| Read from the issue text | Read only from labels, links and the board |
+| Read from the issue text | Read from labels, links and the board |
 |---|---|
-| Prefers, Touches, Model, Type (for the model policy) | Who (the `who:human-only` label), Blocked by (GitHub "Blocked by" links), Size (the board field) |
+| Prefers, Touches, Model, Type (for the model policy); Who and Blocked by (below) | Who (the `who:human-only` label), Blocked by (GitHub "Blocked by" links), Size (the board field) |
 
-`needs-template` does not stop a claim by itself; keep such an issue out of Todo until it is
-fixed.
+Who and Blocked by count either way: an issue whose text answers "Who" with "human only", or
+whose "Blocked by" line names an issue (`#12`, `acme/other#40`) that is not known to be closed,
+is not taken, as with the label or the links. A blocker the coordinator does not mirror counts as
+open; write "none" when there is none.
 
 ## Backlog and Todo
 
@@ -104,7 +106,10 @@ open claim, and:
 | Not taken while | How to clear it |
 |---|---|
 | it has the label `blocked` | Close the blockers, or remove the "Blocked by" link. |
-| it has the label `who:human-only` | Remove the label. |
+| it has the label `who:human-only`, or its text answers "Who" with "human only" | Remove the label, or change the answer. |
+| its text's "Blocked by" names an issue not known to be closed | Close it, or change the line ("none"). |
+| its Size is L | Split it into sub-issues; the parts are taken. |
+| it has the label `needs-template` or `possible-duplicate` | Complete the form and remove the label; `/dup-ok` or `/dup-of #n`. |
 | it has an `owner:` label that is not the agent's (`owner:me`, another agent's) | Remove the label, or `/assign`. |
 | it has two `owner:` labels | Leave one; the coordinator comments once to ask. |
 | it is unassigned and within the grace | Wait, or `/ready` from Backlog. |
