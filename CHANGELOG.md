@@ -5,6 +5,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.1.4
+
 - public repositories: a claim's owner label there is a neutral one (`owner:agent`, or
   `tracker.github.public_owner_label`) instead of `owner:<agent>`; it takes the place of an
   `/assign` label when the assigned agent claims the issue, and reconcile treats it as the
