@@ -5,6 +5,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.1.5
+
 - go-live: `go-live on` runs the worker-token trial only in the written repositories that are not
   public, or in those named with `-trial-in owner/name,...`, and says which it skipped; with no
   repository left to try in, it refuses. Public repositories' rulesets are still checked.
