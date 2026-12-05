@@ -314,7 +314,7 @@ const handMadeSQL = `not exists (select 1 from intake n where n.repo = i.repo an
 // case): the answer under the last "### Who" heading at the start of a line (an example quoted
 // earlier does not count; an empty answer, "_No response_", is no restriction).
 const HumanOnlySQL = `(` + handMadeSQL + ` and coalesce((select lower(btrim(m[1], E' \t\r')) from regexp_matches(i.body,
-	'^### Who[ \t\r]*\n(?:[ \t\r]*\n)*([^\n]*)', 'gn')
+	'^### Who[ \t\r]*\n(?:[ \t\r]*\n)*((?!###)[^\n]*)', 'gn')
 	with ordinality r(m, k) order by k desc limit 1), '') = 'human only')`
 
 // OpenBodyBlockersSQL is the rows (repo, number) of the issues that the body of the issue i, made
@@ -326,7 +326,7 @@ const HumanOnlySQL = `(` + handMadeSQL + ` and coalesce((select lower(btrim(m[1]
 // most nine digits; a repository is matched as written.
 const OpenBodyBlockersSQL = `select r.brepo, r.bnum from (
 	select coalesce(ref[1], ref[3], i.repo) as brepo, coalesce(ref[2], ref[4])::int as bnum
-	  from (select m[1] as line from regexp_matches(i.body, '^### Blocked by[ \t\r]*\n(?:[ \t\r]*\n)*([^\n]*)', 'gn')
+	  from (select m[1] as line from regexp_matches(i.body, '^### Blocked by[ \t\r]*\n(?:[ \t\r]*\n)*((?!###)[^\n]*)', 'gn')
 	          with ordinality x(m, k) order by k desc limit 1) s,
 	       regexp_matches(s.line,
 	         '(?:^|[^A-Za-z0-9_./[-])(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#([0-9]{1,9})(?![0-9])' ||
@@ -334,8 +334,10 @@ const OpenBodyBlockersSQL = `select r.brepo, r.bnum from (
 	 where ` + handMadeSQL + `
 	   and not (r.brepo = i.repo and r.bnum = i.number) -- itself: no blocker
 	   and coalesce((select bi.state from issues bi where bi.repo = r.brepo and bi.number = r.bnum),
-	                (select 'closed' from dependencies d where d.blocker_repo = r.brepo and d.blocker_issue = r.bnum
-	                    and d.blocker_state = 'closed' limit 1),
+	                -- the freshest of what the blocker sweep saw of it, by any dependent
+	                (select nullif(d.blocker_state, 'unknown') from dependencies d
+	                  where d.blocker_repo = r.brepo and d.blocker_issue = r.bnum and d.blocker_state <> 'unknown'
+	                  order by d.blocker_updated_at desc nulls last limit 1),
 	                'open') <> 'closed'`
 
 // HeldByForm says why the form keeps an issue from being claimed, or "": Size L, a label that

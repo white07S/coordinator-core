@@ -1011,6 +1011,16 @@ func TestHandMadeIssuesFollowTheForm(t *testing.T) {
 	w.exec(`insert into requests (request_id, agent, method, result) values ($1::uuid, 'x', 'submit_task', '{}')`, req)
 	w.exec(`insert into intake (request_id, repo, task, creation_key, issue_number, followups_enqueued)
 		values ($2::uuid, $1, '{}', $1 || '-intake-13', 13, true)`, w.repo, req)
+	w.issue(14, "Todo", old, 14)
+	body(14, "### Who\n\n### Who\n\nhuman only\n") // an empty section does not hide the next
+	w.issue(15, "Todo", old, 15)
+	body(15, "### Blocked by\n\nacme/elsewhere#6\n") // seen closed once, open since: the newer counts
+	w.exec(`insert into dependencies (repo, issue, blocker_repo, blocker_issue, blocker_state, blocker_updated_at) values
+		($1, 101, 'acme/elsewhere', 6, 'closed', now() - interval '1 day'), ($1, 102, 'acme/elsewhere', 6, 'open', now())`, w.repo)
+	t.Cleanup(func() { // before the world's own cleanup: the intake row holds its outbox row
+		w.exec(`delete from intake where repo = $1`, w.repo)
+		w.exec(`delete from dependencies where repo = $1`, w.repo)
+	})
 	w.issue(7, "Todo", old, 7)
 	body(7, "An example: ### Who human only\n\n### Who\n\nagents may take it\n\n### Blocked by\n\nnone\n")
 	var got []int
