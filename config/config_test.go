@@ -438,3 +438,37 @@ func TestStatusThemeNeedsTheListener(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// A repositories file marks public repositories and who commits there; a public repository needs
+// that identity, and must be watched.
+func TestPublicRepositories(t *testing.T) {
+	base, err := os.ReadFile("testdata/coordinator.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := func(body string) {
+		t.Setenv(GitHubFileEnv, write(t, body))
+	}
+	const repos = `"repositories": {"shop": {"full_name": "acme/shop", "project": "Shop", "public": true},
+		"coordinator": {"full_name": "acme/coordinator", "project": "Coordinator"}}`
+	file(`{"watch": ["acme/coordinator", "acme/shop"], "write_scope": [{"repository": "acme/shop"}], "worker": "acme-bot",
+		"public_identity": {"name": "acme", "email": "1+acme@users.noreply.github.com"}, ` + repos + `}`)
+	c, err := Load(write(t, string(base)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := c.Tracker.GitHub
+	if !g.IsPublic("acme/shop") || !g.IsPublic("ACME/Shop") || g.IsPublic("acme/coordinator") ||
+		g.PublicIdentity == nil || g.PublicIdentity.Name != "acme" {
+		t.Fatalf("public %v identity %+v", g.Public, g.PublicIdentity)
+	}
+	file(`{"watch": ["acme/coordinator", "acme/shop"], "write_scope": [{"repository": "acme/shop"}], "worker": "acme-bot", ` + repos + `}`)
+	if _, err := Load(write(t, string(base))); err == nil || !strings.Contains(err.Error(), "tracker.github.public_identity") {
+		t.Fatalf("a public repository without an identity: %v", err)
+	}
+	file(`{"watch": ["acme/coordinator"], "write_scope": [], "worker": "acme-bot",
+		"public_identity": {"name": "acme", "email": "1+acme@users.noreply.github.com"}, ` + repos + `}`)
+	if _, err := Load(write(t, string(base))); err == nil || !strings.Contains(err.Error(), "acme/shop is not a watched repository") {
+		t.Fatalf("an unwatched public repository: %v", err)
+	}
+}

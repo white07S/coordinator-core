@@ -7,9 +7,15 @@ import (
 	"github.com/white07S/coordinator-core/internal/github"
 )
 
+// Rules are the rules named in a worker's prompt besides the repository's AGENTS.md: Work always
+// (config Rules.Work), Public in a public repository (config Rules.Public).
+type Rules struct {
+	Work, Public string
+}
+
 // Prompt is a worker's first message: the issue, its claim (already made for it), and the rules
-// it works by (rules: the deployment's, besides AGENTS.md; config Rules.Work).
-func Prompt(p Payload, rules, sessionID string) string {
+// it works by.
+func Prompt(p Payload, rules Rules, sessionID string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are %s, a worker session the coordinator started for %s#%d", p.Agent, p.Repo, p.Issue)
 	if p.Title != "" {
@@ -18,7 +24,8 @@ func Prompt(p Payload, rules, sessionID string) string {
 	fmt.Fprintf(&b, ". Your working directory is its worktree, on the branch %s; it already exists, do not make another.\n\n", p.Branch)
 	fmt.Fprintf(&b, "The claim is already yours: session_id %s, claim_id %s, fence %d. ", sessionID, p.ClaimID, p.Fence)
 	b.WriteString("Do not call claim_next.\n\n")
-	b.WriteString(workAs(rules, ":"))
+	b.WriteString(publicBlock(p, rules))
+	b.WriteString(workAs(rules.Work, ":"))
 	fmt.Fprintf(&b, "1. Read the issue: gh issue view %d --repo %s\n", p.Issue, p.Repo)
 	b.WriteString("2. Call the coordinator's heartbeat (MCP server `coordinator`) with your claim_id and fence every " +
 		"5 minutes until your pull request is open. If it is refused, stop at once. If it answers with wrap_up, " +
@@ -28,10 +35,17 @@ func Prompt(p Payload, rules, sessionID string) string {
 		"it: in this worktree (main as of your branch; search by what it does, not only by name), and in the other "+
 		"open pull requests of %s (gh pr list --repo %s; gh pr diff <n> --repo %s). Reuse or extend it rather than "+
 		"writing a second one; split a part out of a function rather than copying it.\n", p.Repo, p.Repo, p.Repo)
-	fmt.Fprintf(&b, "4. Commit with messages starting \"#%d: \", push the branch %s, and open the pull request: "+
-		"its description starts with \"Closes #%d\", then \"Agent: %s\", what changed and how it was tested, and a "+
-		"line \"Reused: \" naming what existing code you used or extended (or \"nothing that fits\").\n",
-		p.Issue, p.Branch, p.Issue, p.Agent)
+	if p.Public != nil {
+		fmt.Fprintf(&b, "4. Commit with messages \"<area>: <what changed>\" (#%d), push the branch %s, and open the pull "+
+			"request with the repository's template (.github/PULL_REQUEST_TEMPLATE.md): its description starts with "+
+			"\"Closes #%d\", and its Summary names what existing code you used or extended (or that nothing fit).\n",
+			p.Issue, p.Branch, p.Issue)
+	} else {
+		fmt.Fprintf(&b, "4. Commit with messages starting \"#%d: \", push the branch %s, and open the pull request: "+
+			"its description starts with \"Closes #%d\", then \"Agent: %s\", what changed and how it was tested, and a "+
+			"line \"Reused: \" naming what existing code you used or extended (or \"nothing that fits\").\n",
+			p.Issue, p.Branch, p.Issue, p.Agent)
+	}
 	b.WriteString("   If your change touches .github/workflows, GitHub refuses your push (your token may not change " +
 		"workflows): commit everything, do not push, and call handoff_push with your claim_id, fence, the commit " +
 		"(git rev-parse HEAD) and the files (git diff --no-renames --name-only origin/main...HEAD). A maintainer pushes it and opens the " +
@@ -45,7 +59,7 @@ func Prompt(p Payload, rules, sessionID string) string {
 
 // FixPrompt is the first message of a session restarted to fix a pull request after a review
 // with changes requested: the review's comments, oldest first, within a size the prompt can hold.
-func FixPrompt(p Payload, rules string, pull int, review []github.Feedback) string {
+func FixPrompt(p Payload, rules Rules, pull int, review []github.Feedback) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are %s, restarted by the coordinator for %s#%d", p.Agent, p.Repo, p.Issue)
 	if p.Title != "" {
@@ -93,7 +107,8 @@ func FixPrompt(p Payload, rules string, pull int, review []github.Feedback) stri
 	}
 	fmt.Fprintf(&b, "The whole conversation: gh pr view %d --repo %s --comments; the comments on lines: "+
 		"gh api repos/%s/pulls/%d/comments\n\n", pull, p.Repo, p.Repo, pull)
-	b.WriteString(workAs(rules, ", for changes requested:"))
+	b.WriteString(publicBlock(p, rules))
+	b.WriteString(workAs(rules.Work, ", for changes requested:"))
 	fmt.Fprintf(&b, "1. Fix what the review asks on this branch, with commits starting \"#%d: \", and push. Do not "+
 		"open another pull request. If the pull request conflicts with its base (`gh pr view %d --repo %s --json "+
 		"mergeable,baseRefName`), first merge the base in (`git fetch origin && git merge origin/<baseRefName>`, "+
@@ -112,7 +127,7 @@ func FixPrompt(p Payload, rules string, pull int, review []github.Feedback) stri
 
 // ConflictPrompt is the first message of a session that resolves its pull request's conflicts
 // with the base after another merge.
-func ConflictPrompt(p Payload, rules string, pull int) string {
+func ConflictPrompt(p Payload, rules Rules, pull int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are %s, restarted by the coordinator for %s#%d", p.Agent, p.Repo, p.Issue)
 	if p.Title != "" {
@@ -121,7 +136,8 @@ func ConflictPrompt(p Payload, rules string, pull int) string {
 	fmt.Fprintf(&b, ": your pull request #%d now conflicts with its base branch, after another pull request was "+
 		"merged. Your working directory is its worktree, on the branch %s, as you left it; do not make another.\n\n",
 		pull, p.Branch)
-	b.WriteString(workAs(rules, ":"))
+	b.WriteString(publicBlock(p, rules))
+	b.WriteString(workAs(rules.Work, ":"))
 	fmt.Fprintf(&b, "1. Find the pull request's base branch (`gh pr view %d --repo %s --json baseRefName`), then fetch "+
 		"and merge it into this branch (`git fetch origin && git merge origin/<baseRefName>`; never rebase or "+
 		"force-push: the pull request's history stays). Resolve each conflict keeping what both sides meant: the "+
@@ -142,7 +158,7 @@ func indent(s string) string {
 
 // ResumePrompt is the first message of a session that takes up a claim paused for urgent work:
 // the worker's prompt, after a word on where the work stands.
-func ResumePrompt(p Payload, rules, sessionID string) string {
+func ResumePrompt(p Payload, rules Rules, sessionID string) string {
 	return "This work was paused to make room for an urgent issue, and is now resumed. The worktree holds what " +
 		"was done so far, committed or not (git status, git log); the branch may have been pushed. Read the issue " +
 		"again, see where the work stands, and go on from there.\n\n" + Prompt(p, rules, sessionID)
@@ -154,4 +170,25 @@ func workAs(rules, then string) string {
 		return "Work as the repository's AGENTS.md says" + then + "\n"
 	}
 	return "Work as " + rules + " says" + then + "\n"
+}
+
+// publicBlock tells a session in a public repository that everything it writes there is public,
+// and how to write it; nothing outside one.
+func publicBlock(p Payload, rules Rules) string {
+	if p.Public == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("PUBLIC REPOSITORY: everything you write in " + p.Repo + " is public: code, tests, comments, commit " +
+		"messages, branch names, the pull request and anything you post. Write it for strangers who use this project, " +
+		"in the project's own terms: name nothing of the deployment you run in (its hosts, paths, accounts, " +
+		"configuration values, data or history), no private links, and no tool or session credits: no " +
+		"Co-Authored-By, no session links, no agent or worker names. Your commits are made as " +
+		p.Public.Name + " <" + p.Public.Email + ">; do not change that.")
+	if rules.Public != "" {
+		b.WriteString(" Write as " + rules.Public + " says.")
+	}
+	b.WriteString(" A need that is specific to one deployment becomes a configuration option or an extension point " +
+		"with a neutral default.\n\n")
+	return b.String()
 }

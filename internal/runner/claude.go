@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/white07S/coordinator-core/internal/dispatch"
 )
 
 // Claude runs Claude Code workers in tmux, with remote control: an interactive
@@ -137,7 +140,12 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Handle, error) {
 		if err != nil {
 			return nil, fmt.Errorf("the worker's MCP token: %w", err)
 		}
-		settings["env"] = WorkerEnv(gh)
+		settings["env"] = PublicEnv(WorkerEnv(gh), s.Payload.Public)
+		if s.Payload.Public != nil {
+			// Nothing of the tool in a public repository's commits and pull requests.
+			settings["includeCoAuthoredBy"] = false
+			settings["attribution"] = map[string]string{"commit": "", "pr": ""}
+		}
 		mcp = map[string]any{"mcpServers": map[string]any{"coordinator": map[string]any{
 			"type": "http", "url": c.MCPURL, "headers": map[string]string{"Authorization": "Bearer " + token}}}}
 		secrets = append(secrets, gh, token)
@@ -369,4 +377,16 @@ func WorkerEnv(githubToken string) map[string]string {
 		"GIT_CONFIG_KEY_2":   "credential.https://github.com.helper",
 		"GIT_CONFIG_VALUE_2": "!gh auth git-credential",
 	}
+}
+
+// PublicEnv is env with, in a public repository, its commits made as the public identity (author
+// and committer), whatever the user's git configuration says.
+func PublicEnv(env map[string]string, id *dispatch.Identity) map[string]string {
+	if id == nil {
+		return env
+	}
+	out := maps.Clone(env)
+	out["GIT_AUTHOR_NAME"], out["GIT_AUTHOR_EMAIL"] = id.Name, id.Email
+	out["GIT_COMMITTER_NAME"], out["GIT_COMMITTER_EMAIL"] = id.Name, id.Email
+	return out
 }

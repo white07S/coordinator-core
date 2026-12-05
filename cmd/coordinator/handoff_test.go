@@ -63,6 +63,24 @@ func TestPushHandoff(t *testing.T) {
 	}
 }
 
+// In a public repository the pull request names no agent.
+func TestPushHandoffInAPublicRepository(t *testing.T) {
+	f := &fakeGit{head: handed, files: ".github/workflows/ci.yml\n"}
+	h := handoff{repo: "o/r", issue: 37, agent: "claude-worker", branch: "37-x-f1-abc", sha: handed, title: "x", public: true}
+	if _, err := pushHandoff(context.Background(), f.run, "/home/x/r", h); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range f.calls {
+		if c[0] == "gh" {
+			if body := c[len(c)-1]; !strings.HasPrefix(body, "Closes #37\n\nA maintainer pushed") || strings.Contains(body, "claude-worker") {
+				t.Fatalf("body %q", body)
+			}
+			return
+		}
+	}
+	t.Fatal("no pull request opened")
+}
+
 // Nothing is pushed when the branch moved since the hand-off, or its change touches no workflow.
 func TestPushHandoffRefused(t *testing.T) {
 	h := handoff{repo: "o/r", issue: 37, agent: "a", branch: "b", sha: handed}

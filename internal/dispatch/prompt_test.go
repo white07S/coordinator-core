@@ -9,7 +9,7 @@ import (
 // description with Closes, Agent and Reused.
 func TestPrompt(t *testing.T) {
 	p := Prompt(Payload{Agent: "claude-worker", Repo: "acme/coordinator", Issue: 85, Title: "x", Branch: "85-x",
-		ClaimID: "c1", Fence: 7}, `rules.md ("Through the coordinator")`, "s1")
+		ClaimID: "c1", Fence: 7}, Rules{Work: `rules.md ("Through the coordinator")`}, "s1")
 	for _, want := range []string{"claim_id c1, fence 7", "Do not call claim_next", "look for one that already does the job",
 		"gh pr list --repo acme/coordinator", "gh pr diff <n> --repo acme/coordinator", "split a part out of a function rather than copying it",
 		`"Closes #85"`, `"Agent: claude-worker"`, `"Reused: "`, "Never call end_session",
@@ -22,8 +22,36 @@ func TestPrompt(t *testing.T) {
 
 // Without rules besides AGENTS.md, a worker works by the repository's AGENTS.md alone.
 func TestPromptWithoutRules(t *testing.T) {
-	p := Prompt(Payload{Agent: "claude-worker", Repo: "acme/coordinator", Issue: 85, Branch: "85-x"}, "", "s1")
+	p := Prompt(Payload{Agent: "claude-worker", Repo: "acme/coordinator", Issue: 85, Branch: "85-x"}, Rules{}, "s1")
 	if !strings.Contains(p, "Work as the repository's AGENTS.md says:\n") {
 		t.Errorf("prompt:\n%s", p)
+	}
+}
+
+// In a public repository the worker is told that everything it writes is public, who its commits
+// are by, and the public rules; its pull request follows the repository's template, with no
+// agent line. Elsewhere nothing of that.
+func TestPromptInAPublicRepository(t *testing.T) {
+	pub := Payload{Agent: "claude-worker", Repo: "acme/lib-core", Issue: 4, Branch: "4-x", ClaimID: "c1", Fence: 1,
+		Public: &Identity{Name: "acme", Email: "1+acme@users.noreply.github.com"}}
+	p := Prompt(pub, Rules{Work: "WORK.md", Public: "PUBLIC.md"}, "s1")
+	for _, want := range []string{"PUBLIC REPOSITORY", "acme <1+acme@users.noreply.github.com>", "Write as PUBLIC.md says",
+		"no tool or session credits", "PULL_REQUEST_TEMPLATE.md", `"Closes #4"`} {
+		if !strings.Contains(p, want) {
+			t.Errorf("public prompt lacks %q:\n%s", want, p)
+		}
+	}
+	if strings.Contains(p, "Agent: claude-worker") {
+		t.Errorf("public prompt asks for an agent line:\n%s", p)
+	}
+	for _, f := range []string{FixPrompt(pub, Rules{Public: "PUBLIC.md"}, 9, nil), ConflictPrompt(pub, Rules{Public: "PUBLIC.md"}, 9)} {
+		if !strings.Contains(f, "PUBLIC REPOSITORY") {
+			t.Errorf("a later round lacks the public block:\n%s", f)
+		}
+	}
+	private := pub
+	private.Public = nil
+	if p := Prompt(private, Rules{Work: "WORK.md", Public: "PUBLIC.md"}, "s1"); strings.Contains(p, "PUBLIC") || !strings.Contains(p, "Agent: claude-worker") {
+		t.Errorf("a private repository's prompt:\n%s", p)
 	}
 }

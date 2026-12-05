@@ -866,3 +866,15 @@ func TestPromptRules(t *testing.T) {
 		t.Errorf("prompt:\n%s", p)
 	}
 }
+
+// In a public repository the reviewer gets the public rules too, and is told to apply item 8.
+func TestPromptRulesInAPublicRepository(t *testing.T) {
+	p := Prompt(Input{Repo: "acme/lib-core", Pull: 3, Round: 1, Head: "abc", Base: "main", Spec: "s",
+		Rules: []string{"~/rules/A.md"}, Public: true, PublicRules: "~/rules/PUBLIC.md"})
+	if !strings.Contains(p, "; ~/rules/A.md; ~/rules/PUBLIC.md.\n") || !strings.Contains(p, "This repository is PUBLIC") {
+		t.Errorf("prompt:\n%s", p)
+	}
+	if p := Prompt(Input{Repo: "acme/shop", Pull: 3, Round: 1, Head: "abc", Base: "main", Spec: "s", PublicRules: "~/rules/PUBLIC.md"}); strings.Contains(p, "This repository is PUBLIC") || strings.Contains(p, "PUBLIC.md") {
+		t.Errorf("a private repository's prompt:\n%s", p)
+	}
+}

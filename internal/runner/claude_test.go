@@ -210,3 +210,36 @@ func TestClaudeTmuxSocket(t *testing.T) {
 		t.Fatalf("only %d tmux calls: %q", n, f.calls)
 	}
 }
+
+// In a public repository a worker commits as the public identity, and Claude Code adds no
+// attribution of its own; elsewhere neither.
+func TestClaudeStartInAPublicRepository(t *testing.T) {
+	settings := func(public *dispatch.Identity) map[string]any {
+		f := &fakeRun{}
+		c := claude(t, f)
+		p := spec
+		p.Payload.Public = public
+		if _, err := c.Start(context.Background(), p); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(c.StateDir, "sessions", p.SessionID, "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s map[string]any
+		if err := json.Unmarshal(b, &s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := settings(&dispatch.Identity{Name: "acme", Email: "1+acme@users.noreply.github.com"})
+	env := s["env"].(map[string]any)
+	if env["GIT_AUTHOR_NAME"] != "acme" || env["GIT_COMMITTER_EMAIL"] != "1+acme@users.noreply.github.com" ||
+		s["includeCoAuthoredBy"] != false || s["attribution"] == nil || env["GH_TOKEN"] != "gh-secret" {
+		t.Fatalf("public settings %v", s)
+	}
+	s = settings(nil)
+	if env := s["env"].(map[string]any); env["GIT_AUTHOR_NAME"] != nil || s["attribution"] != nil {
+		t.Fatalf("private settings %v", s)
+	}
+}

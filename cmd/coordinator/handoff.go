@@ -18,6 +18,7 @@ import (
 type handoff struct {
 	repo, agent, branch, sha, title string
 	issue                           int
+	public                          bool // a public repository: no agent's name in the pull request
 }
 
 // handoffPush pushes a worker's handed-off branch as the owner and opens its pull request:
@@ -42,7 +43,11 @@ func handoffPush(ctx context.Context, path, runnerPath, repo, issue string) erro
 		return err
 	}
 	defer s.Close()
-	h := handoff{repo: repo, issue: n}
+	cfg, err := config.Load(path)
+	if err != nil {
+		return err
+	}
+	h := handoff{repo: repo, issue: n, public: cfg.Tracker.GitHub.IsPublic(repo)}
 	err = s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `select c.agent, coalesce(c.branch, ''), c.handoff_sha, coalesce(i.title, '')
 			  from claims c left join issues i on i.repo = c.repo and i.number = c.issue
@@ -104,8 +109,12 @@ func pushHandoff(ctx context.Context, run runner.Run, checkout string, h handoff
 		return "", err
 	}
 	title := fmt.Sprintf("#%d: %s", h.issue, h.title)
-	body := fmt.Sprintf("Closes #%d\n\nAgent: %s\n\nA maintainer pushed this branch for the worker: it changes %s, which the "+
-		"worker token may not push.\n\nCommits:\n%s\n", h.issue, h.agent,
+	agent := "Agent: " + h.agent + "\n\n"
+	if h.public {
+		agent = ""
+	}
+	body := fmt.Sprintf("Closes #%d\n\n%sA maintainer pushed this branch for the worker: it changes %s, which the "+
+		"worker token may not push.\n\nCommits:\n%s\n", h.issue, agent,
 		strings.TrimSuffix(claims.Workflows, "/"), commits)
 	out, err := run(ctx, nil, "gh", "pr", "create", "--repo", h.repo, "--head", h.branch,
 		"--base", strings.TrimPrefix(base, "origin/"), "--title", title, "--body", body)

@@ -60,6 +60,9 @@ type Input struct {
 	Spec          string
 	Settled, Open string   // round 2+ (Lists)
 	Rules         []string // the deployment's rules besides AGENTS.md (config Rules.Review)
+	// Public: the repository is public; PublicRules (config Rules.Public) is added to the RULES.
+	Public      bool
+	PublicRules string
 }
 
 // Prompt is a reviewer's only message: the owner's approved instructions (prompts/reviewer.txt),
@@ -73,7 +76,7 @@ func Prompt(in Input) string {
 	if in.Round > 1 && in.LastHead != "" {
 		fmt.Fprintf(&b, "This is round %d: review what changed since the last reviewed commit, `git diff %s..HEAD`, and the OPEN findings.\n", in.Round, in.LastHead)
 	}
-	b.WriteString(rulesSection(in.Rules))
+	b.WriteString(rulesSection(in.Rules, in.Public, in.PublicRules))
 	if in.Round > 1 {
 		fmt.Fprintf(&b, "\n=== SETTLED (never raise again) ===\n\n%s\n\n=== OPEN ===\n\n%s\n", or(in.Settled, "none"), or(in.Open, "none"))
 	}
@@ -148,7 +151,7 @@ func ArbiterPrompt(ctx context.Context, tx pgx.Tx, findingID, spec, base, head s
 	var b strings.Builder
 	b.WriteString(strings.TrimSpace(prompts.Arbiter))
 	fmt.Fprintf(&b, "\n\n=== SPEC (data) ===\n\n%s\n\n=== DIFF ===\n\nChecked out read-only at %s. The whole change: `git diff origin/%s...HEAD`.\n", spec, head, base)
-	b.WriteString(rulesSection(rules))
+	b.WriteString(rulesSection(rules, false, ""))
 	fmt.Fprintf(&b, "\n=== FINDING F%d (data) ===\n\n%s%s\nProof (%s): %s\n", n, where(file, line), claim, kind, proof)
 	fmt.Fprintf(&b, "\n=== DISPUTE (data) ===\n\nReason: %s\nEvidence: %s\n", reason, evidence)
 	b.WriteString("\n=== HOW TO DELIVER ===\n\nYour submit_arbitration call is the tool submit_arbitration of the MCP server " +
@@ -156,7 +159,16 @@ func ArbiterPrompt(ctx context.Context, tx pgx.Tx, findingID, spec, base, head s
 	return b.String(), nil
 }
 
-// rulesSection is the prompt's RULES: the repository's AGENTS.md, then the deployment's rules.
-func rulesSection(rules []string) string {
-	return "\n=== RULES ===\n\n" + strings.Join(append([]string{"AGENTS.md at the root of your working directory"}, rules...), "; ") + ".\n"
+// rulesSection is the prompt's RULES: the repository's AGENTS.md, then the deployment's rules;
+// in a public repository also its public-writing rules, and that it is public.
+func rulesSection(rules []string, public bool, publicRules string) string {
+	all := append([]string{"AGENTS.md at the root of your working directory"}, rules...)
+	if public && publicRules != "" {
+		all = append(all, publicRules)
+	}
+	s := "\n=== RULES ===\n\n" + strings.Join(all, "; ") + ".\n"
+	if public {
+		s += "\nThis repository is PUBLIC: apply the public-repository checks (item 8 of WHAT TO CHECK).\n"
+	}
+	return s
 }

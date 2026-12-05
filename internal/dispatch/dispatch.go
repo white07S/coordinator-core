@@ -50,9 +50,35 @@ type Payload struct {
 	ClaimID  string `json:"claim_id,omitempty"`
 	Fence    int64  `json:"fence,omitempty"`
 	Prompt   string `json:"prompt,omitempty"`
+	// Public: the repository is public; its commits are by this identity, with no tool's
+	// attribution.
+	Public *Identity `json:"public,omitempty"`
 	// Review: a review session in a detached worktree of the pull request's head, with
 	// no claim and no branch.
 	Review *ReviewSpec `json:"review,omitempty"`
+}
+
+// Identity is a git author.
+type Identity struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+// publicIdentity is the identity a session in repo commits as, nil outside a public repository.
+func (d *Dispatcher) publicIdentity(repo string) *Identity {
+	if d.Public == nil || d.PublicIdentity == nil || !d.Public(repo) {
+		return nil
+	}
+	return d.PublicIdentity
+}
+
+// rules are the rules named in a worker's prompt for repo.
+func (d *Dispatcher) rules(repo string) Rules {
+	r := Rules{Work: d.WorkRules}
+	if d.publicIdentity(repo) != nil {
+		r.Public = d.PublicRules
+	}
+	return r
 }
 
 // GitHubReads is what the dispatcher reads from GitHub (github.Client): the open pull requests
@@ -84,11 +110,16 @@ type Dispatcher struct {
 	Models  models.Policy
 	// ReviewModels: what reviews and arbitrations run on, whatever the issue; empty: Models.
 	ReviewModels models.Policy
-	// WorkRules and ReviewRules: the rules named in the prompts besides AGENTS.md (config Rules).
+	// WorkRules and ReviewRules: the rules named in the prompts besides AGENTS.md (config Rules);
+	// PublicRules too, in a public repository's sessions.
 	WorkRules   string
 	ReviewRules []string
-	Workers     map[string]Worker // by provider
-	Places      Places            // how many sessions run at once, per repository and on the machine
+	PublicRules string
+	// Public says whether a repository is public; PublicIdentity is who commits there.
+	Public         func(repo string) bool
+	PublicIdentity *Identity
+	Workers        map[string]Worker // by provider
+	Places         Places            // how many sessions run at once, per repository and on the machine
 	// IdleNotice: a working session idle this long without a pull request is a notice to the
 	// owner (it may be waiting for an answer). EndAfter: a session whose pull request is open,
 	// idle this long, is ended.
@@ -492,17 +523,18 @@ func (d *Dispatcher) queueStart(ctx context.Context, tx pgx.Tx, sid string, revi
 		return err
 	}
 	p.Model, p.Effort = choice.Model, choice.Effort
+	p.Public = d.publicIdentity(p.Repo)
 	p.Worktree = fmt.Sprintf("%s-%d", p.Repo[strings.LastIndex(p.Repo, "/")+1:], p.Issue)
 	p.Remote = fmt.Sprintf("%s#%d", p.Repo[strings.LastIndex(p.Repo, "/")+1:], p.Issue)
 	switch {
 	case state == "review" && pull != nil && reason == "conflict":
-		p.Prompt = ConflictPrompt(p, d.WorkRules, *pull)
+		p.Prompt = ConflictPrompt(p, d.rules(p.Repo), *pull)
 	case state == "review" && pull != nil:
-		p.Prompt = FixPrompt(p, d.WorkRules, *pull, review)
+		p.Prompt = FixPrompt(p, d.rules(p.Repo), *pull, review)
 	case paused:
-		p.Prompt = ResumePrompt(p, d.WorkRules, sid)
+		p.Prompt = ResumePrompt(p, d.rules(p.Repo), sid)
 	default:
-		p.Prompt = Prompt(p, d.WorkRules, sid)
+		p.Prompt = Prompt(p, d.rules(p.Repo), sid)
 	}
 	if _, err := tx.Exec(ctx, `update sessions set repo = $2, issue = $3, worktree = $4, remote_name = $5 where id = $1::uuid`,
 		sid, p.Repo, p.Issue, p.Worktree, p.Remote); err != nil {

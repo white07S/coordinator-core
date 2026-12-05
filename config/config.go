@@ -162,9 +162,28 @@ type GitHub struct {
 	// Workers is how many worker sessions of each provider run at once in a repository it writes:
 	// the repositories file's `workers` (or given here with no file). A write
 	// repository with none gets DefaultWorkers.
-	Workers      map[string]map[string]int `json:"workers,omitempty"`
-	PollInterval Duration                  `json:"poll_interval"`
-	Board        board.IDs                 `json:"board"`
+	Workers map[string]map[string]int `json:"workers,omitempty"`
+	// Public are the repositories whose everything (issues, pull requests, reviews, commits) is
+	// public: their sessions are told so, and commit as PublicIdentity. From the repositories
+	// file's `public` (or given here with no file).
+	Public []string `json:"public,omitempty"`
+	// PublicIdentity is who commits in a public repository (a name and an address, e.g. a
+	// GitHub noreply address); required with Public. From the repositories file's
+	// `public_identity` (or given here with no file).
+	PublicIdentity *Identity `json:"public_identity,omitempty"`
+	PollInterval   Duration  `json:"poll_interval"`
+	Board          board.IDs `json:"board"`
+}
+
+// Identity is a git author: a name and an email address.
+type Identity struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+// IsPublic says whether a repository is public (Public).
+func (g GitHub) IsPublic(repo string) bool {
+	return slices.ContainsFunc(g.Public, func(r string) bool { return strings.EqualFold(r, repo) })
 }
 
 // ScopeRule lets the coordinator write to a repository; with OnlyLabel, only to the issues it
@@ -289,6 +308,9 @@ func (g GitHub) RepoWorkers() map[string]map[string]int {
 type Rules struct {
 	Work   string   `json:"work"`
 	Review []string `json:"review"`
+	// Public is named, besides the others, to sessions in a public repository: how to write
+	// what everyone can read.
+	Public string `json:"public"`
 }
 
 type Dispatcher struct {
@@ -379,8 +401,8 @@ func (g *GitHub) loadRepositories() error {
 	if g.RepositoriesFile == "" {
 		return nil
 	}
-	if g.Repositories != nil || g.WriteScope != nil {
-		return errors.New("tracker.github: repositories_file, or repositories and write_scope, not both")
+	if g.Repositories != nil || g.WriteScope != nil || g.Public != nil || g.PublicIdentity != nil {
+		return errors.New("tracker.github: repositories_file, or repositories, write_scope, public and public_identity, not both")
 	}
 	path := g.RepositoriesFile
 	if p := os.Getenv(GitHubFileEnv); p != "" && testing.Testing() {
@@ -395,10 +417,12 @@ func (g *GitHub) loadRepositories() error {
 		WriteScope json.RawMessage `json:"write_scope"`
 		Worker     string          `json:"worker"`
 		OwnerToken string          `json:"owner_token_expires"`
+		Identity   *Identity       `json:"public_identity"`
 		Repos      map[string]struct {
 			FullName string         `json:"full_name"`
 			Project  string         `json:"project"`
 			Workers  map[string]int `json:"workers"`
+			Public   bool           `json:"public"`
 		} `json:"repositories"`
 	}
 	if err := json.Unmarshal(b, &f); err != nil {
@@ -424,12 +448,19 @@ func (g *GitHub) loadRepositories() error {
 		if r.FullName != "" && r.Project != "" {
 			g.Board.Projects[r.FullName] = r.Project
 		}
+		if r.FullName != "" && r.Public {
+			g.Public = append(g.Public, r.FullName)
+		}
 		if r.FullName != "" && r.Workers != nil {
 			if g.Workers == nil {
 				g.Workers = map[string]map[string]int{}
 			}
 			g.Workers[r.FullName] = r.Workers
 		}
+	}
+	slices.Sort(g.Public)
+	if f.Identity != nil && f.Identity.Name != "" {
+		g.PublicIdentity = f.Identity
 	}
 	g.Repositories, g.WriteScope, g.Worker = f.Watch, &scope, f.Worker
 	return nil
@@ -496,6 +527,15 @@ func (c Config) check() error {
 	}
 	need(c.Tracker.GitHub.TokenFile != "" || c.Tracker.GitHub.TokenEnv != "", "tracker.github.token_env or token_file")
 	need(len(c.Tracker.GitHub.Repositories) > 0, "tracker.github.repositories")
+	if g := c.Tracker.GitHub; len(g.Public) > 0 {
+		need(g.PublicIdentity != nil && g.PublicIdentity.Name != "" && strings.Contains(g.PublicIdentity.Email, "@"),
+			"tracker.github.public_identity (a name and an email address, for the public repositories' commits)")
+		for _, r := range g.Public {
+			if !slices.ContainsFunc(g.Repositories, func(w string) bool { return strings.EqualFold(w, r) }) {
+				errs = append(errs, fmt.Errorf("tracker.github.public: %s is not a watched repository", r))
+			}
+		}
+	}
 	b := c.Tracker.GitHub.Board
 	need(b.ProjectID != "" && b.Login != "" && b.Number > 0 && b.Status.ID != "", "tracker.github.board")
 	need(c.Coordinator.Leader.Name != "", "coordinator.leader.name")

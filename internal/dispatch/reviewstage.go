@@ -404,7 +404,8 @@ func (d *Dispatcher) startReview(ctx context.Context, provider string, w Worker)
 				return err
 			}
 			prompt = reviews.Prompt(reviews.Input{Repo: r.repo, Pull: r.pull, Round: r.round, Head: r.head, Base: r.base,
-				LastHead: r.lastHead, Spec: spec, Settled: settled, Open: open, Rules: d.ReviewRules})
+				LastHead: r.lastHead, Spec: spec, Settled: settled, Open: open, Rules: d.ReviewRules,
+				Public: d.publicIdentity(r.repo) != nil, PublicRules: d.PublicRules})
 		}
 		token, hash := reviewToken()
 		choice := d.Models.Choose(provider, models.Field(body, "Type"), size, "")

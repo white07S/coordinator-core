@@ -101,7 +101,8 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 	}
 	// Always built: off, it starts nothing new but still watches the sessions already running.
 	disp := &dispatch.Dispatcher{Enabled: dc.Enabled, Runner: dc.Runner, Store: s, Claims: claimSvc, Lease: lease,
-		GitHub: client, Models: dc.Models, ReviewModels: dc.ReviewModels, WorkRules: dc.Rules.Work, ReviewRules: dc.Rules.Review, Workers: workers,
+		GitHub: client, Models: dc.Models, ReviewModels: dc.ReviewModels, WorkRules: dc.Rules.Work, ReviewRules: dc.Rules.Review, PublicRules: dc.Rules.Public,
+		Public: cfg.Tracker.GitHub.IsPublic, PublicIdentity: publicIdentity(cfg.Tracker.GitHub.PublicIdentity), Workers: workers,
 		Places: dispatch.Places{Max: dc.MaxSessions, Repo: cfg.Tracker.GitHub.RepoWorkers()}, IdleNotice: dc.IdleNotice.Duration,
 		EndAfter: dc.EndAfter.Duration, Interval: dc.Interval.Duration, Log: log,
 		// The review stage: the machine user's pull requests, reviewed through /review.
@@ -322,4 +323,12 @@ func or(d, def time.Duration) time.Duration {
 		return def
 	}
 	return d
+}
+
+// publicIdentity is the configuration's public identity for the dispatcher, nil without one.
+func publicIdentity(id *config.Identity) *dispatch.Identity {
+	if id == nil {
+		return nil
+	}
+	return &dispatch.Identity{Name: id.Name, Email: id.Email}
 }

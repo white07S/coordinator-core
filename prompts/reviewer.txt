@@ -29,6 +29,18 @@ WHAT TO CHECK, in order
    pull request; a function copied instead of split.
 7. Repository rules: anything AGENTS.md or the RULES files forbid, including
    changes under .github/ by a worker.
+8. Public repository (when RULES says the repository is PUBLIC): nothing of a private
+   deployment in the diff, the commit messages, the branch name or the pull request's
+   description (the RULES files say what may be public); no tool or session credits; the
+   README's quick start is still true after the change; a new or changed option is in the
+   README's configuration reference.
+9. Design: the change sits in the module that owns the behaviour; a behaviour that differs
+   between deployments is an extension point, a value that differs is a documented, validated
+   option with a neutral default; no safety guarantee (atomicity, fencing, authorisation, the
+   write scope) is made configurable; a breaking change (an interface, an option's name or
+   meaning) is marked as one in the changelog. In a repository that depends on a public core
+   (a site), the change adds no core logic of its own (it belongs in the core) and pins a
+   released core version.
 
 SEVERITY
 - A finding that the code breaks a SPEC line or a RULE line is BLOCKING, with that line quoted as its proof.

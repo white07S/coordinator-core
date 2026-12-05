@@ -92,6 +92,9 @@ is refused. `<provider>` is `claude` or `codex`; `[]` is an entry of a list.
 | `tracker.github.write_scope[].repository` | `owner/name` | without a repositories file: required (may be empty) | a watched repository the coordinator may write to | `"acme/shop"` |
 | `tracker.github.write_scope[].only_label` | label | none | write only to issues with this label, those it created, and their claims' pull requests | `"automation"` |
 | `tracker.github.workers` | map of `owner/name` → {provider: count} | 2 per provider | worker sessions at once per repository and provider (`claude` or `codex`, 0 to 8; checked when the dispatcher is used) | `{"acme/shop": {"claude": 2, "codex": 1}}` |
+| `tracker.github.public` | list of `owner/name` | none; with a repositories file, its repositories' `public: true` | public repositories: their sessions are told everything they write there is public, and commit as `public_identity` with no tool attribution; each must be watched | `["acme/lib"]` |
+| `tracker.github.public_identity.name` | name | required with `public`; with a repositories file, its `public_identity` | the git author and committer name in a public repository | `"acme"` |
+| `tracker.github.public_identity.email` | email address | required with `public` | the git author and committer address in a public repository (e.g. a GitHub noreply address) | `"1+acme@users.noreply.github.com"` |
 | `tracker.github.poll_interval` | duration | `45s` | how often each repository is polled | `"45s"` |
 | `tracker.github.board.login` | login | required | the Projects (v2) board's owner | `"acme"` |
 | `tracker.github.board.number` | integer | required | the board's number | `7` |
@@ -146,6 +149,7 @@ is refused. `<provider>` is `claude` or `codex`; `[]` is an entry of a list.
 | `coordinator.dispatcher.review_models[].effort` | effort | the tool's | the reasoning effort of reviews | `"high"` |
 | `coordinator.dispatcher.rules.work` | text | none | the rules a worker's prompt names besides the repository's AGENTS.md (a file, and the part that applies) | `"/etc/coordinator/rules/WORK.md"` |
 | `coordinator.dispatcher.rules.review` | list of files | none | the rules a reviewer's and an arbiter's prompt name besides AGENTS.md | `["/etc/coordinator/rules/REVIEW.md"]` |
+| `coordinator.dispatcher.rules.public` | text | none | the rules for writing in a public repository, named to its workers and reviewers | `"/etc/coordinator/rules/PUBLIC.md"` |
 | `coordinator.dispatcher.interval` | duration | `30s` | how often the dispatcher decides | `"30s"` |
 | `coordinator.dispatcher.idle_notice` | duration | `30m` | a notice for a working session idle this long without a pull request | `"30m"` |
 | `coordinator.dispatcher.end_after` | duration | `5m` | a session idle this long with its pull request open is ended | `"5m"` |
