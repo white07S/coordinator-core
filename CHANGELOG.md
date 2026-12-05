@@ -5,6 +5,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.1.1
+
 - public repositories: `tracker.github.public` (or a repositories file's `public: true`) and
   `public_identity`. A worker's prompt there says that everything it writes is public, names
   `coordinator.dispatcher.rules.public`, and asks for the repository's pull request template
