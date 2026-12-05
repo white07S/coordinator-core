@@ -5,6 +5,11 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- docs: the README's "How it works", and guides for operators in `docs/guides/` (logins and
+  credentials, budget and sessions, picking up work, the review stage, disagreements and loops,
+  hand-offs, conflicts and failed checks, commands and notices, operations, security model).
+  The Quick start now says what GitHub needs (a user-owned board; a classic token with `repo`
+  and `project`) and how to tell that the mirror works.
 ## v0.1.5
 
 - go-live: `go-live on` runs the worker-token trial only in the written repositories that are not
