@@ -171,10 +171,12 @@ func newWorld(t *testing.T) *world {
 	return w
 }
 
-// places gives the world's repository that many sessions of each provider at once, with room
-// on the machine (the schema is shared: other worlds' sessions count there).
+// places gives the world's repository that many worker sessions of each provider at once, and
+// one reviewer of each, with room on the machine (the schema is shared: other worlds' sessions
+// count there).
 func (w *world) places(claude, codex int) {
-	w.d.Places = Places{Max: 10000, Repo: map[string]map[string]int{w.repo: {"claude": claude, "codex": codex}}}
+	w.d.Places = Places{Max: 10000, Repo: map[string]map[string]int{w.repo: {"claude": claude, "codex": codex}},
+		Review: map[string]map[string]int{w.repo: {"claude": 1, "codex": 1}}}
 }
 
 // touches gives the issue a Touches section.

@@ -68,8 +68,8 @@ else runs: no claims, no budget readings, no notices.
 In `github.json`: `watch` lists the repositories to mirror; `write_scope` where the coordinator
 may write (a repository, optionally only its issues carrying `only_label` and the ones it created);
 `worker` is the GitHub login the worker sessions act as (a machine user with Write, never an
-admin); `repositories` gives each one's board Project value and, optionally, `workers` per
-provider. `owner_token_expires` (optional) warns ahead of the expiry of the token that manages the
+admin); `repositories` gives each one's board Project value and, optionally, `workers` and
+`reviewers` per provider. `owner_token_expires` (optional) warns ahead of the expiry of the token that manages the
 repositories. The status page is then at
 `http://127.0.0.1:8538/` (its data, as JSON: `/api/status` there). The guides write
 `coordinator`: the binary you built, on your `PATH` or by its path. Agents reach `/mcp` with a token made by
@@ -159,11 +159,12 @@ is refused. `<provider>` is `claude` or `codex`; `[]` is an entry of a list.
 | `tracker.github.api_url` | URL | `https://api.github.com` | GitHub's REST and GraphQL API | `"https://api.github.com"` |
 | `tracker.github.token_env` | variable name | one of these two | the variable holding the coordinator's GitHub token, read first | `"COORDINATOR_GITHUB_TOKEN"` |
 | `tracker.github.token_file` | path | one of these two | the file holding the token, when the variable is unset | `"~/.config/coordinator/github-token"` |
-| `tracker.github.repositories_file` | path | this, or the two lists below | the repositories file: `watch`, `write_scope`, `worker`, each repository's Project and `workers` (shape: `examples/github.json`) | `"/etc/coordinator/github.json"` |
+| `tracker.github.repositories_file` | path | this, or the two lists below | the repositories file: `watch`, `write_scope`, `worker`, each repository's Project, `workers` and `reviewers` (shape: `examples/github.json`) | `"/etc/coordinator/github.json"` |
 | `tracker.github.repositories` | list of `owner/name` | without a repositories file: required | the repositories to mirror | `["acme/shop"]` |
 | `tracker.github.write_scope[].repository` | `owner/name` | without a repositories file: required (may be empty) | a watched repository the coordinator may write to | `"acme/shop"` |
 | `tracker.github.write_scope[].only_label` | label | none | write only to issues with this label, those it created, and their claims' pull requests | `"automation"` |
 | `tracker.github.workers` | map of `owner/name` → {provider: count} | 2 per provider | worker sessions at once per repository and provider (`claude` or `codex`, 0 to 8; checked when the dispatcher is used) | `{"acme/shop": {"claude": 2, "codex": 1}}` |
+| `tracker.github.reviewers` | map of `owner/name` → {provider: count} | 1 per provider | review and arbiter sessions at once per repository and provider, apart from `workers` (`claude` or `codex`, 0 to 8; 0 stops that provider's reviews there; checked when the dispatcher is used) | `{"acme/shop": {"claude": 1, "codex": 1}}` |
 | `tracker.github.public` | list of `owner/name` | none; with a repositories file, its repositories' `public: true` | public repositories: their sessions are told everything they write there is public, and commit as `public_identity` with no tool attribution; each must be watched | `["acme/lib"]` |
 | `tracker.github.public_identity.name` | name | required with `public`; with a repositories file, its `public_identity` | the git author and committer name in a public repository | `"acme"` |
 | `tracker.github.public_identity.email` | email address | required with `public` | the git author and committer address in a public repository (e.g. a GitHub noreply address) | `"1+acme@users.noreply.github.com"` |
@@ -206,7 +207,7 @@ is refused. `<provider>` is `claude` or `codex`; `[]` is an entry of a list.
 | `coordinator.budget.providers.<provider>.orchestration.stop` | percent | none | reserved, as `warn` | `85` |
 | `coordinator.auth.warn_before` | duration | required with `auth` (optional section) | a login's expiry is announced this long ahead | `"120h"` |
 | `coordinator.auth.stale_after` | duration | required with `auth` | a login check older than this is unknown | `"45m"` |
-| `coordinator.dispatcher.enabled` | boolean | `false` | start and end worker sessions; needs `workers`. The go-live switch (`coordinator go-live on`, `coordinator dispatcher off`) must also be on | `true` |
+| `coordinator.dispatcher.enabled` | boolean | `false` | start and end worker sessions; needs `workers`. The go-live switch (`coordinator go-live on`, `coordinator dispatcher off`) must also be on for work; reviews start whatever the switch | `true` |
 | `coordinator.dispatcher.runner` | agent | required with `enabled` or `workers` | the runner's agent: the only token the runner's API accepts | `"runner"` |
 | `coordinator.dispatcher.workers.<provider>.agent` | agent | required in an entry (`<provider>`: `claude` or `codex`) | the worker agent the dispatcher claims work for | `"claude-worker"` |
 | `coordinator.dispatcher.max_sessions` | integer | `6` | dispatcher sessions at once on the machine, reviewers included (0 to 16; 0 is the default; checked when the dispatcher is used) | `4` |

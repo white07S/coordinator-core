@@ -8,6 +8,7 @@ import (
 
 	"github.com/white07S/coordinator-core/internal/budget"
 	"github.com/white07S/coordinator-core/internal/github"
+	"github.com/white07S/coordinator-core/internal/switches"
 )
 
 const workerLogin = "worker-bot"
@@ -430,5 +431,123 @@ func TestRequestOwnershipLapses(t *testing.T) {
 	w.round()
 	if at, _ := ours(); at {
 		t.Fatal("still ours after the owner took the label off")
+	}
+}
+
+// workStarts are the work (not review) starts handed out now in the world's repository.
+func (w *world) workStarts(resp SyncResponse) []Action {
+	var out []Action
+	for _, a := range w.actions(resp, "start") {
+		if a.Payload.Review == nil && a.Payload.Repo == w.repo {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// Reviews have places of their own: 0 reviewers stops the provider's reviews there; a
+// repository held at 0 workers is still reviewed; a review takes no worker place (a Codex worker
+// starts beside the Codex reviewer).
+func TestReviewPlacesApartFromWorkers(t *testing.T) {
+	w, _ := reviewWorld(t)
+	w.issue(32, "S", "")
+	w.d.Places.Repo[w.repo] = map[string]int{"claude": 0, "codex": 0}
+	w.d.Places.Review[w.repo]["codex"] = 0
+	review := func(resp SyncResponse) (Action, bool) {
+		for _, a := range w.actions(resp, "start") {
+			if a.Payload.Review != nil && a.Payload.Repo == w.repo {
+				return a, true
+			}
+		}
+		return Action{}, false
+	}
+	w.round()
+	resp := w.sync(SyncRequest{})
+	if _, ok := review(resp); ok || len(w.workStarts(resp)) != 0 {
+		t.Fatalf("started with no place: %+v", resp.Actions)
+	}
+	if st, _, _ := w.reviewState(sha("1")); st != "waiting" {
+		t.Fatalf("review %s", st)
+	}
+	w.d.Places.Review[w.repo]["codex"] = 1
+	w.round()
+	resp = w.sync(SyncRequest{})
+	if a, ok := review(resp); !ok || a.Payload.Provider != "codex" || len(w.workStarts(resp)) != 0 {
+		t.Fatalf("a repository held at 0 workers: %+v", resp.Actions)
+	}
+	// The running review holds the one Codex reviewer place, not the Codex worker place.
+	w.d.Places.Repo[w.repo]["codex"] = 1
+	w.round()
+	starts := w.workStarts(w.sync(SyncRequest{}))
+	if len(starts) != 1 || starts[0].Payload.Provider != "codex" || starts[0].Payload.Issue != 32 {
+		t.Fatalf("no Codex worker beside the reviewer: %+v", starts)
+	}
+	var reviewers, workers int
+	w.one(`select count(*) filter (where review_id is not null), count(*) filter (where review_id is null)
+		from sessions where provider = 'codex' and started_by = 'dispatcher' and gone_at is null and repo = $1`,
+		[]any{&reviewers, &workers}, w.repo)
+	if reviewers != 1 || workers != 1 {
+		t.Fatalf("codex sessions: %d reviewers, %d workers", reviewers, workers)
+	}
+}
+
+// With the run-time switch off (the dispatcher enabled), a review still starts and its start is
+// handed to the runner, and a dispute is still settled by its reproducer and an arbiter; no work
+// session starts. With the dispatcher disabled in configuration, nothing does.
+func TestReviewsWithTheSwitchOff(t *testing.T) {
+	w, claim := reviewWorld(t)
+	w.issue(32, "S", "")
+	w.places(1, 1)
+	if err := switches.Set(context.Background(), w.s, switches.Dispatcher, false, "owner", "hold"); err != nil {
+		t.Fatal(err)
+	}
+	w.d.Enabled = false
+	w.round()
+	if _, ok := w.reviewStart(); ok {
+		t.Fatal("a review with the dispatcher disabled")
+	}
+	w.d.Enabled = true
+	w.round()
+	resp := w.sync(SyncRequest{})
+	if len(w.workStarts(resp)) != 0 {
+		t.Fatalf("work started with the switch off: %+v", resp.Actions)
+	}
+	var review Action
+	for _, a := range w.actions(resp, "start") {
+		if a.Payload.Review != nil && a.Payload.Repo == w.repo {
+			review = a
+		}
+	}
+	if review.Payload.Provider != "codex" || review.Payload.Review.Head != sha("1") {
+		t.Fatalf("no review handed out with the switch off: %+v", resp.Actions)
+	}
+	w.sync(SyncRequest{Done: []DoneReport{{ID: review.ID, OK: true}}})
+
+	// The review asked for changes and the worker disputed both findings on the same head.
+	var branch, rid string
+	w.one(`select branch from claims where id = $1::uuid`, []any{&branch}, claim)
+	w.pulls.heads[branch] = sha("1")
+	w.one(`update reviews set state = 'posted', verdict = 'changes' where repo = $1 and head_sha = $2 returning id::text`,
+		[]any{&rid}, w.repo, sha("1"))
+	// Its session ended a while after starting (not a quick death, which would pause Codex).
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes' where id = $1`, review.ID)
+	w.exec(`update sessions set gone_at = now() where review_id = $1::uuid`, rid)
+	w.exec(`insert into review_loops (repo, pull, rounds, last_head) values ($1, 31, 1, $2)`, w.repo, sha("1"))
+	w.exec(`insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, command, fingerprint,
+		answer, answer_reason, answer_evidence) values
+		($1, 31, 1, $2::uuid, 1, 'blocking', 'a.go', 'Rounds down.', 'reproducer', 'fails', 'go test ./a -run TestRound', 'fp1', 'disputed', 'r', 'e'),
+		($1, 31, 2, $2::uuid, 1, 'blocking', 'b.go', 'Too wide.', 'rule', 'narrow it', null, 'fp2', 'disputed', 'It is not.', 'b.go:3')`,
+		w.repo, rid)
+	w.round()
+	resp = w.sync(SyncRequest{})
+	if len(resp.Reproductions) != 1 {
+		t.Fatalf("no reproducer handed out with the switch off: %+v", resp.Reproductions)
+	}
+	var arbiter bool
+	for _, a := range w.actions(resp, "start") {
+		arbiter = arbiter || (a.Payload.Review != nil && a.Payload.Repo == w.repo && a.Payload.Review.Kind == "arbiter")
+	}
+	if !arbiter || len(w.workStarts(resp)) != 0 {
+		t.Fatalf("with the switch off: arbiter %v, starts %+v", arbiter, resp.Actions)
 	}
 }

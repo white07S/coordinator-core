@@ -163,6 +163,11 @@ type GitHub struct {
 	// the repositories file's `workers` (or given here with no file). A write
 	// repository with none gets DefaultWorkers.
 	Workers map[string]map[string]int `json:"workers,omitempty"`
+	// Reviewers is how many review sessions (reviews and arbitrations) of each provider run at
+	// once in a repository it writes, apart from its workers: the repositories file's
+	// `reviewers` (or given here with no file). A write repository with none gets
+	// DefaultReviewers; 0 stops its reviews.
+	Reviewers map[string]map[string]int `json:"reviewers,omitempty"`
 	// Public are the repositories whose everything (issues, pull requests, reviews, commits) is
 	// public: their sessions are told so, and commit as PublicIdentity. From the repositories
 	// file's `public` (or given here with no file).
@@ -297,16 +302,29 @@ func (c Config) CeilingLimits() *ceiling.Limits {
 // DefaultWorkers is a write repository's sessions at once when the repositories file names none.
 var DefaultWorkers = map[string]int{"claude": 2, "codex": 2}
 
-// RepoWorkers is each write repository's sessions at once by provider.
+// DefaultReviewers is a write repository's review sessions at once when the repositories file
+// names none.
+var DefaultReviewers = map[string]int{"claude": 1, "codex": 1}
+
+// RepoWorkers is each write repository's worker sessions at once by provider.
 func (g GitHub) RepoWorkers() map[string]map[string]int {
+	return g.perRepo(DefaultWorkers, g.Workers)
+}
+
+// RepoReviewers is each write repository's review sessions at once by provider.
+func (g GitHub) RepoReviewers() map[string]map[string]int {
+	return g.perRepo(DefaultReviewers, g.Reviewers)
+}
+
+func (g GitHub) perRepo(def map[string]int, given map[string]map[string]int) map[string]map[string]int {
 	out := map[string]map[string]int{}
 	if g.WriteScope == nil {
 		return out
 	}
 	for _, r := range *g.WriteScope {
 		// A provider the file leaves out gets the default, not none (0 is said explicitly).
-		w := maps.Clone(DefaultWorkers)
-		maps.Copy(w, g.Workers[r.Repository])
+		w := maps.Clone(def)
+		maps.Copy(w, given[r.Repository])
 		out[r.Repository] = w
 	}
 	return out
@@ -441,10 +459,11 @@ func (g *GitHub) loadRepositories() error {
 		OwnerToken string          `json:"owner_token_expires"`
 		Identity   *Identity       `json:"public_identity"`
 		Repos      map[string]struct {
-			FullName string         `json:"full_name"`
-			Project  string         `json:"project"`
-			Workers  map[string]int `json:"workers"`
-			Public   bool           `json:"public"`
+			FullName  string         `json:"full_name"`
+			Project   string         `json:"project"`
+			Workers   map[string]int `json:"workers"`
+			Reviewers map[string]int `json:"reviewers"`
+			Public    bool           `json:"public"`
 		} `json:"repositories"`
 	}
 	if err := json.Unmarshal(b, &f); err != nil {
@@ -481,6 +500,12 @@ func (g *GitHub) loadRepositories() error {
 				g.Workers = map[string]map[string]int{}
 			}
 			g.Workers[r.FullName] = r.Workers
+		}
+		if r.FullName != "" && r.Reviewers != nil {
+			if g.Reviewers == nil {
+				g.Reviewers = map[string]map[string]int{}
+			}
+			g.Reviewers[r.FullName] = r.Reviewers
 		}
 	}
 	slices.Sort(g.Public)
@@ -643,10 +668,16 @@ func (c Config) check() error {
 		if d.MaxSessions < 0 || d.MaxSessions > 16 {
 			errs = append(errs, fmt.Errorf("coordinator.dispatcher.max_sessions: 0 (6) to 16, not %d", d.MaxSessions))
 		}
-		for repo, w := range c.Tracker.GitHub.Workers {
-			for p, n := range w {
-				if (p != "claude" && p != "codex") || n < 0 || n > 8 {
-					errs = append(errs, fmt.Errorf("tracker.github.workers.%s: %s=%d (claude or codex, 0 to 8)", repo, p, n))
+		for _, x := range []struct {
+			key string
+			all map[string]map[string]int
+		}{{"workers", c.Tracker.GitHub.Workers}, {"reviewers", c.Tracker.GitHub.Reviewers}} {
+			key := x.key
+			for repo, w := range x.all {
+				for p, n := range w {
+					if (p != "claude" && p != "codex") || n < 0 || n > 8 {
+						errs = append(errs, fmt.Errorf("tracker.github.%s.%s: %s=%d (claude or codex, 0 to 8)", key, repo, p, n))
+					}
 				}
 			}
 		}

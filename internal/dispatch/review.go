@@ -192,7 +192,7 @@ func (d *Dispatcher) resume(ctx context.Context, provider string, w Worker, c ca
 				return nil
 			}
 		}
-		if ok, err := d.roomIn(ctx, tx, provider, w.Agent, c.repo); err != nil || !ok {
+		if ok, err := d.roomIn(ctx, tx, provider, c.repo, false); err != nil || !ok {
 			return err
 		}
 		// Never beside work that started meanwhile and that its Touches overlap: it waits.

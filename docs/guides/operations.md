@@ -158,10 +158,11 @@ from your own environment instead.
 |---|---|
 | Still runs | the mirror, the outbox, reconcile, intake (`submit_task`), commands on issues, claims over MCP by agents you start yourself, the budget, the login checks and the token ceiling (which can still stop a claim), and notices |
 | Still watched | running sessions: they are ended when their claim closes, and cleaned up after |
-| Stops | new sessions, the review stage's new reviews, fix rounds for requested changes, conflicts and red checks, and the resuming of paused work |
+| Still starts | the review stage's reviews and arbitrations, and their reproducers: a review only reads the code, so pull requests already open are reviewed while work is held (a repository's `reviewers` set to 0 stops its reviews) |
+| Stops | new worker sessions, fix rounds for requested changes, conflicts and red checks, and the resuming of paused work |
 
 The configuration can turn it off too: with `coordinator.dispatcher.enabled: false` and a
-restart, the dispatcher starts nothing whatever the switch says.
+restart, the dispatcher starts nothing, reviews included, whatever the switch says.
 
 To stop more:
 

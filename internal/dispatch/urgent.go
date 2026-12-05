@@ -42,7 +42,7 @@ func (d *Dispatcher) pauseForUrgent(ctx context.Context, provider string, w Work
 	held := false
 	err := d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// Urgent work the agent could start where it has a place: it gets that place as it is.
-		within, err := d.within(ctx, tx, provider, w.Agent)
+		within, err := d.within(ctx, tx, provider)
 		if err != nil {
 			return err
 		}
@@ -160,7 +160,7 @@ func (d *Dispatcher) resumePaused(ctx context.Context, provider string, w Worker
 	err := d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// A paused claim whose session is gone, of an issue still in the write scope (one taken
 		// out of it waits, its lease kept, for the owner's /release or the scope).
-		rooms, err := d.room(ctx, tx, provider, w.Agent)
+		rooms, err := d.room(ctx, tx, provider, false)
 		if err != nil {
 			return err
 		}

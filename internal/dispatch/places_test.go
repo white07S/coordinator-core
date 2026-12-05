@@ -19,7 +19,8 @@ func twoRepos(t *testing.T, n int) (w *world, other string) {
 	codex := strings.TrimSuffix(w.worker, "-claude") + "-codex"
 	w.exec(`insert into agents (name, provider, token_hash) values ($1, 'codex', $2)`, codex, []byte(codex))
 	w.d.Workers["codex"] = Worker{Agent: codex}
-	w.d.Places = Places{Max: 10000, Repo: map[string]map[string]int{w.repo: {"claude": 2, "codex": 2}, other: {"claude": 2, "codex": 2}}}
+	w.d.Places = Places{Max: 10000, Repo: map[string]map[string]int{w.repo: {"claude": 2, "codex": 2}, other: {"claude": 2, "codex": 2}},
+		Review: map[string]map[string]int{w.repo: {"claude": 1, "codex": 1}, other: {"claude": 1, "codex": 1}}}
 	for _, repo := range []string{w.repo, other} {
 		for i := 1; i <= n; i++ {
 			w.issueIn(repo, i, "S", fmt.Sprintf("### Goal\n\nx\n\n### Touches\n\npart/%d\n\n### Type\n\nchore\n", i))

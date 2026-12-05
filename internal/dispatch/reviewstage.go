@@ -308,6 +308,20 @@ type waitingReview struct {
 	issue, pull, round                                        int
 }
 
+// startReviews starts this provider's waiting reviews and arbitrations while it has budget and
+// reviewer places.
+func (d *Dispatcher) startReviews(ctx context.Context, provider string, w Worker) error {
+	for {
+		started, err := d.startReview(ctx, provider, w)
+		if err != nil {
+			return fmt.Errorf("dispatch: starting a %s review: %w", provider, err)
+		}
+		if !started {
+			return nil
+		}
+	}
+}
+
 // startReview starts one waiting review or arbitration of this provider, if it has budget and a
 // free place. Never one by the author's own provider: without the other, it waits.
 func (d *Dispatcher) startReview(ctx context.Context, provider string, w Worker) (bool, error) {
@@ -316,7 +330,7 @@ func (d *Dispatcher) startReview(ctx context.Context, provider string, w Worker)
 		// The first that may start: a review waits while its pull request is busy (a fix or
 		// conflict round under way or asked for, a dispute open), and does not hold up the others;
 		// nor does one in a repository with no place for the provider.
-		rooms, err := d.room(ctx, tx, provider, w.Agent)
+		rooms, err := d.room(ctx, tx, provider, true)
 		if err != nil {
 			return err
 		}
@@ -373,7 +387,7 @@ func (d *Dispatcher) startReview(ctx context.Context, provider string, w Worker)
 				return nil
 			}
 		}
-		if ok, err := d.roomIn(ctx, tx, provider, w.Agent, r.repo); err != nil || !ok {
+		if ok, err := d.roomIn(ctx, tx, provider, r.repo, true); err != nil || !ok {
 			return err
 		}
 		var sid, title, body, size string
@@ -576,7 +590,7 @@ func (d *Dispatcher) queueReviewCleanups(ctx context.Context) error {
 
 // reviewNotices: a review waiting longer than waitNotice; a review that failed while its pull
 // request is still the claim's; a loop stopped for the owner.
-func (d *Dispatcher) reviewNotices(ctx context.Context, starting bool) ([]notify.Notice, error) {
+func (d *Dispatcher) reviewNotices(ctx context.Context, reviewing bool) ([]notify.Notice, error) {
 	var out []notify.Notice
 	err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
@@ -589,7 +603,7 @@ func (d *Dispatcher) reviewNotices(ctx context.Context, starting bool) ([]notify
 			union all
 			select 'stuck', l.repo, c.issue, l.pull, '', 'stuck', 0, coalesce(l.stuck_reason, '')
 			  from review_loops l join claims c on c.repo = l.repo and c.pull_number = l.pull and c.closed_at is null and c.state = 'review'
-			 where l.stuck_at is not null`, waitNotice.Seconds(), starting)
+			 where l.stuck_at is not null`, waitNotice.Seconds(), reviewing)
 		if err != nil {
 			return err
 		}

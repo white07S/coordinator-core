@@ -187,25 +187,29 @@ Claims in review are not counted. A fix round has a ceiling of its own, counted 
 began. Review sessions stop at the size S ceiling, whatever the issue's size. The example numbers
 are starting points: tune them from what your sessions actually use.
 
-## Places: `workers` per repository, `max_sessions` per machine
+## Places: `workers` and `reviewers` per repository, `max_sessions` per machine
 
-Two caps decide how many dispatcher sessions run at once. Worker sessions, reviewers and fix
-rounds all hold a place until the runner reports their process gone.
+Three caps decide how many dispatcher sessions run at once. Every session holds its place until
+the runner reports its process gone. Worker sessions and fix rounds hold a worker place; reviews
+and arbitrations hold a reviewer place, so a repository set to 0 workers to hold new work still
+has its open pull requests reviewed.
 
 | Cap | Where | Default | Range |
 |---|---|---|---|
-| Per repository and provider | `workers` in the repositories file (`tracker.github.workers` without one) | 2 per provider for a written repository that names none, or names only the other provider | 0 to 8 |
+| Workers, per repository and provider | `workers` in the repositories file (`tracker.github.workers` without one) | 2 per provider for a written repository that names none, or names only the other provider | 0 to 8 |
+| Reviewers, per repository and provider | `reviewers` in the repositories file (`tracker.github.reviewers` without one) | 1 per provider, likewise | 0 to 8 (0 stops that provider's reviews there) |
 | On the machine, in all | `coordinator.dispatcher.max_sessions` | 6 (also when set to 0) | 0 to 16 |
 
 ```json
-"repositories": {"shop": {"full_name": "acme/shop", "project": "Shop", "workers": {"claude": 2, "codex": 1}}}
+"repositories": {"shop": {"full_name": "acme/shop", "project": "Shop",
+                          "workers": {"claude": 0, "codex": 0}, "reviewers": {"claude": 1, "codex": 1}}}
 ```
 
 `max_sessions` is the machine's capacity for builds side by side, not a budget. The budget
-decides above both caps: over its routine limit a provider starts only urgent work, over its
+decides above all three caps: over its routine limit a provider starts only urgent work, over its
 urgent limit nothing, and with its usage unknown one working session at a time in all
-repositories together (as the table above counts them). A session not yet given work
-holds a place in every repository.
+repositories together (as the table above counts them). A worker session not yet given
+work holds a worker place in every repository.
 
 ## Touches: keeping overlapping work apart
 

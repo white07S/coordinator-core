@@ -162,15 +162,22 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 // Round does one pass: give back the work of sessions that ended without a pull request; end
 // sessions whose work is done or gone; clean up after them; start sessions where there is work,
 // budget and room; tell the owner about sessions idle too long, providers paused, the runner down.
+// Reviews start whenever the dispatcher is enabled, the run-time switch off too: a review only
+// reads, and a repository held from new work still has its pull requests reviewed.
 func (d *Dispatcher) Round(ctx context.Context) error {
 	errs := []error{d.releaseEnded(ctx), d.fixesPushed(ctx), d.checkConflicts(ctx), d.checkChecks(ctx), d.renewPaused(ctx), d.reviewsEnded(ctx),
 		d.queueEnds(ctx), d.queueReviewEnds(ctx), d.queueCleanups(ctx), d.queueReviewCleanups(ctx)}
 	var paused []string
 	starting, err := d.starting(ctx)
 	errs = append(errs, err)
+	if d.Enabled {
+		errs = append(errs, d.settleDisputes(ctx), d.queueReviews(ctx))
+	}
 	if starting { // off, a start a crash left out is not queued either: its claim's lease runs out
-		errs = append(errs, d.repairStarts(ctx), d.settleDisputes(ctx), d.queueReviews(ctx))
-		paused, err = d.startAll(ctx)
+		errs = append(errs, d.repairStarts(ctx))
+	}
+	if d.Enabled {
+		paused, err = d.startAll(ctx, starting)
 		errs = append(errs, err)
 	}
 	return errors.Join(append(errs, d.notices(ctx, starting, paused))...)
@@ -365,9 +372,9 @@ func (d *Dispatcher) repairStarts(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// startAll starts sessions for each provider while it has room and work; paused are the
-// providers held back after a failure.
-func (d *Dispatcher) startAll(ctx context.Context) (paused []string, err error) {
+// startAll starts sessions for each provider while it has room and work (work: worker sessions
+// too, else only reviews); paused are the providers held back after a failure.
+func (d *Dispatcher) startAll(ctx context.Context, work bool) (paused []string, err error) {
 	providers := make([]string, 0, len(d.Workers))
 	for p := range d.Workers {
 		providers = append(providers, p)
@@ -391,6 +398,10 @@ func (d *Dispatcher) startAll(ctx context.Context) (paused []string, err error) 
 		}
 		if failing {
 			paused = append(paused, p)
+			continue
+		}
+		if !work {
+			errs = append(errs, d.startReviews(ctx, p, w))
 			continue
 		}
 		// Urgent work first: while claim_next would hand this agent an urgent issue, a
@@ -431,15 +442,8 @@ func (d *Dispatcher) startAll(ctx context.Context) (paused []string, err error) 
 					break
 				}
 			}
-			for { // then independent reviews of the other provider's pull requests
-				started, err := d.startReview(ctx, p, w)
-				if err != nil {
-					errs = append(errs, fmt.Errorf("dispatch: starting a %s review: %w", p, err))
-				}
-				if err != nil || !started {
-					break
-				}
-			}
+			// then independent reviews of the other provider's pull requests
+			errs = append(errs, d.startReviews(ctx, p, w))
 		}
 		for {
 			started, err := d.startOne(ctx, p, w)
@@ -464,7 +468,7 @@ func (d *Dispatcher) startOne(ctx context.Context, provider string, w Worker) (b
 	err := d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// The repositories with a place for it, counted before its own row exists.
 		var err error
-		if within, err = d.within(ctx, tx, provider, w.Agent); err != nil || len(within.Repos) == 0 {
+		if within, err = d.within(ctx, tx, provider); err != nil || len(within.Repos) == 0 {
 			return err
 		}
 		return tx.QueryRow(ctx, `insert into sessions (agent, provider, started_by, state, last_seen_at)
@@ -843,7 +847,7 @@ func (d *Dispatcher) notices(ctx context.Context, starting bool, paused []string
 	}); err != nil {
 		return err
 	}
-	review, err := d.reviewNotices(ctx, starting)
+	review, err := d.reviewNotices(ctx, d.Enabled)
 	if err != nil {
 		return err
 	}

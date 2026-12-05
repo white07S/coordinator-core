@@ -351,6 +351,24 @@ func TestRepoWorkersAndMachineCap(t *testing.T) {
 	if fmt.Sprint(got) != "map[acme/coordinator:map[claude:3 codex:2] acme/shop:map[claude:1 codex:0]]" {
 		t.Fatalf("workers %v", got)
 	}
+	// Reviewers apart from workers: a repository with none gets 1 of each, the shop held at 0 workers too.
+	if got := c.Tracker.GitHub.RepoReviewers(); fmt.Sprint(got) != "map[acme/coordinator:map[claude:1 codex:1] acme/shop:map[claude:1 codex:1]]" {
+		t.Fatalf("reviewers %v", got)
+	}
+	file = strings.Replace(file, from, from+` "reviewers": {"codex": 0},`, 1)
+	t.Setenv(GitHubFileEnv, write(t, file))
+	if c, err = Load("testdata/coordinator.json"); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Tracker.GitHub.RepoReviewers(); fmt.Sprint(got) != "map[acme/coordinator:map[claude:1 codex:1] acme/shop:map[claude:1 codex:0]]" {
+		t.Fatalf("reviewers %v", got)
+	}
+	for _, bad := range []string{`"reviewers": {"codex": 9},`, `"reviewers": {"gemini": 1},`, `"reviewers": {"claude": -1},`} {
+		t.Setenv(GitHubFileEnv, write(t, strings.Replace(file, partial, partial+" "+bad, 1)))
+		if _, err := Load("testdata/coordinator.json"); err == nil || !strings.Contains(err.Error(), "tracker.github.reviewers.acme/coordinator") {
+			t.Errorf("%s accepted: %v", bad, err)
+		}
+	}
 	if c.Coordinator.Dispatcher.MaxSessions != 4 {
 		t.Errorf("max_sessions %d", c.Coordinator.Dispatcher.MaxSessions)
 	}

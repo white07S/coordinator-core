@@ -1197,7 +1197,8 @@ coordinator, which the kit only checks: active, pull requests only, merge commit
 force pushes, only Admin bypassing; the kit reads the service's own settings, over any `.env`, and refuses a
 database of another deployment; a start queued before a pause is not handed out while off);
 `coordinator dispatcher off` undoes it at once, with no deploy. Off, the dispatcher still watches, ends
-and cleans up the sessions already running. The runner reads the workers' GitHub token's expiry
+and cleans up the sessions already running, and still starts the review stage's reviews (the
+switch holds work; a review only reads). The runner reads the workers' GitHub token's expiry
 from GitHub (the header `github-authentication-token-expiration`) every six hours and sends it
 with a sync (`runner_syncs.worker_token_expires`, migration 0027); the dispatcher's notice
 `worker-token-expiry` warns from 14 days ahead. Claude Code asks once per repository whether to trust it, and
@@ -1262,9 +1263,13 @@ review whose provider is the author's (`reviews`, migration 0029). A review is q
 pull request's head is new and its checks are green (`queueReviews`, every 2 minutes per pull
 request), and only while no fix round runs, no dispute is pending, no finding waits for the
 owner, and the loop is not stopped. It waits (`state = 'waiting'`, the pull request In Review)
-while the other provider is over its routine budget, its login failed or it has no free place,
-and starts as soon as it can; after 30 minutes the notice `review-waiting-<repo>-<n>` fires.
-Review sessions count against the provider's places and budget like any session, and stop at
+while the other provider is over its routine budget, its login failed or it has no free reviewer
+place, and starts as soon as it can; after 30 minutes the notice `review-waiting-<repo>-<n>` fires.
+Review sessions have places of their own per repository and provider (`reviewers`, 1 by
+default), apart from the workers', so a repository held at 0 workers is still reviewed; they
+count against the machine's cap and the budget like any session, start while the dispatcher is
+enabled whatever the run-time switch (a review only reads; its start and its reproducers are
+handed to the runner with the switch off too), and stop at
 the token ceiling of size S whatever the issue's size (`ceiling.Watch.reviews`). Reviews and
 arbitrations run on the models `coordinator.dispatcher.review_models` names, whatever the issue's
 size or type; without it, on the work's policy.
@@ -1457,7 +1462,8 @@ watches, ends and cleans up what runs.
   `workers`; 2 for a provider a write
   repository does not name; 0 to 8); and on the machine in all, `dispatcher.max_sessions` (the machine's capacity
   for builds side by side, not a budget). Every dispatcher session not confirmed gone holds a place,
-  reviewers and fix rounds too: in its claim's repository (the one it holds, or the last it held
+  fix rounds too (reviews and arbitrations hold a place of the repository's `reviewers` instead,
+  1 per provider by default): in its claim's repository (the one it holds, or the last it held
   while it ends) or its review's, and one not yet given work in every repository. The budget
   decides above both, unchanged: over its routine limit a provider starts nothing anywhere, and
   with its usage unknown one session of it in all (`budget.Working` counts across repositories).

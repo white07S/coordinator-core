@@ -244,14 +244,17 @@ func (a *API) Sync(ctx context.Context, req SyncRequest) (SyncResponse, error) {
 			switches.Dispatcher).Scan(&on); err != nil {
 			return err
 		}
+		// A start is handed out while the dispatcher is enabled and its switch on; a review
+		// session's, enabled whatever the switch (reviews run with work held).
 		rows, err := tx.Query(ctx, `
 			update dispatches set state = 'taken', taken_at = now(), attempts = attempts + 1
-			 where id in (select id from dispatches
-			               where ((state = 'pending' and next_at <= now())
-			                  or (state = 'taken' and taken_at < now() - make_interval(secs => $1)))
-			                 and (kind <> 'start' or $2)
-			               order by id for update skip locked)
-			returning id, kind, session_id::text, payload`, retake.Seconds(), a.Enabled && on)
+			 where id in (select d.id from dispatches d
+			               where ((d.state = 'pending' and d.next_at <= now())
+			                  or (d.state = 'taken' and d.taken_at < now() - make_interval(secs => $1)))
+			                 and (d.kind <> 'start' or $2
+			                      or ($3 and exists (select 1 from sessions s where s.id = d.session_id and s.review_id is not null)))
+			               order by d.id for update of d skip locked)
+			returning id, kind, session_id::text, payload`, retake.Seconds(), a.Enabled && on, a.Enabled)
 		if err != nil {
 			return err
 		}
@@ -259,13 +262,13 @@ func (a *API) Sync(ctx context.Context, req SyncRequest) (SyncResponse, error) {
 			var x Action
 			return x, r.Scan(&x.ID, &x.Kind, &x.SessionID, &x.Payload)
 		})
-		if err != nil || !(a.Enabled && on) {
+		if err != nil || !a.Enabled {
 			return err
 		}
 		// A split draft is a model run on Claude (text only): only while the dispatcher is on,
 		// for a runner that can make one, when one is due, while Claude's budget takes routine work
 		// (asked only then: its lock is not taken on every sync).
-		if req.Drafts {
+		if req.Drafts && on {
 			due, err := splits.Due(ctx, tx)
 			if err != nil {
 				return err
@@ -283,7 +286,8 @@ func (a *API) Sync(ctx context.Context, req SyncRequest) (SyncResponse, error) {
 				}
 			}
 		}
-		// Reproducers to run: handed out again after an hour without an outcome.
+		// Reproducers to run (they settle a review's disputes, so the switch off too): handed out
+		// again after an hour without an outcome.
 		repros, err := tx.Query(ctx, `update reproductions set state = 'taken', taken_at = now()
 			 where state = 'pending' or (state = 'taken' and taken_at < now() - interval '1 hour')
 			returning id::text, repo, pull, head_sha, command`)

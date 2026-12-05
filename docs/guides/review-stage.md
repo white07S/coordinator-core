@@ -11,9 +11,15 @@ the worker disagrees, or the rounds do not converge, is in
 
 Claude reviews Codex's work and Codex reviews Claude's. There is no fallback to the same
 provider: the database refuses such a review. When the other provider cannot take a session
-(over its routine budget, its login failed, or no free place), the review waits, the pull request
+(over its routine budget, its login failed, or no free reviewer place), the review waits, the pull request
 stays In Review, and after 30 minutes the notice `review-waiting-<owner>-<repo>-<issue>` fires
 (for example `review-waiting-acme-shop-12`). It starts as soon as the provider can.
+
+Reviews and arbitrations have places of their own in each repository, apart from the workers'
+(`reviewers`, 1 per provider by default; see [Budget and sessions](budget-and-sessions.md)). They
+start while `coordinator.dispatcher.enabled` is `true`, whether or not the run-time switch is on:
+a repository held at 0 workers, or a dispatcher switched off, still has its open pull requests
+reviewed.
 
 Reviews and arbitrations run on the models `coordinator.dispatcher.review_models` names,
 whatever the issue's size or type; without it, on the work's model policy. A review session stops
