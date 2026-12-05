@@ -28,8 +28,9 @@ committed, because the program embeds it: after changing `web/`, run `just web` 
 - A deployment-specific need becomes a general option or extension point (configuration, an
   interface), with a neutral default.
 - A new or changed option gets its row in the README's configuration reference (type, default or
-  "required", meaning, example) and, where it applies, a place in `examples/`. CI checks the
-  reference against the configuration's schema, and loads both examples.
+  "required", meaning, example) and, where it applies, a place in `examples/`. CI checks that
+  the reference names every option of the schema and no other (not the cells' content: review
+  those), and loads the three example files.
 - Tests, examples and fixtures use made-up values (`example.com`, `acme/shop`, `127.0.0.1`).
 
 ## Commit messages
