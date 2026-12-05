@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -36,7 +37,8 @@ import (
 	"github.com/white07S/coordinator-core/internal/store"
 )
 
-// version is set at build time (-ldflags "-X main.version=…"); "dev" otherwise.
+// version is set at build time (-ldflags "-X main.version=…"); "dev" otherwise. main replaces
+// "dev" with the main module's version when the build information has one.
 var version = "dev"
 
 // shutdownDeadline bounds a graceful stop (DESIGN §6).
@@ -68,6 +70,7 @@ func handler(mcp, review, runnerAPI http.Handler) http.Handler {
 }
 
 func main() {
+	version = resolveVersion(version, debug.ReadBuildInfo)
 	if len(os.Args) > 1 && kitCommands[os.Args[1]] {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		err := kitMain(ctx, os.Args[1], os.Args[2:], os.Stdout)
@@ -488,4 +491,17 @@ func runnerHook(event, stateDir string) error {
 		return err
 	}
 	return runner.Hook(stateDir, in)
+}
+
+// resolveVersion returns linked when it was set at build time. Otherwise it returns the main
+// module's version from the build information, which `go install …@vX.Y.Z` records and a local
+// build leaves empty or "(devel)"; failing that, linked ("dev").
+func resolveVersion(linked string, readBuildInfo func() (*debug.BuildInfo, bool)) string {
+	if linked != "dev" {
+		return linked
+	}
+	if info, ok := readBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return linked
 }

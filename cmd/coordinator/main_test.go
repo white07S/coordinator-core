@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 )
@@ -148,5 +149,27 @@ func TestRunnerConfig(t *testing.T) {
 	a, _ = parseArgs([]string{"runner", "-config", "r.json"}, env(nil))
 	if got := a.runnerConfig(); got != "r.json" {
 		t.Fatalf("%q", got)
+	}
+}
+
+func TestResolveVersion(t *testing.T) {
+	info := func(v string) func() (*debug.BuildInfo, bool) {
+		return func() (*debug.BuildInfo, bool) { return &debug.BuildInfo{Main: debug.Module{Version: v}}, true }
+	}
+	none := func() (*debug.BuildInfo, bool) { return nil, false }
+	for _, c := range []struct {
+		name, linked string
+		read         func() (*debug.BuildInfo, bool)
+		want         string
+	}{
+		{"module version when nothing is linked", "dev", info("v0.1.1"), "v0.1.1"},
+		{"linked version wins", "v9.9.9", info("v0.1.1"), "v9.9.9"},
+		{"local build", "dev", info("(devel)"), "dev"},
+		{"empty module version", "dev", info(""), "dev"},
+		{"no build information", "dev", none, "dev"},
+	} {
+		if got := resolveVersion(c.linked, c.read); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
 	}
 }

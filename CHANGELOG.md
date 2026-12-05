@@ -5,6 +5,10 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- `coordinator` reports the main module's version (for example `v0.1.1`) in its start log and to MCP
+  clients when built with `go install` or `go tool` from a release, instead of `dev`. A version set
+  with `-ldflags -X main.version=…` still wins.
+
 ## v0.1.1
 
 - public repositories: `tracker.github.public` (or a repositories file's `public: true`) and
