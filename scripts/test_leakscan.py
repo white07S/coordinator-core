@@ -27,7 +27,8 @@ class LeakScan(unittest.TestCase):
 
     def test_trailers_and_workers(self):
         for msg in ("x: y\n\nCo-Authored-By: Someone <a@example.com>\n", "x: y\n\nClaude-Session: https://example.com/s\n",
-                    "x: y\n\nSigned-off-by: A <a@example.com>\n", "x: y\n\nAgent: claude-worker\n", "x: fixed by codex-worker\n"):
+                    "x: y\n\nSigned-off-by: A <a@example.com>\n", "x: y\n\nAgent: claude-worker\n", "x: fixed by codex-worker\n",
+                    "x: y\n\nGenerated with [Codex].\n"):
             self.assertNotEqual(leakscan.check_message(msg, leakscan.deny_list()), [], msg)
 
     def test_subjects_and_body_lines_are_not_trailers(self):

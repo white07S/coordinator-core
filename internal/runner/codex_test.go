@@ -272,3 +272,18 @@ func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+// A Codex thread in a public repository commits as the public identity.
+func TestCodexStartInAPublicRepository(t *testing.T) {
+	d := &daemon{params: map[string]map[string]any{}}
+	spec := codexSpec
+	spec.Payload.Public = &dispatch.Identity{Name: "acme", Email: "1+acme@users.noreply.github.com"}
+	if _, err := codexTool(t, d).Start(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := d.params["thread/start"]["config"].(map[string]any)
+	env, _ := cfg["shell_environment_policy.set"].(map[string]any)
+	if env["GIT_AUTHOR_NAME"] != "acme" || env["GIT_COMMITTER_EMAIL"] != "1+acme@users.noreply.github.com" || env["GH_TOKEN"] != "gh-secret" {
+		t.Fatalf("env %v", env)
+	}
+}

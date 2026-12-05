@@ -36,7 +36,7 @@ func TestPromptInAPublicRepository(t *testing.T) {
 		Public: &Identity{Name: "acme", Email: "1+acme@users.noreply.github.com"}}
 	p := Prompt(pub, Rules{Work: "WORK.md", Public: "PUBLIC.md"}, "s1")
 	for _, want := range []string{"PUBLIC REPOSITORY", "acme <1+acme@users.noreply.github.com>", "Write as PUBLIC.md says",
-		"no tool or session credits", "PULL_REQUEST_TEMPLATE.md", `"Closes #4"`} {
+		"no tool or session credits", "pull request template", "this block wins", `"Closes #4"`} {
 		if !strings.Contains(p, want) {
 			t.Errorf("public prompt lacks %q:\n%s", want, p)
 		}
@@ -44,9 +44,15 @@ func TestPromptInAPublicRepository(t *testing.T) {
 	if strings.Contains(p, "Agent: claude-worker") {
 		t.Errorf("public prompt asks for an agent line:\n%s", p)
 	}
-	for _, f := range []string{FixPrompt(pub, Rules{Public: "PUBLIC.md"}, 9, nil), ConflictPrompt(pub, Rules{Public: "PUBLIC.md"}, 9)} {
-		if !strings.Contains(f, "PUBLIC REPOSITORY") {
-			t.Errorf("a later round lacks the public block:\n%s", f)
+	for _, f := range []string{p, FixPrompt(pub, Rules{Public: "PUBLIC.md"}, 9, nil), ConflictPrompt(pub, Rules{Public: "PUBLIC.md"}, 9),
+		ResumePrompt(pub, Rules{Public: "PUBLIC.md"}, "s1")} {
+		if !strings.Contains(f, "PUBLIC REPOSITORY") || strings.Contains(f, `"#4: "`) {
+			t.Errorf("a public round lacks the public block or asks for the private commit format:\n%s", f)
+		}
+	}
+	for _, f := range []string{p, FixPrompt(pub, Rules{}, 9, nil), ConflictPrompt(pub, Rules{}, 9)} {
+		if !strings.Contains(f, `"<area>: <what changed>"`) {
+			t.Errorf("a public round lacks the public commit format:\n%s", f)
 		}
 	}
 	private := pub

@@ -319,6 +319,9 @@ func TestReviewSessionHasNoClaim(t *testing.T) {
 // reviewer's provider. No new round starts while a dispute is pending.
 func TestDisputesAreSettled(t *testing.T) {
 	w, claim := reviewWorld(t)
+	// A public repository: the arbiter gets its public rules too.
+	w.d.Public = func(string) bool { return true }
+	w.d.PublicIdentity, w.d.PublicRules = &Identity{Name: "acme", Email: "1+acme@users.noreply.github.com"}, "/srv/rules/PUBLIC.md"
 	var branch string
 	w.one(`select branch from claims where id = $1::uuid`, []any{&branch}, claim)
 	w.pulls.heads[branch] = sha("2")
@@ -344,7 +347,8 @@ func TestDisputesAreSettled(t *testing.T) {
 		}
 	}
 	if arb.Payload.Provider != "codex" || !strings.Contains(arb.Payload.Prompt, "=== FINDING F2 (data) ===") ||
-		!strings.Contains(arb.Payload.Prompt, "Reason: It does not.") || !strings.Contains(arb.Payload.Prompt, "You are an independent arbiter") {
+		!strings.Contains(arb.Payload.Prompt, "Reason: It does not.") || !strings.Contains(arb.Payload.Prompt, "You are an independent arbiter") ||
+		!strings.Contains(arb.Payload.Prompt, "/srv/rules/PUBLIC.md") || !strings.Contains(arb.Payload.Prompt, "This repository is PUBLIC") {
 		t.Fatalf("arbiter %+v", arb.Payload)
 	}
 	// The reproducer still fails: F1 stands.

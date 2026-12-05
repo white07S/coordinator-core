@@ -1525,7 +1525,7 @@ watches, ends and cleans up what runs.
   dispatcher's notice `worker-handoff-<repo>-<n>` asks a maintainer to run `coordinator handoff-push <repo>
   <n>` in the coordinator's checkout. That command re-checks in git that the branch is at the handed-off
   commit and changes a workflow against the base, pushes that commit to the branch as the owner,
-  and opens the pull request (`Closes #n`, `Agent: <worker>`, a line saying a maintainer pushed it).
+  and opens the pull request (`Closes #n`, `Agent: <worker>` except in a public repository, a line saying a maintainer pushed it).
   prflow pairs it by branch as for a worker's own (`OpenPull` takes a handed-off claim with no
   pull request), and the claim goes on as usual: the review stage takes a maintainer's pull request,
   opened as the owner, as a worker's. The status page shows

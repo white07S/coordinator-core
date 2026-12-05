@@ -26,7 +26,7 @@ import subprocess
 import sys
 
 TRAILER_KEYS = re.compile(r"(?i)^(co-authored-by|[a-z-]*-session|signed-off-by|agent|generated-by)$")
-WORKERS = re.compile(r"(?i)\b(claude|codex)-worker\b|generated with \[?claude code|\U0001F916")
+WORKERS = re.compile(r"(?i)\b(claude|codex)-worker\b|generated with \[?(claude code|codex)|\U0001F916")
 TOOL_NAMES = {"claude", "claude code", "codex", "chatgpt", "copilot"}
 TOOL_DOMAINS = ("anthropic.com", "openai.com")
 IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")

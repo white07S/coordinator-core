@@ -181,6 +181,15 @@ type Identity struct {
 	Email string `json:"email"`
 }
 
+// validIdentity: a name and an address git accepts as an ident (no angle brackets or line breaks;
+// the address is local@domain without spaces).
+func validIdentity(id Identity) bool {
+	bad := func(s string) bool { return strings.ContainsAny(s, "<>\n\r") }
+	local, domain, ok := strings.Cut(id.Email, "@")
+	return strings.TrimSpace(id.Name) != "" && !bad(id.Name) && !bad(id.Email) && ok && local != "" && domain != "" &&
+		!strings.ContainsAny(id.Email, " \t")
+}
+
 // IsPublic says whether a repository is public (Public).
 func (g GitHub) IsPublic(repo string) bool {
 	return slices.ContainsFunc(g.Public, func(r string) bool { return strings.EqualFold(r, repo) })
@@ -448,7 +457,10 @@ func (g *GitHub) loadRepositories() error {
 		if r.FullName != "" && r.Project != "" {
 			g.Board.Projects[r.FullName] = r.Project
 		}
-		if r.FullName != "" && r.Public {
+		if r.Public {
+			if r.FullName == "" {
+				return fmt.Errorf("tracker.github.repositories_file %s: a repository marked public has no full_name", path)
+			}
 			g.Public = append(g.Public, r.FullName)
 		}
 		if r.FullName != "" && r.Workers != nil {
@@ -528,7 +540,7 @@ func (c Config) check() error {
 	need(c.Tracker.GitHub.TokenFile != "" || c.Tracker.GitHub.TokenEnv != "", "tracker.github.token_env or token_file")
 	need(len(c.Tracker.GitHub.Repositories) > 0, "tracker.github.repositories")
 	if g := c.Tracker.GitHub; len(g.Public) > 0 {
-		need(g.PublicIdentity != nil && g.PublicIdentity.Name != "" && strings.Contains(g.PublicIdentity.Email, "@"),
+		need(g.PublicIdentity != nil && validIdentity(*g.PublicIdentity),
 			"tracker.github.public_identity (a name and an email address, for the public repositories' commits)")
 		for _, r := range g.Public {
 			if !slices.ContainsFunc(g.Repositories, func(w string) bool { return strings.EqualFold(w, r) }) {

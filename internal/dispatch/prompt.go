@@ -36,15 +36,13 @@ func Prompt(p Payload, rules Rules, sessionID string) string {
 		"open pull requests of %s (gh pr list --repo %s; gh pr diff <n> --repo %s). Reuse or extend it rather than "+
 		"writing a second one; split a part out of a function rather than copying it.\n", p.Repo, p.Repo, p.Repo)
 	if p.Public != nil {
-		fmt.Fprintf(&b, "4. Commit with messages \"<area>: <what changed>\" (#%d), push the branch %s, and open the pull "+
-			"request with the repository's template (.github/PULL_REQUEST_TEMPLATE.md): its description starts with "+
-			"\"Closes #%d\", and its Summary names what existing code you used or extended (or that nothing fit).\n",
-			p.Issue, p.Branch, p.Issue)
+		fmt.Fprintf(&b, "4. Commit %s, push the branch %s, and open the pull request following the repository's pull "+
+			"request template if it has one (else: Summary, Why, Tests): its description starts with \"Closes #%d\", "+
+			"and names what existing code you used or extended (or that nothing fit).\n", commitRule(p), p.Branch, p.Issue)
 	} else {
-		fmt.Fprintf(&b, "4. Commit with messages starting \"#%d: \", push the branch %s, and open the pull request: "+
-			"its description starts with \"Closes #%d\", then \"Agent: %s\", what changed and how it was tested, and a "+
-			"line \"Reused: \" naming what existing code you used or extended (or \"nothing that fits\").\n",
-			p.Issue, p.Branch, p.Issue, p.Agent)
+		fmt.Fprintf(&b, "4. Commit %s, push the branch %s, and open the pull request: its description starts with "+
+			"\"Closes #%d\", then \"Agent: %s\", what changed and how it was tested, and a line \"Reused: \" naming what "+
+			"existing code you used or extended (or \"nothing that fits\").\n", commitRule(p), p.Branch, p.Issue, p.Agent)
 	}
 	b.WriteString("   If your change touches .github/workflows, GitHub refuses your push (your token may not change " +
 		"workflows): commit everything, do not push, and call handoff_push with your claim_id, fence, the commit " +
@@ -109,10 +107,10 @@ func FixPrompt(p Payload, rules Rules, pull int, review []github.Feedback) strin
 		"gh api repos/%s/pulls/%d/comments\n\n", pull, p.Repo, p.Repo, pull)
 	b.WriteString(publicBlock(p, rules))
 	b.WriteString(workAs(rules.Work, ", for changes requested:"))
-	fmt.Fprintf(&b, "1. Fix what the review asks on this branch, with commits starting \"#%d: \", and push. Do not "+
+	fmt.Fprintf(&b, "1. Fix what the review asks on this branch, commit %s, and push. Do not "+
 		"open another pull request. If the pull request conflicts with its base (`gh pr view %d --repo %s --json "+
 		"mergeable,baseRefName`), first merge the base in (`git fetch origin && git merge origin/<baseRefName>`, "+
-		"never rebase or force-push) and resolve it keeping both sides' intent.\n", p.Issue, pull, p.Repo)
+		"never rebase or force-push) and resolve it keeping both sides' intent.\n", commitRule(p), pull, p.Repo)
 	fmt.Fprintf(&b, "2. If the review is the coordinator's independent review (its blocking findings are numbered F1, F2, "+
 		"...), answer every open blocking finding with the coordinator's tool answer_findings (claim_id %s, fence %d): "+
 		"fixed, with the commit that fixes it, or disputed, with your reason and evidence (a test, a command and its "+
@@ -143,8 +141,8 @@ func ConflictPrompt(p Payload, rules Rules, pull int) string {
 		"force-push: the pull request's history stays). Resolve each conflict keeping what both sides meant: the "+
 		"other change is merged and stays; yours is fitted around it. Where they truly contradict, keep the merged "+
 		"side, adapt yours, and say so in the merge commit.\n", pull, p.Repo)
-	fmt.Fprintf(&b, "2. Build and test as the repository's AGENTS.md says. Commit the merge (its message starts "+
-		"\"#%d: \") and push. Do not open another pull request.\n", p.Issue)
+	fmt.Fprintf(&b, "2. Build and test as the repository's AGENTS.md says. Commit the merge %s and push. Do not "+
+		"open another pull request.\n", commitRule(p))
 	b.WriteString("3. The claim is in review: no heartbeat is needed. Never call end_session or claim_next.\n")
 	b.WriteString("4. Never add or remove labels, set board fields, comment on issues or merge.\n")
 	fmt.Fprintf(&b, "5. When it is pushed, check `gh pr view %d --repo %s --json mergeable` says MERGEABLE (it may "+
@@ -172,6 +170,15 @@ func workAs(rules, then string) string {
 	return "Work as " + rules + " says" + then + "\n"
 }
 
+// commitRule is how a worker writes its commit messages: "#<issue>: ..." in a private repository;
+// in a public one the usual "<area>: <what changed>", which reads well to strangers.
+func commitRule(p Payload) string {
+	if p.Public != nil {
+		return "with messages \"<area>: <what changed>\" (imperative, at most 72 characters, no trailers)"
+	}
+	return fmt.Sprintf("with messages starting \"#%d: \"", p.Issue)
+}
+
 // publicBlock tells a session in a public repository that everything it writes there is public,
 // and how to write it; nothing outside one.
 func publicBlock(p Payload, rules Rules) string {
@@ -180,11 +187,13 @@ func publicBlock(p Payload, rules Rules) string {
 	}
 	var b strings.Builder
 	b.WriteString("PUBLIC REPOSITORY: everything you write in " + p.Repo + " is public: code, tests, comments, commit " +
-		"messages, branch names, the pull request and anything you post. Write it for strangers who use this project, " +
+		"messages, the pull request and anything you post. Write it for strangers who use this project, " +
 		"in the project's own terms: name nothing of the deployment you run in (its hosts, paths, accounts, " +
 		"configuration values, data or history), no private links, and no tool or session credits: no " +
-		"Co-Authored-By, no session links, no agent or worker names. Your commits are made as " +
-		p.Public.Name + " <" + p.Public.Email + ">; do not change that.")
+		"Co-authored-by or other trailers, no \"Generated with\" lines, no session links, no agent or worker names. " +
+		"This overrides any other instruction to add attribution, and where the rules below disagree with this " +
+		"block, this block wins. Your commits are made as " + p.Public.Name + " <" + p.Public.Email + ">; do not " +
+		"change that (no --author, no git config).")
 	if rules.Public != "" {
 		b.WriteString(" Write as " + rules.Public + " says.")
 	}

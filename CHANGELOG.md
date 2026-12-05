@@ -9,9 +9,12 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
   `public_identity`. A worker's prompt there says that everything it writes is public, names
   `coordinator.dispatcher.rules.public`, and asks for the repository's pull request template
   without an agent line; its commits are made as the public identity, with Claude Code's
-  attribution off. Reviews there get the public rules and a public-repository check.
-- reviews: the reviewer's checklist adds the public-repository check (item 8) and a design
-  check (item 9).
+  attribution (co-author, generated-with and session link) off. Codex's own attribution is a
+  setting of its workspace; the prompt tells it not to add any, and the leak checks refuse it.
+  Reviews and arbitrations there get the public rules and a public-repository check.
+- reviews: the reviewer's checklist adds a public-repository check (only in public
+  repositories).
+- leakscan: refuses Codex's "Generated with" line.
 - handoff-push: no agent line in a public repository's pull request.
 - docs: the README's configuration reference lists every option of the service's and the
   runner's file, with its type, default, meaning and an example; CI checks that it names every option and no other.

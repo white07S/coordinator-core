@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -470,5 +471,46 @@ func TestPublicRepositories(t *testing.T) {
 		"public_identity": {"name": "acme", "email": "1+acme@users.noreply.github.com"}, ` + repos + `}`)
 	if _, err := Load(write(t, string(base))); err == nil || !strings.Contains(err.Error(), "acme/shop is not a watched repository") {
 		t.Fatalf("an unwatched public repository: %v", err)
+	}
+	file(`{"watch": ["acme/coordinator"], "write_scope": [], "worker": "acme-bot",
+		"public_identity": {"name": "acme", "email": "1+acme@users.noreply.github.com"},
+		"repositories": {"shop": {"project": "Shop", "public": true}}}`)
+	if _, err := Load(write(t, string(base))); err == nil || !strings.Contains(err.Error(), "marked public has no full_name") {
+		t.Fatalf("a public entry without a name: %v", err)
+	}
+}
+
+// Public repositories given inline: checked the same way, and never together with a file.
+func TestPublicRepositoriesInline(t *testing.T) {
+	base, err := os.ReadFile("testdata/coordinator.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(base, &doc); err != nil {
+		t.Fatal(err)
+	}
+	gh := doc["tracker"].(map[string]any)["github"].(map[string]any)
+	delete(gh, "repositories_file")
+	gh["repositories"], gh["write_scope"] = []string{"acme/shop"}, []any{}
+	repo := "acme/shop"
+	load := func(public []string, id any) error {
+		gh["public"], gh["public_identity"] = public, id
+		b, _ := json.Marshal(doc)
+		_, err := Load(write(t, string(b)))
+		return err
+	}
+	if err := load([]string{repo}, map[string]string{"name": "acme", "email": "1+acme@users.noreply.github.com"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []any{nil, map[string]string{"name": "acme", "email": "not an address"},
+		map[string]string{"name": "a <b>", "email": "a@example.com"}, map[string]string{"name": "", "email": "a@example.com"}} {
+		if err := load([]string{repo}, id); err == nil || !strings.Contains(err.Error(), "public_identity") {
+			t.Errorf("identity %v: %v", id, err)
+		}
+	}
+	gh["repositories_file"] = write(t, `{"watch": [], "write_scope": [], "worker": "x", "repositories": {}}`)
+	if err := load([]string{repo}, map[string]string{"name": "acme", "email": "a@example.com"}); err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Errorf("a file and inline public: %v", err)
 	}
 }

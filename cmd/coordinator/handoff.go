@@ -38,15 +38,15 @@ func handoffPush(ctx context.Context, path, runnerPath, repo, issue string) erro
 	if !ok {
 		return fmt.Errorf("handoff-push: the runner has no checkout of %s", repo)
 	}
-	s, err := deploymentStore(ctx, path)
-	if err != nil {
-		return err
-	}
-	defer s.Close()
 	cfg, err := config.Load(path)
 	if err != nil {
 		return err
 	}
+	s, err := deploymentStoreOf(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
 	h := handoff{repo: repo, issue: n, public: cfg.Tracker.GitHub.IsPublic(repo)}
 	err = s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `select c.agent, coalesce(c.branch, ''), c.handoff_sha, coalesce(i.title, '')

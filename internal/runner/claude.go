@@ -142,9 +142,9 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Handle, error) {
 		}
 		settings["env"] = PublicEnv(WorkerEnv(gh), s.Payload.Public)
 		if s.Payload.Public != nil {
-			// Nothing of the tool in a public repository's commits and pull requests.
-			settings["includeCoAuthoredBy"] = false
-			settings["attribution"] = map[string]string{"commit": "", "pr": ""}
+			// Nothing of the tool in a public repository's commits and pull requests: no
+			// co-author line, no generated-with line, no session link.
+			settings["attribution"] = map[string]any{"commit": "", "pr": "", "sessionUrl": false}
 		}
 		mcp = map[string]any{"mcpServers": map[string]any{"coordinator": map[string]any{
 			"type": "http", "url": c.MCPURL, "headers": map[string]string{"Authorization": "Bearer " + token}}}}

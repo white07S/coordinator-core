@@ -395,7 +395,8 @@ func (d *Dispatcher) startReview(ctx context.Context, provider string, w Worker)
 		spec := reviews.Spec(body, append(d.ownersComments(comments), amendments...))
 		var prompt string
 		if r.kind == "arbiter" {
-			if prompt, err = reviews.ArbiterPrompt(ctx, tx, r.finding, spec, r.base, r.head, d.ReviewRules); err != nil {
+			if prompt, err = reviews.ArbiterPrompt(ctx, tx, r.finding, spec, r.base, r.head, d.ReviewRules,
+				d.publicIdentity(r.repo) != nil, d.PublicRules); err != nil {
 				return err
 			}
 		} else {

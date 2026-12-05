@@ -1,36 +1,14 @@
 {
-  "watch": [
-    "acme/shop",
-    "acme/docs"
-  ],
+  "watch": ["acme/shop", "acme/docs"],
   "write_scope": [
-    {
-      "repository": "acme/shop"
-    },
-    {
-      "repository": "acme/docs",
-      "only_label": "automation"
-    }
+    {"repository": "acme/shop"},
+    {"repository": "acme/docs", "only_label": "automation"}
   ],
   "worker": "acme-bot",
+  "public_identity": {"name": "acme", "email": "1+acme@users.noreply.github.com"},
   "owner_token_expires": "2030-01-31",
   "repositories": {
-    "shop": {
-      "full_name": "acme/shop",
-      "project": "Shop",
-      "workers": {
-        "claude": 2,
-        "codex": 1
-      }
-    },
-    "docs": {
-      "full_name": "acme/docs",
-      "project": "Docs",
-      "public": true
-    }
-  },
-  "public_identity": {
-    "name": "acme",
-    "email": "1+acme@users.noreply.github.com"
+    "shop": {"full_name": "acme/shop", "project": "Shop", "workers": {"claude": 2, "codex": 1}},
+    "docs": {"full_name": "acme/docs", "project": "Docs", "public": true}
   }
 }

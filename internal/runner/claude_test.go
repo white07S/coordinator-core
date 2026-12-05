@@ -235,7 +235,7 @@ func TestClaudeStartInAPublicRepository(t *testing.T) {
 	s := settings(&dispatch.Identity{Name: "acme", Email: "1+acme@users.noreply.github.com"})
 	env := s["env"].(map[string]any)
 	if env["GIT_AUTHOR_NAME"] != "acme" || env["GIT_COMMITTER_EMAIL"] != "1+acme@users.noreply.github.com" ||
-		s["includeCoAuthoredBy"] != false || s["attribution"] == nil || env["GH_TOKEN"] != "gh-secret" {
+		mustJSON(s["attribution"]) != `{"commit":"","pr":"","sessionUrl":false}` || env["GH_TOKEN"] != "gh-secret" {
 		t.Fatalf("public settings %v", s)
 	}
 	s = settings(nil)
