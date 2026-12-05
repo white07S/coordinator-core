@@ -947,3 +947,23 @@ func TestClaimAndReleaseInAPublicRepository(t *testing.T) {
 		t.Fatal("OwnerLabel")
 	}
 }
+
+// The neutral label of public claims is nobody's: an issue left with it alone is open to any
+// agent after the grace, and beside an /assign label it does not hide that assignment.
+func TestNeutralOwnerLabelIsNobodys(t *testing.T) {
+	w := newWorld(t)
+	w.svc.Public = func(repo string) bool { return repo == w.repo }
+	a, b := w.agent("claude"), w.agent("codex")
+	w.issue(1, "Todo", old, 2, "owner:agent")             // left behind: anyone's
+	w.issue(2, "Todo", old, 5, "owner:agent", "owner:"+b) // b's own, beside a leftover
+	w.issue(3, "Todo", time.Minute, 1, "owner:agent")     // in grace: never
+	if c := w.claim(a).Claim; c == nil || c.Issue != 1 {
+		t.Fatalf("a got %+v, want #1", c)
+	}
+	if c := w.claim(a).Claim; c != nil {
+		t.Fatalf("a got %+v, want nothing (#2 is b's, #3 in grace)", c)
+	}
+	if c := w.claim(b).Claim; c == nil || c.Issue != 2 {
+		t.Fatalf("b got %+v, want its own #2", c)
+	}
+}

@@ -95,7 +95,7 @@ is refused. `<provider>` is `claude` or `codex`; `[]` is an entry of a list.
 | `tracker.github.public` | list of `owner/name` | none; with a repositories file, its repositories' `public: true` | public repositories: their sessions are told everything they write there is public, and commit as `public_identity` with no tool attribution; each must be watched | `["acme/lib"]` |
 | `tracker.github.public_identity.name` | name | required with `public`; with a repositories file, its `public_identity` | the git author and committer name in a public repository | `"acme"` |
 | `tracker.github.public_identity.email` | email address | required with `public` | the git author and committer address in a public repository (e.g. a GitHub noreply address) | `"1+acme@users.noreply.github.com"` |
-| `tracker.github.public_owner_label` | label | `owner:agent` | the owner label a claim puts on its issue in a public repository, in place of `owner:<agent>`; must start with `owner:` | `"owner:bot"` |
+| `tracker.github.public_owner_label` | label | `owner:agent` | the owner label a claim puts on its issue in a public repository, in place of `owner:<agent>`; must start with `owner:` and be no worker agent's own label; without an open claim it counts as no owner (`/assign` still uses `owner:<agent>`) | `"owner:bot"` |
 | `tracker.github.poll_interval` | duration | `45s` | how often each repository is polled | `"45s"` |
 | `tracker.github.board.login` | login | required | the Projects (v2) board's owner | `"acme"` |
 | `tracker.github.board.number` | integer | required | the board's number | `7` |

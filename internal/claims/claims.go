@@ -375,12 +375,14 @@ func (s *Service) candidates(ctx context.Context, tx pgx.Tx, agent string, offse
 		   and (
 		        -- the agent's own assignment: its label is the only owner label, and not merely the
 		        -- label of the agent's own claim, released within the grace, still on its way off
-		        ((select array_agg(l) from unnest(i.labels) l where l like 'owner:%') = array['owner:' || $2]
+		        -- (the neutral label of public claims, $13, is nobody's: a claim leaves it behind
+		        -- when the owner's edit ends it, and no agent is named by it)
+		        ((select array_agg(l) from unnest(i.labels) l where l like 'owner:%' and l <> $13) = array['owner:' || $2]
 		         and not exists (select 1 from claims r where r.repo = i.repo and r.issue = i.number and r.agent = $2
 		                          and r.closed_at > now() - make_interval(secs => $3)))
 		        -- or nobody's, and left alone for the grace: since its Status changed, and since the
 		        -- last release (the board shows a release only after the outbox delivered it)
-		        or (not exists (select 1 from unnest(i.labels) l where l like 'owner:%')
+		        or (not exists (select 1 from unnest(i.labels) l where l like 'owner:%' and l <> $13)
 		            -- Prefers: the form's own field, the last "### Prefers" heading at the start of a
 		            -- line with its answer alone on a line below (an example quoted earlier in the
 		            -- body does not count); none or another answer is "any"
@@ -397,7 +399,7 @@ func (s *Service) candidates(ctx context.Context, tx pgx.Tx, agent string, offse
 		          (('owner:' || $2) = any(i.labels)) desc,
 		          b.position, i.created_at, i.repo, i.number
 		 offset $4 limit $5`, s.boardKey(), agent, s.grace().Seconds(), offset, limit, s.Fresh.Seconds(), onlyRepo, onlyNumber,
-		g.routine, g.urgent, g.prefersElsewhere, repos)
+		g.routine, g.urgent, g.prefersElsewhere, repos, s.neutralLabel())
 	if err != nil {
 		return nil, err
 	}
@@ -511,6 +513,11 @@ func (s *Service) OwnerLabel(repo, agent string) string {
 	if !s.IsPublic(repo) {
 		return "owner:" + agent
 	}
+	return s.neutralLabel()
+}
+
+// neutralLabel is the owner label of public claims.
+func (s *Service) neutralLabel() string {
 	if s.PublicOwnerLabel != "" {
 		return s.PublicOwnerLabel
 	}

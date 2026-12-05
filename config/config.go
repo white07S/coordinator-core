@@ -546,6 +546,17 @@ func (c Config) check() error {
 		need(strings.HasPrefix(l, "owner:") && len(l) > len("owner:") && len(l) <= 50 && !strings.ContainsAny(l, ",\n"),
 			"tracker.github.public_owner_label (a label starting with \"owner:\", at most 50 characters)")
 	}
+	// The neutral label names no agent: no worker agent may have it as its own.
+	neutral := c.Tracker.GitHub.PublicOwnerLabel
+	if neutral == "" {
+		neutral = "owner:agent"
+	}
+	for p, w := range c.Coordinator.Dispatcher.Workers {
+		if "owner:"+w.Agent == neutral {
+			errs = append(errs, fmt.Errorf("coordinator.dispatcher.workers.%s.agent: %q has the public owner label %q as its own; "+
+				"rename the agent or set tracker.github.public_owner_label", p, w.Agent, neutral))
+		}
+	}
 	if g := c.Tracker.GitHub; len(g.Public) > 0 {
 		need(g.PublicIdentity != nil && validIdentity(*g.PublicIdentity),
 			"tracker.github.public_identity (a name and an email address, for the public repositories' commits)")

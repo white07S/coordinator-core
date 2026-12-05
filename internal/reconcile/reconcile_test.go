@@ -929,3 +929,36 @@ func TestPublicOwnerLabel(t *testing.T) {
 		t.Fatalf("open %v after the owner took the label off; labels %v", w.open(c.ID), w.labels(n))
 	}
 }
+
+// An assigned issue claimed in a public repository: until the claim's removal of the /assign
+// label is delivered and mirrored, the issue shows both labels, and that is not a reassignment.
+func TestPublicClaimOfAnAssignedIssue(t *testing.T) {
+	w := newWorld(t)
+	w.claims.Public = func(string) bool { return true }
+	a := w.agent()
+	n := w.issue("x")
+	if _, _, err := w.owner.AddLabels(context.Background(), github.Repo(w.repo), n, []string{"owner:" + a}); err != nil {
+		t.Fatal(err)
+	}
+	w.poll()
+	c := w.claimDelivered(a)
+	// The label's last change on GitHub is a removal a second after the claim's own write (as
+	// when the claim's removal of the /assign label is delivered late), and the mirror lags: it
+	// still shows that label beside the neutral one.
+	laterSecond()
+	if _, _, err := w.owner.AddLabels(context.Background(), github.Repo(w.repo), n, []string{"owner:" + a}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.owner.RemoveLabel(context.Background(), github.Repo(w.repo), n, "owner:"+a); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, w.s, `update issues set labels = array['owner:agent', 'owner:' || $3] where repo = $1 and number = $2`, w.repo, n, a)
+	exec(t, w.s, `update claims set opened_at = now() - interval '1 hour' where id = $1::uuid`, c.ID)
+	for range 2 {
+		w.round()
+		w.deliver()
+	}
+	if !w.open(c.ID) {
+		t.Fatal("the claim was released by its own removal of the /assign label")
+	}
+}

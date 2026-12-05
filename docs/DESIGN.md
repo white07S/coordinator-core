@@ -67,8 +67,14 @@ mirrored field from its own state and compares it with the *observed* value in t
 
 In a public repository (`tracker.github.public`) a claim's label is a neutral one instead
 (`owner:agent`, or `tracker.github.public_owner_label`), so the issue does not name the agent;
-`claims.Service.OwnerLabel` decides, and everything above holds for it. A claim there takes off the
-agent's own label, which `/assign` may have put on, so the issue keeps one owner label.
+`claims.Service.OwnerLabel` decides. For an open claim it is the claim's label as above: kept in
+step, its removal releases the claim, another agent's label put on is a reassignment. A claim
+there takes off the agent's own label, which `/assign` may have put on, so the issue keeps one
+owner label; until that removal is delivered and mirrored the issue shows both, so the claiming
+agent's own label never counts as another owner on its public claim. Without an open claim the
+neutral label is nobody's: `claim_next` ignores it (an owner's edit that ends a claim may leave it
+behind), and no worker agent may be named so that it is its own label (checked at start).
+`/assign` still puts the agent's own label on: the maintainer's explicit request.
 
 **Writes to these fields converge; they do not replay.** An outbox row for a label or Status
 means "make field F of issue I equal this value", and only the newest row of a field is sent:

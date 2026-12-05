@@ -479,7 +479,9 @@ func (r *Reconciler) snapshot(ctx context.Context) ([]field, error) {
 			var others []string
 			if x.open {
 				for _, l := range x.labels {
-					if strings.HasPrefix(l, "owner:") && l != label {
+					// The agent's own label on its public claim is not another owner: the claim takes it
+					// off (an /assign label), and until that is delivered and mirrored it is still there.
+					if strings.HasPrefix(l, "owner:") && l != label && l != "owner:"+x.agent {
 						others = append(others, l)
 					}
 				}

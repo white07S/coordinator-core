@@ -535,3 +535,24 @@ func TestPublicOwnerLabel(t *testing.T) {
 		}
 	}
 }
+
+// No worker agent may have the public owner label as its own.
+func TestPublicOwnerLabelIsNoAgents(t *testing.T) {
+	base, err := os.ReadFile("../examples/coordinator.full.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(base, &doc); err != nil {
+		t.Fatal(err)
+	}
+	workers := doc["coordinator"].(map[string]any)["dispatcher"].(map[string]any)["workers"].(map[string]any)
+	for _, w := range workers {
+		w.(map[string]any)["agent"] = "agent"
+		break
+	}
+	b, _ := json.Marshal(doc)
+	if _, err := Load(write(t, string(b))); err == nil || !strings.Contains(err.Error(), `has the public owner label "owner:agent"`) {
+		t.Fatalf("an agent named agent: %v", err)
+	}
+}
