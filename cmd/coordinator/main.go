@@ -37,9 +37,11 @@ import (
 	"github.com/white07S/coordinator-core/internal/store"
 )
 
-// version is set at build time (-ldflags "-X main.version=…"); "dev" otherwise. main replaces
+// version is set at build time (-ldflags "-X main.version=…"); "dev" otherwise. init replaces
 // "dev" with the main module's version when the build information has one.
 var version = "dev"
+
+func init() { version = resolveVersion(version, debug.ReadBuildInfo) }
 
 // shutdownDeadline bounds a graceful stop (DESIGN §6).
 const shutdownDeadline = 30 * time.Second
@@ -70,7 +72,6 @@ func handler(mcp, review, runnerAPI http.Handler) http.Handler {
 }
 
 func main() {
-	version = resolveVersion(version, debug.ReadBuildInfo)
 	if len(os.Args) > 1 && kitCommands[os.Args[1]] {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		err := kitMain(ctx, os.Args[1], os.Args[2:], os.Stdout)
@@ -85,8 +86,6 @@ func main() {
 		switch a.command {
 		case "":
 			err = serve(a.config)
-		case "version":
-			fmt.Println(version)
 		case "migrate":
 			err = migrate(context.Background(), os.Getenv("DATABASE_OWNER_URL"), a.explicitConfig())
 		case "would-write":
@@ -139,9 +138,9 @@ func (a args) explicitConfig() string {
 // commands: the operands each takes, at least and at most.
 var commands = map[string][2]int{"": {0, 0}, "migrate": {0, 0}, "would-write": {0, 1},
 	"runner": {0, 0}, "runner-hook": {2, 2}, "review-gate": {2, 2}, "review-again": {2, 3},
-	"handoff-push": {2, 2}, "refactor-sweep": {0, 1}, "version": {0, 0}}
+	"handoff-push": {2, 2}, "refactor-sweep": {0, 1}}
 
-const usageText = "usage: coordinator [-config file] [migrate | would-write [repo] | runner | runner-hook session-end <state dir> | review-gate <repo> <pull> | review-again <repo> <pull> [all] | handoff-push <repo> <issue> | refactor-sweep [dry-run] | version]"
+const usageText = "usage: coordinator [-config file] [migrate | would-write [repo] | runner | runner-hook session-end <state dir> | review-gate <repo> <pull> | review-again <repo> <pull> [all] | handoff-push <repo> <issue> | refactor-sweep [dry-run]]"
 
 func parseArgs(argv []string, env func(string) (string, bool)) (args, error) {
 	fs := flag.NewFlagSet("coordinator", flag.ContinueOnError)
