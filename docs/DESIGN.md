@@ -1045,7 +1045,8 @@ as unknown, never as spare: a missing file; a file whose `tool` is wrong, whose
 future; a percentage missing, null or outside 0–100; a window of another length, or whose key
 and length disagree, or also listed as unavailable; a window whose `resets_at` has passed. Two
 keys for one window (an older file) keep the higher figure. The leader's `usage` part
-(`usage.dir`, every `usage.poll`) inserts a row into `usage_readings` only for a measurement
+(`usage.dir`, every `usage.poll`; like every part, it starts only once the leader's first poll has
+rebuilt the mirror, so with GitHub unreachable no reading is taken) inserts a row into `usage_readings` only for a measurement
 newer than the last stored for its provider and window (one row per measurement: a unique index,
 migration 0015), and drops rows older than 30 days. `usage.Latest` gives each window's last row with its age, by the database's clock. Without
 `usage.dir` nothing is recorded and every window is unknown.

@@ -40,7 +40,7 @@ There are two ways in:
   ready, Project, Size), labels it `type:<type>` and, for "human only", `who:human-only`, and
   turns Blocked by into GitHub "Blocked by" links (refusing a cycle).
 - **By hand in the browser**: the coordinator reads the issue as it is. It checks that the
-  form's headings are there; an issue created after the coordinator first saw the repository
+  form's headings are there (Touches and Layer may be left out); an issue created after the coordinator first saw the repository
   that lacks one gets `needs-template` and a comment listing the missing sections. Remove the
   label once you have added them.
 
@@ -88,7 +88,8 @@ moved to Todo with a ready mark, does not wait.
   does not cut a grace that is running.
 - A ready mark counts for the one move it was made with, and only once the coordinator's own
   writes on the issue (labels, blocker links) are on GitHub and mirrored and no blocker is open.
-  A later move by hand or by `/approve` waits the grace again.
+  A later move by hand or by `/approve` waits the grace again, except a move by hand within two
+  minutes after the approved move (taken as part of it).
 - **`/approve`**: Backlog to Todo, when nobody holds the issue.
 - **`/assign claude`** or **`/assign codex`**: puts the label `owner:<agent>` of that provider's
   worker agent on the issue (replacing any other `owner:` label), when nobody holds it. The

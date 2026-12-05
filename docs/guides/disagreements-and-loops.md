@@ -60,7 +60,9 @@ goes on the pull request (only when the review stage itself had asked for the ch
 
 ## Settled findings are never raised again
 
-A finding that is fixed, dropped or decided is **settled**. From round 2 the reviewer gets the
+A finding that is fixed or dropped, or that a reproducer, the arbiter or the owner has decided, is
+**settled**: it is not argued again. An upheld finding is settled as a decision but stays open:
+the worker must still fix it, and the merge gate waits for that. From round 2 the reviewer gets the
 settled findings under "SETTLED (never raise again)", and the coordinator refuses a review that
 names a settled finding by its number or raises it again with the same file, proof and claim
 (compared as lower-case words, so case and punctuation do not matter). The reviewer's prompt also

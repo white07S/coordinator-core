@@ -108,8 +108,11 @@ migrates only: `migrate [VARIABLE] [schema]`. It reads the owner's URL from the 
 
 ## Back up
 
-The Postgres database is the coordinator's only state that cannot be rebuilt: claims, sessions,
-the outbox, the readings, the agents' token hashes, and the owner's switch.
+The Postgres database holds the coordinator's state: claims, sessions, the outbox, the readings,
+the agents' token hashes, and the owner's switch. The runner's worktrees can hold work that is
+nowhere else: commits not yet pushed (a workflow hand-off keeps its commit there until a
+maintainer pushes it) and uncommitted changes of running sessions. Back up the worktrees folder
+too, or push or hand off what matters before a machine is replaced.
 
 ```sh
 pg_dump -Fc -d "$DATABASE_OWNER_URL" -f /srv/backups/coordinator-$(date -u +%Y%m%dT%H%M%SZ).dump

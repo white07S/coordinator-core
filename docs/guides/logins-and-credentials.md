@@ -57,7 +57,8 @@ Set the login in the repositories file:
 {"worker": "acme-bot", "watch": ["acme/shop"], "write_scope": [{"repository": "acme/shop"}]}
 ```
 
-The review stage reviews only pull requests whose author is this login.
+The review stage reviews the pull requests whose author is this login, and those a maintainer
+opened for a worker's handed-off commit (see the hand-off guide).
 
 ## Tokens and secrets
 
@@ -199,7 +200,8 @@ Every minute the leader stores each new check, then judges each provider:
 
 A single bad check, a timeout or a tool that would not start is not proof of a failed login.
 
-A **failed** login is part of the budget gate: that provider gets no new claims (the reason starts
+With a `coordinator.budget` that names the provider, a **failed** login is part of the budget
+gate (without one, it is reported but holds nothing back): that provider gets no new claims (the reason starts
 with `login:`), its issues that prefer it go to the other provider, and running sessions are left
 alone. An unknown login holds nothing back.
 

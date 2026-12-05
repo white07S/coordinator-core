@@ -31,8 +31,8 @@ knows them. The mechanisms are in [DESIGN.md §10](../DESIGN.md#10-talking-to-it
 
 | Command | Effect | Not done (the reply says why) |
 |---|---|---|
-| `/approve` | Status Backlog → Todo. The grace for unassigned issues (`coordinator.claims.grace`) still applies. | the issue is closed, someone holds it, or its Status is other than Backlog |
-| `/ready` | Status Backlog → Todo with your recorded approval: an agent may take it in the next round, without the grace. Said again, nothing changes. | the issue is closed, held, labelled `who:human-only` or `needs-template`, already in Todo, or in a Status other than Backlog |
+| `/approve` | Status Backlog → Todo. The grace for unassigned issues (`coordinator.claims.grace`) still applies. | the issue is closed, someone holds it, or it has a Status other than Backlog (no Status is fine) |
+| `/ready` | Status Backlog → Todo with your recorded approval: an agent may take it in the next round, without the grace. Said again, nothing changes. | the issue is closed, held, labelled `who:human-only` or `needs-template`, already in Todo, or in a Status other than Backlog (no Status is fine) |
 | `/reject` | Closes the issue as not planned, Status Done. An open claim without a pull request (working, or handed off) is closed and its session ended. | the claim is in review with a pull request: close the pull request first |
 | `/assign claude` or `/assign codex` | Puts the label `owner:<agent>` of that provider's worker agent (`coordinator.dispatcher.workers.<provider>.agent`, else `claude` or `codex`) in place of any other `owner:` label; that agent takes it before unassigned work. | another provider's word; someone else holds it (`/release` first) |
 | `/release` | Closes the open claim, ends its session, returns the issue to Todo. Works on a handed-off claim too. | no open claim; the claim is in review with a pull request |
@@ -142,7 +142,7 @@ number; `<provider>` is `claude` or `codex`.
 |---|---|---|---|
 | `auth-expiry-<provider>` | `warning` | the login on the runner's machine expires within `coordinator.auth.warn_before`, or has expired; lasts until it is renewed | as the runner's user: `claude auth login` or `codex login` |
 | `auth-unchecked-<provider>` | `warning` | no recent login check (`auth/<provider>.json` in `usage.dir` missing or older than `stale_after`) | restart the deployment's login checker |
-| `auth-failed-<provider>` | `critical` | the login has expired, or two recent checks say it does not work: no new claims for that provider; running sessions go on | log in again, as above |
+| `auth-failed-<provider>` | `critical` | the login has expired, or two recent checks say it does not work; with a `coordinator.budget` naming the provider, no new claims for it; running sessions go on | log in again, as above |
 
 **Route `digest`** (with `coordinator.digest`):
 

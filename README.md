@@ -20,9 +20,16 @@ with the agents' logins) and a few commands.
 
 ## Quick start
 
-You need Go (see `go.mod`), Docker (for Postgres), a GitHub token that can read your repositories
-and write to the ones the coordinator works, and a GitHub Projects (v2) board with the fields
-Status (Backlog, Todo, In Progress, In Review, Done), Size (S, M, L) and Project.
+You need Go (see `go.mod`), Docker (for Postgres), and on GitHub:
+
+- a Projects (v2) board **owned by a user account** (an organisation's board is not supported
+  yet) with the single-select fields Status (Backlog, Todo, In Progress, In Review, Done), Size
+  (S, M, L) and Project;
+- for the coordinator, a classic personal access token of the board's owner with the scopes
+  `repo` and `project` (it reads and writes issues, labels, comments and the board; a
+  fine-grained token cannot reach a user's board);
+- for the workers, later, a machine user with Write on the repositories (see
+  [Logins and credentials](docs/guides/logins-and-credentials.md)).
 
 ```sh
 git clone https://github.com/white07S/coordinator-core && cd coordinator-core
@@ -41,11 +48,22 @@ curl -s 127.0.0.1:8536/healthz
 ```
 
 In `coordinator.json`, set `tracker.github.repositories_file` to your copy of `github.json`, and
-`tracker.github.board` to your board's ids. This query lists them (`gh` logged in):
+`tracker.github.board` to your board's ids. This query lists them (`gh` logged in, with the
+`read:project` scope: `gh auth refresh -s read:project`):
 
 ```sh
 gh api graphql -f query='{user(login:"<owner>"){projectV2(number:<n>){id fields(first:50){nodes{... on ProjectV2SingleSelectField{id name options{id name}}}}}}}'
 ```
+
+Its `id` is `board.project_id`; the field named Status gives `board.status.id` and, from its
+options, `board.status.options` (each option's name → its id); Size and Project likewise give
+`board.size` and `board.project`. `board.login` and `board.number` are the `<owner>` and `<n>` you
+asked with.
+
+`/healthz` answers as soon as the service runs, even when every GitHub call fails: check the log
+(`mirror rebuild failed … 401` means a bad token) and the status page's "Last sync" card, which
+shows each repository's mirror and when it was last polled. Until the mirror is built, nothing
+else runs: no claims, no budget readings, no notices.
 
 In `github.json`: `watch` lists the repositories to mirror; `write_scope` where the coordinator
 may write (a repository, optionally only its issues carrying `only_label` and the ones it created);
@@ -53,7 +71,8 @@ may write (a repository, optionally only its issues carrying `only_label` and th
 admin); `repositories` gives each one's board Project value and, optionally, `workers` per
 provider. `owner_token_expires` (optional) warns ahead of the expiry of the token that manages the
 repositories. The status page is then at
-`http://127.0.0.1:8538/`. Agents reach `/mcp` with a token made by
+`http://127.0.0.1:8538/` (its data, as JSON: `/api/status` there). The guides write
+`coordinator`: the binary you built, on your `PATH` or by its path. Agents reach `/mcp` with a token made by
 `go run ./cmd/agenttoken -config /tmp/coordinator.json <agent> <provider>` (`claude`, `codex` or
 `other`; printed once, only its hash is kept). `examples/coordinator.json` is the smallest file
 that runs; `examples/coordinator.full.json` has every section (budget, notices, the dispatcher).
@@ -113,7 +132,8 @@ and the known limits).
 ## Configuration
 
 The service reads one JSON file: `-config`, else the file `CONFIG_FILE` names, else
-`config/coordinator.json`. Unknown keys are refused, and the options are checked at start: a
+`config/coordinator.json` (`coordinator go-live` and `coordinator dispatcher` read the deployed
+file instead: `-config`, default `/etc/coordinator/coordinator.json`). Unknown keys are refused, and the options are checked at start: a
 missing required option, a bad value or a contradiction stops the program with a message naming
 the key.
 Secrets never go in the file; it names the environment variable or the file that holds each.
@@ -193,7 +213,7 @@ is refused. `<provider>` is `claude` or `codex`; `[]` is an entry of a list.
 | `coordinator.dispatcher.models[].provider` | provider | required in a rule | which provider the rule is for | `"claude"` |
 | `coordinator.dispatcher.models[].type` | issue type | any | matches the issue's Type | `"bug"` |
 | `coordinator.dispatcher.models[].size` | `S`, `M`, `L` | any | matches the issue's Size | `"L"` |
-| `coordinator.dispatcher.models[].model` | model name | required in a rule | the model a matching worker runs on, one of its provider's; `default` is the tool's own | `"sonnet"` |
+| `coordinator.dispatcher.models[].model` | model name | required in a rule | the model a matching worker runs on, one of its provider's (claude: `opus`, `sonnet`, `haiku`, `fable` or `claude-…`; codex: `gpt-…`, `o<n>…` or `codex-…`); `default` is the tool's own | `"sonnet"` |
 | `coordinator.dispatcher.models[].effort` | effort | the tool's | the reasoning effort | `"medium"` |
 | `coordinator.dispatcher.review_models[].provider` | provider | required in a rule | as in `models`, for reviews and arbitrations | `"claude"` |
 | `coordinator.dispatcher.review_models[].type` | issue type | any (must be empty) | a review's model does not depend on the issue | |

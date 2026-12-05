@@ -32,7 +32,8 @@ under `.github/workflows/`. Instead of failing, the worker hands the commit to a
 
 **What the worker does.** It commits, does not push, and calls the MCP tool `handoff_push` with
 its `claim_id`, `fence`, a `request_id`, the full 40-character `commit` sha of its branch's head,
-and the `files` its branch changes (`git diff --no-renames --name-only`). The call is refused:
+and the `files` its branch changes against the base (`git diff --no-renames --name-only
+origin/main...HEAD`, with the pull request's base for `main`). The call is refused:
 
 - when none of the files is under `.github/workflows/` (the worker pushes those itself);
 - on a stale fence, or for a claim handed off already;
@@ -90,8 +91,8 @@ one put on a claim that has no pull request yet does nothing.
 
 A round starts when the claim is in the write scope, its pull request is known, its session is
 gone, no other round runs on it, and no removal of the label is still on its way to GitHub. The
-dispatcher then starts a new session of the same agent, moves the claim to it with a new fence,
-and starts it in the same worktree on the same branch. Its prompt holds the owner's review only:
+dispatcher then starts a new session of the same agent, moves the claim to it (the claim keeps
+its fence), and starts it in the same worktree on the same branch. Its prompt holds the owner's review only:
 the owner's review summaries, comments on lines and in the conversation, the newest whole within
 12 kB, and the `gh` commands to read the rest. Anyone else's comments are left out, since anyone
 who can comment could otherwise write a worker's instructions. The worker answers the review

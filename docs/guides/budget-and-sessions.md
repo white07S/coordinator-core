@@ -55,7 +55,7 @@ The gate never treats a missing figure as spare:
 | all known, all under `routine` | any work |
 | a known window at or above `routine` | urgent work only |
 | a known window at or above `urgent` | none, whatever the other windows say |
-| under `routine`, but a window unknown (missing, older than `stale_after`, or reset since) | **one session of the provider at a time**: refused while any of its agents holds a working claim (a claim in review does not count) |
+| under `routine`, but a window unknown (missing, older than `stale_after`, or reset since) | **one session of the provider at a time**: refused while any of its agents holds a working claim or a claim in review with a fix under way (reviewer sessions do not count) |
 | over `routine` with another window unknown | urgent work, one session at a time |
 
 A provider's login that the login checks judge failed also gets no new claims
@@ -67,7 +67,8 @@ The refusal says why, for example
 
 ### Budget notices
 
-On the route `notifier.alertmanager.routes.budget`, checked every minute:
+Notices need a `notifier.alertmanager` section; without one nothing is sent, and nothing warns
+about it. On the route `notifier.alertmanager.routes.budget`, checked every minute:
 
 | Notice | Severity | Fires |
 |---|---|---|
@@ -82,7 +83,10 @@ for Claude: Claude's figures arrive only while a session runs, so a quiet night 
 The coordinator does not ask Claude or Codex for usage. The logins belong to the runner's user,
 and the service runs as its own user with the home folders hidden. Something on the runner's
 machine, running as the runner's user, must write these files into `usage.dir`. The service
-reads that folder every `usage.poll` (default `1m`) and only reads it.
+reads that folder every `usage.poll` (default `1m`) and only reads it, once it leads and its
+GitHub mirror is built: with a GitHub token that does not work, the readings are never taken and
+the status page shows every window as unknown. Get GitHub working first (the README's Quick
+start says how to tell).
 
 | File | Written by (for example) | Used by |
 |---|---|---|
@@ -96,6 +100,9 @@ folder must be readable by the service's user. With `examples/systemd/coordinato
 folder outside `/home`, such as `/var/lib/coordinator/usage`.
 
 ### `claude.json` and `codex.json` (version 1)
+
+The timestamps below are examples; a file in use carries current ones (`date +%s`), or it reads
+as stale or reset:
 
 ```json
 {
@@ -195,8 +202,9 @@ rounds all hold a place until the runner reports their process gone.
 ```
 
 `max_sessions` is the machine's capacity for builds side by side, not a budget. The budget
-decides above both caps: over its routine limit a provider starts nothing anywhere, and with its
-usage unknown it runs one session in all repositories together. A session not yet given work
+decides above both caps: over its routine limit a provider starts only urgent work, over its
+urgent limit nothing, and with its usage unknown one working session at a time in all
+repositories together (as the table above counts them). A session not yet given work
 holds a place in every repository.
 
 ## Touches: keeping overlapping work apart
@@ -236,7 +244,7 @@ The page is served at `server.status_listen` and refreshes every 10 seconds:
   login's state.
 - **What needs a look**, at the top: "<provider>: routine work held", "<provider>: no work at all",
   and failed or expiring logins.
-- **Open claims:** each claim's state, lease and session, and its **Tokens** against the ceiling.
+- **Open claims:** each claim's state, lease and session, and its **Tokens** used so far (compare with your `coordinator.ceiling` for its size).
 - **Dispatcher sessions:** open sessions and those ended in the last 24 hours, with model, state,
   activity, and when each was last seen, gone and ended.
 - **Dispatcher:** whether the configuration allows it, the owner's switch, and who switched it

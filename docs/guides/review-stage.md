@@ -94,11 +94,15 @@ correct it):
 | `coordinator.dispatcher.rules.public` | The file of rules for writing in a public repository, added to the RULES there. |
 | runner: `claude.review_dirs` | Folders a Claude reviewer may read besides its worktree: put the folder holding the rules files here. |
 
+The files are not read or checked at start: their paths go into the prompts, and the reviewer
+reads them when a review runs, so a wrong path shows only then. Check the paths, and that a Claude reviewer may read their folder.
+
 A finding that quotes one of these files' lines is a blocking finding with a RULE proof.
 
-## Reviewer sessions are read-only
+## Reviewer sessions cannot write to GitHub
 
-A reviewer cannot change anything outside its own worktree:
+A reviewer has no way to change the repository or the board; on its machine it is no more
+contained than a worker (below):
 
 - its environment has no GitHub token, no git credentials and no SSH agent, so it cannot push,
   comment or open anything;
@@ -109,8 +113,9 @@ A reviewer cannot change anything outside its own worktree:
   request's settings; every MCP server but `review` is turned off for a Codex reviewer;
 - the worktree is removed when the session is gone.
 
-It is not sandboxed: it runs the pull request's tests as the runner's user, the same trust as
-the worker that wrote them. Reproducers in disputes run in a sandbox (`bwrap`: no network, the
+It is not sandboxed: a Claude reviewer runs with its permission prompts skipped and a Codex
+reviewer with full access, and it runs the pull request's tests as the runner's user, the same
+trust as the worker that wrote them; what that user can read or change, it can. Reproducers in disputes run in a sandbox (`bwrap`: no network, the
 worktree the only writable place).
 
 ## What you see on the pull request
@@ -152,7 +157,7 @@ It is read-only. It prints one line per check and exits with an error unless all
 | `open` | The pull request is open and not merged. |
 | `checks green` | Its checks are green on the current head. |
 | `independent review` | A posted review of exactly the current head, by the provider that is not the author's, clean, or with every blocking finding settled since. |
-| `blocking findings` | Every blocking finding is fixed, dropped (by evidence or the arbiter) or decided by the owner. |
+| `blocking findings` | No blocking finding is open or waiting for the owner: each is fixed or dropped (by evidence, the arbiter or the owner). An upheld finding stays open until it is fixed. |
 | `no changes requested` | `changes-requested` is not on the issue. |
 | `no CI files` | Nothing under `.github/` changes. |
 

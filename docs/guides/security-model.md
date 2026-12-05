@@ -105,8 +105,8 @@ derived from its cause ([DESIGN.md §3](../DESIGN.md#3-writes-to-github-the-outb
 
 - **One claim per issue.** A unique index allows at most one open claim per issue and one per
   session.
-- **Fencing token.** Each time a session is attached to a claim (the first, or a new one for a
-  fix round or after a pause), the claim gets a new fence. Every later MCP call of the session
+- **Fencing token.** A claim gets its fence when it is made (and a new one when a paused claim
+  is taken up again); a fix round's session takes the claim over with the same fence. Every later MCP call of the session
   (heartbeat, release, end, hand-off) presents the claim id and fence; a stale pair is refused
   and changes nothing, including no outbox row.
 - **Leases.** A working claim lives `coordinator.claims.lease` (15 minutes) without a heartbeat;
@@ -114,8 +114,10 @@ derived from its cause ([DESIGN.md §3](../DESIGN.md#3-writes-to-github-the-outb
   sweep, never revived by a late heartbeat. A claim with no progress (no new branch tip, no
   conversation comment) for `coordinator.release.stall_after` (24 hours) is released even while
   its lease is renewed.
-- **Request ids.** Every MCP call that changes something carries a request id chosen by the
-  caller; a retry returns the stored result instead of acting twice.
+- **Request ids.** `claim_next`, `release`, `end_session`, `handoff_push` and `submit_task`
+  take a `request_id` chosen by the caller; a retry with it returns the
+  stored result instead of acting twice. `heartbeat` and `answer_findings` are safe to repeat as
+  they are, and a review already submitted is refused, not taken twice.
 - **The leader lease.** Only the instance holding the leader lease delivers writes, polls and
   runs the dispatcher; each of their transactions checks the lease first.
 - **Database time.** Leases and timeouts are compared with the database's `now()`, not a
