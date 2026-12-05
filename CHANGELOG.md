@@ -6,9 +6,10 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 ## Unreleased
 
 - claims: an issue is not handed out while it is Size L, labelled `needs-template` or
-  `possible-duplicate`, or, in its own text, answers the form's "Who" with "human only" or names
-  under "Blocked by" an issue not known to be closed (as the label and links made by
-  `submit_task` already did). An issue made by hand is held to the form as one made through it.
+  `possible-duplicate`, or, made by hand, answers the form's "Who" with "human only" in its text
+  or names under "Blocked by" an issue not known to be closed (for an issue made through
+  `submit_task`, the label and links it made still decide). Splits carry such blockers to the
+  sub-issues, and `/ready` refuses an issue no agent would take.
 - docs: the README's "How it works", and guides for operators in `docs/guides/` (logins and
   credentials, budget and sessions, picking up work, the review stage, disagreements and loops,
   hand-offs, conflicts and failed checks, commands and notices, operations, security model).

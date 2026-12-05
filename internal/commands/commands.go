@@ -208,6 +208,14 @@ func (h *Handler) apply(ctx context.Context, tx pgx.Tx, repo string, issue int, 
 			return "`/ready`: the issue is for a human only (`who:human-only`); no agent takes it, so it is not marked ready.", nil
 		case slices.Contains(labels, "needs-template"):
 			return "`/ready`: the issue does not follow the Task form yet (`needs-template`); fix it, then say `/ready` again.", nil
+		}
+		if why, err := claims.HeldByForm(ctx, tx, h.Claims.BoardKey(), repo, issue); err != nil || why != "" {
+			if err != nil {
+				return "", err
+			}
+			return "`/ready`: no agent would take it: " + why + "; not marked ready.", nil
+		}
+		switch {
 		case status == "Todo":
 			return "`/ready`: the issue is in Todo already; nothing changed.", nil
 		case status != "" && status != "Backlog":

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -116,7 +117,7 @@ func Detect(ctx context.Context, tx pgx.Tx, board string) error {
 		  join board_items b on b.board = $1 and b.repo = i.repo and b.number = i.number
 		 where i.state = 'open' and not i.is_pr and b.fields->'Size'->>'Name' = 'L'
 		   and b.fields->'Status'->>'Name' in ('Backlog', 'Todo')
-		   and not ('who:human-only' = any(i.labels))
+		   and not ('who:human-only' = any(i.labels)) and not `+claims.HumanOnlySQL+`
 		   and not exists (select 1 from claims c where c.repo = i.repo and c.issue = i.number and c.closed_at is null)
 		   and not exists (select 1 from split_proposals p where p.repo = i.repo and p.issue = i.number)
 		   -- made through intake with its sub-issues (intake requires them for L): split already
@@ -137,7 +138,7 @@ const dueSQL = `select p.repo, p.issue from split_proposals p
 	 where p.state = 'requested' and p.checked and p.attempts < $1
 	   and (p.taken_at is null or p.taken_at < now() - interval '10 minutes')
 	   and i.state = 'open' and b.fields->'Size'->>'Name' = 'L' and b.fields->'Status'->>'Name' in ('Backlog', 'Todo')
-	   and not ('who:human-only' = any(i.labels))
+	   and not ('who:human-only' = any(i.labels)) and not ` + claims.HumanOnlySQL + `
 	   and not exists (select 1 from claims c where c.repo = i.repo and c.issue = i.number and c.closed_at is null)`
 
 // Due says whether a draft could be handed out now (any board: Take checks its own).
@@ -297,15 +298,22 @@ type Inherit struct {
 func inheritOf(ctx context.Context, tx pgx.Tx, repo string, issue int) (Inherit, error) {
 	in := Inherit{BlockedBy: "none"}
 	var body string
-	var blockers []string
+	var blockers, fromBody []string
 	if err := tx.QueryRow(ctx, `select coalesce(i.body, ''),
 		       coalesce((select array_agg(x.blocker_repo || '#' || x.blocker_issue order by x.blocker_repo, x.blocker_issue)
 		                   from dependencies x left join issues bi on bi.repo = x.blocker_repo and bi.number = x.blocker_issue
 		                  where x.repo = i.repo and x.issue = i.number
 		                    -- open, or not known closed (a blocker the mirror does not hold)
-		                    and coalesce(bi.state, case when x.blocker_state = 'closed' then 'closed' else 'open' end) = 'open'), '{}')
-		  from issues i where i.repo = $1 and i.number = $2`, repo, issue).Scan(&body, &blockers); err != nil {
+		                    and coalesce(bi.state, case when x.blocker_state = 'closed' then 'closed' else 'open' end) = 'open'), '{}'),
+		       -- and those its own text names (an issue made by hand has no links for them)
+		       coalesce((select array_agg(o.brepo || '#' || o.bnum order by o.brepo, o.bnum) from (`+claims.OpenBodyBlockersSQL+`) o), '{}')
+		  from issues i where i.repo = $1 and i.number = $2`, repo, issue).Scan(&body, &blockers, &fromBody); err != nil {
 		return in, err
+	}
+	for _, b := range fromBody {
+		if !slices.Contains(blockers, b) {
+			blockers = append(blockers, b)
+		}
 	}
 	if len(blockers) > 0 {
 		in.BlockedBy = strings.Join(blockers, ", ")
@@ -341,7 +349,7 @@ func section(body, name string) string {
 func ineligible(ctx context.Context, tx pgx.Tx, board, repo string, issue int) (string, error) {
 	var open, human, claimed bool
 	var size string
-	err := tx.QueryRow(ctx, `select i.state = 'open', 'who:human-only' = any(i.labels),
+	err := tx.QueryRow(ctx, `select i.state = 'open', 'who:human-only' = any(i.labels) or `+claims.HumanOnlySQL+`,
 		       exists (select 1 from claims c where c.repo = i.repo and c.issue = i.number and c.closed_at is null),
 		       coalesce((select b.fields->'Size'->>'Name' from board_items b where b.board = $3 and b.repo = i.repo and b.number = i.number), '')
 		  from issues i where i.repo = $1 and i.number = $2`, repo, issue, board).Scan(&open, &human, &claimed, &size)

@@ -244,6 +244,7 @@ func TestReady(t *testing.T) {
 		}
 		return c
 	}
+	w.exec(`update issues set labels = '{}' where repo = $1 and number = 1`, w.repo) // no duplicate to settle first
 	w.comment(1, "the-owner", "/ready")
 	got := strings.Join(w.writes(1), "\n")
 	if !strings.Contains(got, `"option_id":"O_Todo"`) || !strings.Contains(got, "Status set to Todo with the owner's approval") || marks(1) != 1 {
@@ -258,6 +259,8 @@ func TestReady(t *testing.T) {
 		{`update issues set state = 'closed' where repo = $1 and number = 3`, "the issue is closed"},
 		{`update issues set state = 'open', labels = '{who:human-only}' where repo = $1 and number = 3`, "for a human only"},
 		{`update issues set labels = '{needs-template}' where repo = $1 and number = 3`, "does not follow the Task form"},
+		{`update issues set labels = '{possible-duplicate}' where repo = $1 and number = 3`, "no agent would take it: it may be a duplicate"},
+		{`update issues set labels = '{}', body = E'### Who\n\nhuman only\n' where repo = $1 and number = 3`, "its text answers Who with"},
 	} {
 		w.exec(c.set, w.repo)
 		w.comment(3, "the-owner", "/ready")

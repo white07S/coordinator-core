@@ -394,7 +394,7 @@ func TestSplitStopsWhenTheIssueCloses(t *testing.T) {
 // owner approved.
 func TestSplitInherits(t *testing.T) {
 	w := newWorld(t)
-	w.exec(`update issues set body = E'### Goal\n\nAll of it\n\n### Prefers\n\ncodex\n\n### Layer\n\ncore\n\n### Touches\n\ninternal/pricing\n'
+	w.exec(`update issues set body = E'### Goal\n\nAll of it\n\n### Blocked by\n\no/elsewhere#5\n\n### Prefers\n\ncodex\n\n### Layer\n\ncore\n\n### Touches\n\ninternal/pricing\n'
 		where repo = $1 and number = 1`, w.repo)
 	w.exec(`insert into dependencies (repo, issue, blocker_repo, blocker_issue) values ($1, 1, $1, 2)`, w.repo)            // is open
 	w.exec(`insert into dependencies (repo, issue, blocker_repo, blocker_issue) values ($1, 1, 'o/elsewhere', 9)`, w.repo) // not mirrored
@@ -413,7 +413,8 @@ func TestSplitInherits(t *testing.T) {
 		t.Fatalf("%+v", in.got)
 	}
 	for _, task := range in.got {
-		if task.BlockedBy != "o/elsewhere#9, "+w.repo+"#2" || task.Touches != "internal/pricing" || task.Prefers != "codex" || task.Layer != "core" {
+		// the links' open blockers, then the one only its text names (made by hand: no link)
+		if task.BlockedBy != "o/elsewhere#9, "+w.repo+"#2, o/elsewhere#5" || task.Touches != "internal/pricing" || task.Prefers != "codex" || task.Layer != "core" {
 			t.Fatalf("%+v", task)
 		}
 	}

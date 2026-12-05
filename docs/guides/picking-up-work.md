@@ -51,10 +51,13 @@ from the text and which only from GitHub:
 |---|---|
 | Prefers, Touches, Model, Type (for the model policy); Who and Blocked by (below) | Who (the `who:human-only` label), Blocked by (GitHub "Blocked by" links), Size (the board field) |
 
-Who and Blocked by count either way: an issue whose text answers "Who" with "human only", or
-whose "Blocked by" line names an issue (`#12`, `acme/other#40`) that is not known to be closed,
-is not taken, as with the label or the links. A blocker the coordinator does not mirror counts as
-open; write "none" when there is none.
+For an issue made by hand, its text's Who and Blocked by count too: if it answers "Who" with
+"human only" (in any case), or its "Blocked by" line names an issue (`#12`, `acme/other#40`, or a
+GitHub issue link) that is not known to be closed, it is not taken. Only the first line under the
+last "Blocked by" heading is read; a blocker the coordinator neither mirrors nor has seen closed
+counts as open, and an issue naming itself is ignored. Write "none" when nothing blocks it. For an
+issue made through `submit_task` the label and the links are what count (it turned the text into
+them), so removing the label or a link frees it.
 
 ## Backlog and Todo
 
@@ -106,8 +109,8 @@ open claim, and:
 | Not taken while | How to clear it |
 |---|---|
 | it has the label `blocked` | Close the blockers, or remove the "Blocked by" link. |
-| it has the label `who:human-only`, or its text answers "Who" with "human only" | Remove the label, or change the answer. |
-| its text's "Blocked by" names an issue not known to be closed | Close it, or change the line ("none"). |
+| it has the label `who:human-only`, or (made by hand) its text answers "Who" with "human only" | Remove the label; for a hand-made issue, change the answer too. |
+| (made by hand) its text's "Blocked by" names an issue not known to be closed | Close it, or change the line ("none"). |
 | its Size is L | Split it into sub-issues; the parts are taken. |
 | it has the label `needs-template` or `possible-duplicate` | Complete the form and remove the label; `/dup-ok` or `/dup-of #n`. |
 | it has an `owner:` label that is not the agent's (`owner:me`, another agent's) | Remove the label, or `/assign`. |
@@ -134,8 +137,8 @@ repository is refused. Otherwise the similarity of title and goal together decid
 - `/dup-ok`: not a duplicate; `possible-duplicate` is removed.
 - `/dup-of #11`: the issue is closed as not planned with "Duplicate of #11", Status Done.
 
-`possible-duplicate` does not stop a claim; settle it before the issue reaches Todo. Issues made
-by hand are not compared.
+`possible-duplicate` keeps the issue from being claimed, and `/ready` refuses it, until it is
+settled. Issues made by hand are not compared.
 
 ## Order, Prefers and urgent
 

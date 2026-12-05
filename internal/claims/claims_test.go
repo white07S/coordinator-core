@@ -970,36 +970,56 @@ func TestNeutralOwnerLabelIsNobodys(t *testing.T) {
 
 // An issue made by hand is held to the form: never Size L, never while it waits for a maintainer
 // (needs-template, possible-duplicate), and its body's own "Who" and "Blocked by" answers count.
+// An issue made through intake is held by its label and links only: its text is not read for them.
 func TestHandMadeIssuesFollowTheForm(t *testing.T) {
 	w := newWorld(t)
 	a := w.agent("claude")
 	body := func(n int, b string) {
 		w.exec(`update issues set body = $3 where repo = $1 and number = $2`, w.repo, n, b)
 	}
+	free := func(n int) {
+		w.issue(n, "Done", old, n)
+		w.exec(`update issues set state = 'closed' where repo = $1 and number = $2`, w.repo, n)
+	}
 	w.issue(1, "Todo", old, 1)
 	w.exec(`update board_items set fields = jsonb_set(fields, '{Size}', '{"Name": "L"}') where repo = $1 and number = 1`, w.repo)
 	w.issue(2, "Todo", old, 2, "needs-template")
 	w.issue(3, "Todo", old, 3, "possible-duplicate")
 	w.issue(4, "Todo", old, 4)
-	body(4, "### Goal\n\nx\n\n### Who\n\nhuman only\n")
+	body(4, "### Goal\n\nx\n\n### Who\n\nHuman only\n") // in any case
 	w.issue(5, "Todo", old, 5)
 	body(5, "### Blocked by\n\n#20, acme/elsewhere#3\n") // #20 open, the other not mirrored
 	w.issue(20, "Backlog", old, 20)
 	w.issue(6, "Todo", old, 6)
-	body(6, "### Blocked by\n\n#21\n") // #21 closed: free
-	w.issue(21, "Done", old, 21)
-	w.exec(`update issues set state = 'closed' where repo = $1 and number = 21`, w.repo)
+	body(6, "### Blocked by\r\n\r\n#21 \r\n") // closed; CRLF
+	free(21)
 	w.issue(8, "Todo", old, 8)
 	body(8, "### Blocked by\n\nacme/elsewhere#3\n") // not in the mirror: held
+	w.issue(9, "Todo", old, 9)
+	body(9, "### Blocked by\n\nhttps://github.com/"+w.repo+"/issues/20\n") // a link to the open #20
+	w.issue(10, "Todo", old, 10)
+	body(10, "### Blocked by\n\nacme/elsewhere#4\n") // not mirrored, but the blocker sweep saw it closed
+	w.exec(`insert into dependencies (repo, issue, blocker_repo, blocker_issue, blocker_state) values ($1, 100, 'acme/elsewhere', 4, 'closed')`, w.repo)
+	w.issue(11, "Todo", old, 11)
+	body(11, "### Blocked by\n\n#11, #9999999999\n") // itself, and a number too long to be one: nothing
+	w.issue(12, "Todo", old, 12)
+	body(12, "### Who\n\nhuman only\n\n### Who\n\n_No response_\n") // the last heading's answer counts
+	w.issue(13, "Todo", old, 13)
+	body(13, "### Who\n\nhuman only\n\n### Blocked by\n\n#20\n") // made through intake: the text is not read
+	req := uuid()
+	w.exec(`insert into outbox (order_key, idem_key, kind, payload) values ($1 || '#13', $1 || '-intake-13', 'issue', '{}')`, w.repo)
+	w.exec(`insert into requests (request_id, agent, method, result) values ($1::uuid, 'x', 'submit_task', '{}')`, req)
+	w.exec(`insert into intake (request_id, repo, task, creation_key, issue_number, followups_enqueued)
+		values ($2::uuid, $1, '{}', $1 || '-intake-13', 13, true)`, w.repo, req)
 	w.issue(7, "Todo", old, 7)
 	body(7, "An example: ### Who human only\n\n### Who\n\nagents may take it\n\n### Blocked by\n\nnone\n")
 	var got []int
-	for range 5 {
+	for range 10 {
 		if c := w.claim(a).Claim; c != nil {
 			got = append(got, c.Issue)
 		}
 	}
-	if fmt.Sprint(got) != "[6 7]" {
-		t.Fatalf("claimed %v, want [6 7]", got)
+	if fmt.Sprint(got) != "[6 7 10 11 12 13]" {
+		t.Fatalf("claimed %v, want [6 7 10 11 12 13]", got)
 	}
 }

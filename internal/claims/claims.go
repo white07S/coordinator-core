@@ -120,7 +120,8 @@ func (s *Service) ClaimNextWithin(ctx context.Context, agent, sessionID, request
 				return err
 			}
 			if c == nil {
-				out.Reason = "nothing eligible: no issue in Todo that is unblocked, not human-only, and yours or unassigned for the grace period"
+				out.Reason = "nothing eligible: no issue in Todo that is unblocked, not human-only, not of Size L, not waiting " +
+					"for a maintainer (needs-template, possible-duplicate), and yours or unassigned for the grace period"
 				if why != "" {
 					out.Reason = why
 				}
@@ -304,23 +305,64 @@ func (s *Service) claimNext(ctx context.Context, tx pgx.Tx, agent, sessionID str
 	}
 }
 
-// humanOnlySQL says the issue's body answers the form's "Who" with "human only": the last
-// "### Who" heading at the start of a line with its answer alone on a line below (an example
-// quoted earlier in the body does not count), as for Prefers.
-const humanOnlySQL = `coalesce((select m[1] from regexp_matches(i.body,
-	'^### Who[ \t\r]*\n(?:[ \t\r]*\n)*[ \t]*(agents may take it|human only)[ \t\r]*$', 'gn')
-	with ordinality r(m, k) order by k desc limit 1), '') = 'human only'`
+// handMadeSQL says the issue i was not made through intake (submit_task). For such an issue the
+// form's text is all there is; intake turns Who and Blocked by into the label and the links, which
+// the owner may then change, so its text is not read for them.
+const handMadeSQL = `not exists (select 1 from intake n where n.repo = i.repo and n.issue_number = i.number)`
 
-// blockedByBodySQL says the issue's body names, under the form's last "Blocked by" heading, an
-// issue (#12, or owner/name#12) that is not known to be closed: open, or not in the mirror (a
-// blocker that cannot be seen holds the issue rather than letting it through).
-const blockedByBodySQL = `exists (
-	select 1
+// HumanOnlySQL says the issue i, made by hand, answers the form's "Who" with "human only" (in any
+// case): the answer under the last "### Who" heading at the start of a line (an example quoted
+// earlier does not count; an empty answer, "_No response_", is no restriction).
+const HumanOnlySQL = `(` + handMadeSQL + ` and coalesce((select lower(btrim(m[1], E' \t\r')) from regexp_matches(i.body,
+	'^### Who[ \t\r]*\n(?:[ \t\r]*\n)*([^\n]*)', 'gn')
+	with ordinality r(m, k) order by k desc limit 1), '') = 'human only')`
+
+// OpenBodyBlockersSQL is the rows (repo, number) of the issues that the body of the issue i, made
+// by hand, names
+// on the line under its form's last "### Blocked by" heading (#12, owner/name#12, or a GitHub
+// issue or pull request link) and that are not known to be closed: by the mirror when it holds
+// the issue, else by what the blocker sweep last saw of it (dependencies.blocker_state); one known
+// to neither counts as open, so a blocker that cannot be seen holds the issue. Numbers have at
+// most nine digits; a repository is matched as written.
+const OpenBodyBlockersSQL = `select r.brepo, r.bnum from (
+	select coalesce(ref[1], ref[3], i.repo) as brepo, coalesce(ref[2], ref[4])::int as bnum
 	  from (select m[1] as line from regexp_matches(i.body, '^### Blocked by[ \t\r]*\n(?:[ \t\r]*\n)*([^\n]*)', 'gn')
-	          with ordinality r(m, k) order by k desc limit 1) s,
-	       regexp_matches(s.line, '(?:^|[^A-Za-z0-9_./-])(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#([0-9]+)', 'g') ref
-	 where not exists (select 1 from issues bi where lower(bi.repo) = lower(coalesce(ref[1], i.repo))
-	                      and bi.number = ref[2]::int and bi.state = 'closed'))`
+	          with ordinality x(m, k) order by k desc limit 1) s,
+	       regexp_matches(s.line,
+	         '(?:^|[^A-Za-z0-9_./[-])(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#([0-9]{1,9})(?![0-9])' ||
+	         '|github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:issues|pull)/([0-9]{1,9})(?![0-9])', 'g') ref) r
+	 where ` + handMadeSQL + `
+	   and not (r.brepo = i.repo and r.bnum = i.number) -- itself: no blocker
+	   and coalesce((select bi.state from issues bi where bi.repo = r.brepo and bi.number = r.bnum),
+	                (select 'closed' from dependencies d where d.blocker_repo = r.brepo and d.blocker_issue = r.bnum
+	                    and d.blocker_state = 'closed' limit 1),
+	                'open') <> 'closed'`
+
+// HeldByForm says why the form keeps an issue from being claimed, or "": Size L, a label that
+// waits for a maintainer, or (made by hand) its text's "Who" or "Blocked by". /ready asks it, so
+// it never promises what claim_next will refuse.
+func HeldByForm(ctx context.Context, tx pgx.Tx, board, repo string, issue int) (string, error) {
+	var large, dup, human, blocked bool
+	err := tx.QueryRow(ctx, `select coalesce((select b.fields->'Size'->>'Name' from board_items b
+	           where b.board = $3 and b.repo = i.repo and b.number = i.number), '') = 'L',
+	       'possible-duplicate' = any(i.labels), `+HumanOnlySQL+`, exists (`+OpenBodyBlockersSQL+`)
+	  from issues i where i.repo = $1 and i.number = $2`, repo, issue, board).Scan(&large, &dup, &human, &blocked)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "", nil
+	case err != nil:
+		return "", err
+	case large:
+		return "it is Size L: split it into sub-issues, which are taken", nil
+	case dup:
+		return "it may be a duplicate (`possible-duplicate`): `/dup-ok` or `/dup-of #n` first", nil
+	case human:
+		return "its text answers Who with \"human only\"", nil
+	case blocked:
+		return "its text's \"Blocked by\" names an issue that is not known to be closed", nil
+	}
+	return "", nil
+}
 
 // readySQL says an issue (i, its board item b) was moved to Todo with the owner's approval
 // (/ready, submit_task's ready), so it skips the grace. The mark counts for the move its
@@ -389,8 +431,8 @@ func (s *Service) candidates(ctx context.Context, tx pgx.Tx, agent string, offse
 		   and coalesce(b.fields->'Size'->>'Name', '') <> 'L'
 		   and not ('needs-template' = any(i.labels))
 		   and not ('possible-duplicate' = any(i.labels))
-		   and not `+humanOnlySQL+`
-		   and not `+blockedByBodySQL+`
+		   and not `+HumanOnlySQL+`
+		   and not exists (`+OpenBodyBlockersSQL+`)
 		   -- one refactor of the weekly sweep in progress per repository
 		   and not (position('Refactor sweep fingerprint: ' in i.body) > 0 and exists (
 		         select 1 from claims r join issues ri on ri.repo = r.repo and ri.number = r.issue
