@@ -151,7 +151,7 @@ def commit_range(base, head):
 
 
 def main():
-    if len(sys.argv) < 3 or sys.argv[1] not in ("commit-msg", "commits", "text", "code"):
+    if len(sys.argv) < 3 or sys.argv[1] not in ("commit-msg", "commits", "text", "code") or (sys.argv[1] == "commits" and len(sys.argv) < 4):
         print("\n".join(__doc__.strip().splitlines()[2:6]), file=sys.stderr)
         return 2
     try:
@@ -180,7 +180,7 @@ def main():
             problems = denied(text, entries)
             if sys.argv[1] == "text" and WORKERS.search(text):
                 problems.append("names an automated worker or tool credit")
-    except ScanError as e:
+    except (ScanError, OSError) as e:
         print(f"leakscan: {e}", file=sys.stderr)
         return 2
     if entries is None:

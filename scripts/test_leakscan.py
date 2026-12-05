@@ -168,6 +168,10 @@ class Exits(unittest.TestCase):
             self.assertEqual(out.returncode, 2)
             self.assertNotIn("Traceback", out.stderr)
             self.assertEqual(len(out.stderr.strip().splitlines()), 1)
+            for args in (("code", os.path.join(tmp, "missing.txt")), ("commits", "-")):
+                out = self.run_scan(*args, env={"DENY_LIST_FILE": deny})
+                self.assertEqual(out.returncode, 2, args)
+                self.assertNotIn("Traceback", out.stderr)
 
 if __name__ == "__main__":
     unittest.main()
