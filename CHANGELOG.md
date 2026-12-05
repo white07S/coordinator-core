@@ -3,6 +3,11 @@
 All notable changes for users of coordinator-core. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor version may change configuration or behaviour, and says so here.
 
+## Unreleased
+
+- docs: the README's configuration reference lists every option of the service's and the
+  runner's file, with its type, default, meaning and an example; CI checks it against the schema.
+
 ## v0.1.0
 
 The first public release.

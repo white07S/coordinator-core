@@ -61,24 +61,139 @@ that runs; `examples/coordinator.full.json` has every section (budget, notices, 
 ## Configuration
 
 The service reads one JSON file: `-config`, else the file `CONFIG_FILE` names, else
-`config/coordinator.json`. Unknown keys are refused; every option is checked at start.
-`examples/coordinator.full.json` sets every section, and `config/config.go` documents every field.
-Secrets never go in the file: it names the environment variables or files that hold them.
+`config/coordinator.json`. Unknown keys are refused, and every option is checked at start: a
+missing required option or a bad value stops the program with a message naming the key.
+Secrets never go in the file; it names the environment variable or the file that holds each.
+`examples/coordinator.json` is the smallest file that runs; `examples/coordinator.full.json` sets
+every section. Both are loaded by the tests in CI.
 
-| Section | What it sets |
-|---|---|
-| `server` | `listen` (loopback only), `status_listen` and `status_hosts` for the status page, `status_theme` (below) |
-| `store.postgres` | `url_env` (the variable with the app role's URL), `schema` |
-| `tracker.github` | `api_url`, `token_env` / `token_file`, `repositories_file` (or `repositories` and `write_scope` inline), `poll_interval`, `board` (the Projects ids) |
-| `coordinator` | `deployment` (a name stamped on every outbox row), `leader`, `claims` (lease, grace), `intake` (duplicate thresholds, who may mark an issue ready), `reconcile`, `sweeps`, `release`, `budget`, `auth`, `digest`, `dispatcher` (workers, places, model policy, review models, `rules`), `ceiling`, `refactor_sweep` |
-| `usage` | the folder where the providers' usage readings and login checks are published |
-| `notifier.alertmanager` | where notices go: the variable with Alertmanager's URL, a service name, routes |
+A section marked *optional* turns its feature off when left out. A duration is written like
+`"45s"`, `"10m"` or `"2h"`; a duration left out (or `"0s"`) takes its default, and a negative one
+is refused. `<provider>` is `claude` or `codex`; `[]` is an entry of a list.
 
-The runner reads its own file (`examples/runner.json`): the coordinator's URL and its agent
-token file, where worktrees go, each repository's checkout, the workers' GitHub token, and the
-Claude Code and Codex sections. Environment: `DATABASE_URL` (or the variable `url_env` names),
-`DATABASE_OWNER_URL` for `coordinator migrate`, `WEB_DIR` to serve the status page from a folder
-instead of the one built into the program.
+### The service's file
+
+| Option | Type | Default | Meaning | Example |
+|---|---|---|---|---|
+| `server.listen` | address | required | where MCP agents, the runner and `/healthz` are served; loopback only | `"127.0.0.1:8536"` |
+| `server.status_listen` | address | off | the status page's own listener; loopback only, another port | `"127.0.0.1:8538"` |
+| `server.status_hosts` | list of hostnames | none | names the status page answers besides loopback (a reverse proxy's) | `["status.example.com"]` |
+| `server.status_theme.css` | absolute path | none (optional section) | CSS loaded after the page's own: it may redefine any design token | `"/etc/coordinator/theme.css"` |
+| `server.status_theme.attributes` | map of `data-*` attributes | none | set on `<html>` for the theme's selectors | `{"data-theme": "blue"}` |
+| `store.postgres.url_env` | variable name | required | the environment variable holding the app role's connection URL | `"DATABASE_URL"` |
+| `store.postgres.schema` | name | `public` | the schema holding this deployment's tables | `"coordinator"` |
+| `tracker.github.api_url` | URL | `https://api.github.com` | GitHub's REST and GraphQL API | `"https://api.github.com"` |
+| `tracker.github.token_env` | variable name | one of these two | the variable holding the coordinator's GitHub token, read first | `"COORDINATOR_GITHUB_TOKEN"` |
+| `tracker.github.token_file` | path | one of these two | the file holding the token, when the variable is unset | `"~/.config/coordinator/github-token"` |
+| `tracker.github.repositories_file` | path | this, or the two lists below | the repositories file: `watch`, `write_scope`, `worker`, each repository's Project and `workers` (shape: `examples/github.json`) | `"/etc/coordinator/github.json"` |
+| `tracker.github.repositories` | list of `owner/name` | without a repositories file: required | the repositories to mirror | `["acme/shop"]` |
+| `tracker.github.write_scope[].repository` | `owner/name` | without a repositories file: required (may be empty) | a watched repository the coordinator may write to | `"acme/shop"` |
+| `tracker.github.write_scope[].only_label` | label | none | write only to issues with this label, those it created, and their claims' pull requests | `"e2e-test"` |
+| `tracker.github.workers` | map of `owner/name` → {provider: count} | 2 per provider | worker sessions at once per repository and provider (0 to 8) | `{"acme/shop": {"claude": 2, "codex": 1}}` |
+| `tracker.github.poll_interval` | duration | `45s` | how often each repository is polled | `"45s"` |
+| `tracker.github.board.login` | login | required | the Projects (v2) board's owner | `"acme"` |
+| `tracker.github.board.number` | integer | required | the board's number | `7` |
+| `tracker.github.board.project_id` | node id | required | the board's node id | `"PVT_example0001"` |
+| `tracker.github.board.status.id` | node id | required | the Status field | `"PVTSSF_example0001status"` |
+| `tracker.github.board.status.options` | map name → option id | required | Backlog, Todo, In Progress, In Review, Done | `{"Todo": "aaaa0002"}` |
+| `tracker.github.board.size.id` | node id | required | the Size field | `"PVTSSF_example0001size"` |
+| `tracker.github.board.size.options` | map name → option id | required | S, M, L | `{"S": "bbbb0001"}` |
+| `tracker.github.board.project.id` | node id | required | the Project field | `"PVTSSF_example0001project"` |
+| `tracker.github.board.project.options` | map name → option id | required | the field's values | `{"Shop": "cccc0001"}` |
+| `tracker.github.board.project_name` | name | required | the Project value for a repository the repositories file gives none | `"Shop"` |
+| `coordinator.deployment` | name | required | this running coordinator; its outbox rows carry it, and it sends no other deployment's | `"main"` |
+| `coordinator.leader.name` | name | required | the leader lease's name, shared by the instances of one deployment | `"main"` |
+| `coordinator.leader.ttl` | duration | `30s` | how long the lease holds without renewal | `"30s"` |
+| `coordinator.leader.renew` | duration | `10s` | how often the leader renews it; at most half of `ttl` | `"10s"` |
+| `coordinator.claims.lease` | duration | `15m` | how long a claim lives without a heartbeat | `"15m"` |
+| `coordinator.claims.grace` | duration | `30m` | how long an unassigned issue in Todo waits before any agent may take it | `"30m"` |
+| `coordinator.intake.wait` | duration | `2s` | how long `submit_task` waits for its issue number before answering "pending" | `"2s"` |
+| `coordinator.intake.blocker_timeout` | duration | `24h` | how long a "Blocked by" naming a pending task may stay unresolved | `"24h"` |
+| `coordinator.intake.duplicates.refuse` | 0 to 1 | `0.8` | similarity at which a new task is refused as a duplicate | `0.85` |
+| `coordinator.intake.duplicates.flag` | 0 to 1 | `0.5` | similarity at which it is labelled `possible-duplicate` | `0.55` |
+| `coordinator.intake.duplicates.floor` | 0 to 1 | `0.3` | similarity below which nothing is compared further | `0.25` |
+| `coordinator.intake.ready_agents` | list of agents | nobody | agents that may pass `submit_task`'s `ready` (the owner's approval for Todo) | `["maintainer"]` |
+| `coordinator.reconcile.interval` | duration | `1m` | how often GitHub is compared with what the coordinator wrote | `"45s"` |
+| `coordinator.reconcile.settle` | duration | `10m` | how long a difference may last before it is repaired | `"5m"` |
+| `coordinator.reconcile.lookback` | duration | `168h` | how long fields of closed claims are still checked | `"72h"` |
+| `coordinator.sweeps.interval` | duration | `1m` | how often the mirror's sweeps run (blocked, templates, closures) | `"45s"` |
+| `coordinator.release.interval` | duration | `1m` | how often expired and stalled claims are released | `"45s"` |
+| `coordinator.release.stall_after` | duration | `24h` | a working claim with no progress this long is released | `"12h"` |
+| `coordinator.budget.stale_after` | duration | required with `budget` (optional section) | a usage reading older than this is unknown | `"20m"` |
+| `coordinator.budget.providers.<provider>.windows` | list: `5h`, `weekly` | required | the usage windows that must be known for this provider | `["5h", "weekly"]` |
+| `coordinator.budget.providers.<provider>.routine` | percent | required | routine work stops at this share of a window | `75` |
+| `coordinator.budget.providers.<provider>.urgent` | percent | required | urgent work stops at this share; at least `routine` | `95` |
+| `coordinator.budget.providers.<provider>.warn_unknown_after` | duration | none | a notice when no window has had a reading for this long | `"2h"` |
+| `coordinator.budget.providers.<provider>.orchestration.warn` | percent | none | a notice when the coordinator's own use reaches this share | `75` |
+| `coordinator.budget.providers.<provider>.orchestration.stop` | percent | none | the coordinator's own use stops at this share | `85` |
+| `coordinator.auth.warn_before` | duration | required with `auth` (optional section) | a login's expiry is announced this long ahead | `"120h"` |
+| `coordinator.auth.stale_after` | duration | required with `auth` | a login check older than this is unknown | `"45m"` |
+| `coordinator.dispatcher.enabled` | boolean | `false` | start and end worker sessions (the owner's switch must also be on) | `true` |
+| `coordinator.dispatcher.runner` | agent | required | the runner's agent: the only token the runner's API accepts | `"runner"` |
+| `coordinator.dispatcher.workers.<provider>.agent` | agent | none | the worker agent the dispatcher claims work for | `"claude-worker"` |
+| `coordinator.dispatcher.max_sessions` | integer | `6` | dispatcher sessions at once on the machine, reviewers included (0 to 16; 0 is the default) | `4` |
+| `coordinator.dispatcher.models[].provider` | provider | required in a rule | which provider the rule is for | `"claude"` |
+| `coordinator.dispatcher.models[].type` | issue type | any | matches the issue's Type | `"bug"` |
+| `coordinator.dispatcher.models[].size` | `S`, `M`, `L` | any | matches the issue's Size | `"L"` |
+| `coordinator.dispatcher.models[].model` | model name | required in a rule | the model a matching worker runs on; `default` is the tool's own | `"sonnet"` |
+| `coordinator.dispatcher.models[].effort` | effort | the tool's | the reasoning effort | `"medium"` |
+| `coordinator.dispatcher.review_models[].provider` | provider | required in a rule | as in `models`, for reviews and arbitrations | `"claude"` |
+| `coordinator.dispatcher.review_models[].type` | issue type | any (must be empty) | a review's model does not depend on the issue | |
+| `coordinator.dispatcher.review_models[].size` | `S`, `M`, `L` | any (must be empty) | as above | |
+| `coordinator.dispatcher.review_models[].model` | model name | required in a rule | the model reviews run on; without `review_models`, the work's policy | `"sonnet"` |
+| `coordinator.dispatcher.review_models[].effort` | effort | the tool's | the reasoning effort of reviews | `"high"` |
+| `coordinator.dispatcher.rules.work` | text | none | the rules a worker's prompt names besides the repository's AGENTS.md (a file, and the part that applies) | `"/etc/coordinator/rules/WORK.md"` |
+| `coordinator.dispatcher.rules.review` | list of files | none | the rules a reviewer's and an arbiter's prompt name besides AGENTS.md | `["/etc/coordinator/rules/REVIEW.md"]` |
+| `coordinator.dispatcher.interval` | duration | `30s` | how often the dispatcher decides | `"30s"` |
+| `coordinator.dispatcher.idle_notice` | duration | `30m` | a notice for a working session idle this long without a pull request | `"30m"` |
+| `coordinator.dispatcher.end_after` | duration | `5m` | a session idle this long with its pull request open is ended | `"5m"` |
+| `coordinator.digest.at` | `HH:MM` (UTC) | required with `digest` (optional section) | when the daily summary is sent, on the route `digest` | `"06:30"` |
+| `coordinator.ceiling.tokens` | map size → tokens | required with `ceiling` (optional section) | a claim's sessions are told to wrap up at this many weighted tokens, by the issue's Size | `{"S": 4000000, "M": 8000000, "L": 16000000}` |
+| `coordinator.ceiling.default` | tokens | required with `ceiling` | the ceiling of an issue without a size | `8000000` |
+| `coordinator.ceiling.grace` | duration | required with `ceiling` | how long after "wrap up" the claim is stopped | `"15m"` |
+| `coordinator.ceiling.hard` | multiple, at least 1 | required with `ceiling` | stopped at once at this multiple of the ceiling | `1.5` |
+| `coordinator.refactor_sweep.enabled` | boolean | `false` | `coordinator refactor-sweep` files issues (otherwise it only says what it would) | `false` |
+| `coordinator.refactor_sweep.per_week` | integer | `3` | at most this many issues per repository in seven days | `3` |
+| `coordinator.refactor_sweep.max_lines` | integer | `80` | a function longer than this is a finding | `100` |
+| `usage.dir` | absolute path | none (no readings: every window unknown) | the folder of usage readings and login checks (`docs/DESIGN.md` §8) | `"/var/lib/coordinator/usage"` |
+| `usage.poll` | duration | `1m` | how often the folder is read | `"60s"` |
+| `notifier.alertmanager.url_env` | variable name | required with `notifier` (optional section) | the variable holding Alertmanager's alerts API URL | `"NOTIFY_URL"` |
+| `notifier.alertmanager.service` | name | required with `notifier` | the `service` label on every notice | `"coordinator"` |
+| `notifier.alertmanager.routes` | map kind → route | `budget`, `auth`, `dispatch` required; `digest` with a digest | the `route` label for each kind of notice | `{"budget": "limits", "auth": "logins", "dispatch": "workers", "digest": "daily"}` |
+
+### The runner's file
+
+`coordinator runner -config <file>` (default `config/runner.json`; example: `examples/runner.json`).
+A path may start with `~/`, the runner's home.
+
+| Option | Type | Default | Meaning | Example |
+|---|---|---|---|---|
+| `url` | URL | required | the coordinator's address, on this machine | `"http://127.0.0.1:8536"` |
+| `token_file` | path | required | the runner agent's MCP token | `"~/.config/coordinator/runner-token"` |
+| `worktrees` | absolute path | required | where worker and review worktrees are made | `"~/.cache/worktrees"` |
+| `state_dir` | absolute path | required | the runner's own state | `"~/.cache/coordinator-runner"` |
+| `checkouts` | map `owner/name` → path | required | each written repository's checkout, from which worktrees are made | `{"acme/shop": "~/src/shop"}` |
+| `interval` | duration | `15s` | how often the runner syncs | `"15s"` |
+| `github_token_file` | path | required | the workers' GitHub token (the machine user's: push and pull requests only) | `"~/.config/coordinator/worker-github-token"` |
+| `claude.command` | command | required with `claude` (optional section) | Claude Code | `"claude"` |
+| `claude.tmux` | command | required with `claude` | tmux | `"tmux"` |
+| `claude.tmux_socket` | name | tmux's default | the workers' own tmux server (`tmux -L`) | `"agents"` |
+| `claude.mcp_token_file` | path | required with `claude` | the Claude worker agent's MCP token | `"~/.config/coordinator/mcp-claude-worker-token"` |
+| `claude.end_grace` | duration | `60s` | after `/exit`, a session still running is killed | `"60s"` |
+| `claude.review_dirs` | list of paths | none | folders a Claude reviewer may read besides its worktree (where the `rules.review` files are) | `["/etc/coordinator/rules"]` |
+| `codex.socket` | path | required with `codex` (optional section) | the Codex app-server daemon's socket | `"~/.codex/app-server-control/app-server-control.sock"` |
+| `codex.mcp_token_file` | path | required with `codex` | the Codex worker agent's MCP token | `"~/.config/coordinator/mcp-codex-worker-token"` |
+| `proposer.command` | absolute path | required with `proposer` (optional section) | the drafter's Claude Code, for split proposals of size L issues | `"/home/drafter/.local/bin/claude"` |
+| `proposer.user` | Unix user | required with `proposer` | the drafter's own user (never root or the runner's), run through `sudo -n -u` | `"drafter"` |
+| `proposer.model` | model name | Claude Code's | the drafter's model | `"sonnet"` |
+| `proposer.timeout` | duration | `5m` | a draft taking longer is stopped | `"5m"` |
+
+### Environment
+
+`DATABASE_URL` (or the variable `store.postgres.url_env` names), `DATABASE_OWNER_URL` for
+`coordinator migrate`, the token variable `tracker.github.token_env` names, the notifier's URL
+variable, and `WEB_DIR` to serve the status page from a folder instead of the one built into the
+program.
 
 ## Deployment
 
