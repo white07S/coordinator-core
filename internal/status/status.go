@@ -109,9 +109,10 @@ type Claim struct {
 	SessionID      *string    `json:"session_id"`
 	Tokens         *int64     `json:"tokens"`
 	Pull           *int       `json:"pull"`
-	ConflictSince  *time.Time `json:"conflict_since"` // its pull request conflicts with its base
-	Fixing         *string    `json:"fixing"`         // a round under way: changes or conflict
-	Handoff        *string    `json:"handoff"`        // a commit waiting for a maintainer's push, until its pull request is open
+	ConflictSince  *time.Time `json:"conflict_since"`   // its pull request conflicts with its base
+	ChecksRedSince *time.Time `json:"checks_red_since"` // its pull request's checks failed on its head
+	Fixing         *string    `json:"fixing"`           // a round under way: changes, conflict or checks
+	Handoff        *string    `json:"handoff"`          // a commit waiting for a maintainer's push, until its pull request is open
 }
 
 // Session is a dispatcher session: those still open and those ended within the last day.
@@ -318,7 +319,7 @@ func readProviders(ctx context.Context, tx pgx.Tx, in Inputs, snap *Snapshot) er
 
 func readClaims(ctx context.Context, tx pgx.Tx, _ Inputs, snap *Snapshot) error {
 	rows, err := tx.Query(ctx, `select c.repo, c.issue, i.title, c.agent, c.state, c.fence, c.opened_at, c.last_activity_at,
-		       c.lease_until, c.session_id::text, c.tokens, c.pull_number, c.conflict_at,
+		       c.lease_until, c.session_id::text, c.tokens, c.pull_number, c.conflict_at, c.checks_red_at,
 		       case when c.fix_base_sha is not null then coalesce(c.fix_reason, 'changes') end,
 		       case when c.pull_number is null then c.handoff_sha end
 		  from claims c left join issues i on i.repo = c.repo and i.number = c.issue
@@ -329,7 +330,7 @@ func readClaims(ctx context.Context, tx pgx.Tx, _ Inputs, snap *Snapshot) error 
 	snap.Claims, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Claim, error) {
 		var c Claim
 		return c, r.Scan(&c.Repo, &c.Issue, &c.Title, &c.Agent, &c.State, &c.Fence, &c.OpenedAt, &c.LastActivityAt,
-			&c.LeaseUntil, &c.SessionID, &c.Tokens, &c.Pull, &c.ConflictSince, &c.Fixing, &c.Handoff)
+			&c.LeaseUntil, &c.SessionID, &c.Tokens, &c.Pull, &c.ConflictSince, &c.ChecksRedSince, &c.Fixing, &c.Handoff)
 	})
 	return err
 }

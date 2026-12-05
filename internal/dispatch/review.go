@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -61,7 +62,8 @@ func (d *Dispatcher) resumeOne(ctx context.Context, provider string, w Worker) (
 	var cands []candidate
 	err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		// Changes requested first; then conflicts.
-		for _, q := range []struct{ sql, reason string }{{resumable, "changes"}, {conflicted, "conflict"}} {
+		// Changes requested first; then conflicts; then failed checks.
+		for _, q := range []struct{ sql, reason string }{{resumable, "changes"}, {conflicted, "conflict"}, {checksRed, "checks"}} {
 			rows, err := tx.Query(ctx, q.sql+` order by c.last_activity_at limit 20`, w.Agent, outbox.KindLabel)
 			if err != nil {
 				return err
@@ -125,10 +127,20 @@ func (d *Dispatcher) resume(ctx context.Context, provider string, w Worker, c ca
 		}
 		review = d.ownersOnly(feedback)
 	}
-	query := resumable
-	if c.reason == "conflict" {
-		query = conflicted
+	var failures *string // the failed checks as JSON, for a checks round's prompt; null otherwise
+	if c.reason == "checks" {
+		found, err := d.GitHub.CheckFailures(ctx, github.Repo(c.repo), head.SHA)
+		if err != nil {
+			return false, err
+		}
+		b, err := json.Marshal(nonNilFailures(found))
+		if err != nil {
+			return false, err
+		}
+		s := string(b)
+		failures = &s
 	}
+	query := map[string]string{"changes": resumable, "conflict": conflicted, "checks": checksRed}[c.reason]
 	started := false
 	err = d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// Still a candidate, under the claim's lock (the claim, then the session).
@@ -168,8 +180,10 @@ func (d *Dispatcher) resume(ctx context.Context, provider string, w Worker, c ca
 		if _, err := tx.Exec(ctx, `update claims set session_id = $2::uuid, fix_base_sha = $3, fix_reason = $4,
 			fix_pushed_at = case when $4 = 'changes' then null else fix_pushed_at end,
 			fix_abandoned_at = case when $4 = 'changes' then null else fix_abandoned_at end,
+			checks_rounds = checks_rounds + case when $4 = 'checks' then 1 else 0 end,
+			checks_failures = case when $4 = 'checks' then $5::jsonb else checks_failures end,
 			fix_tokens_from = coalesce(tokens, 0), last_activity_at = now()
-			 where id = $1::uuid`, c.claim, sid, head.SHA, c.reason); err != nil {
+			 where id = $1::uuid`, c.claim, sid, head.SHA, c.reason, failures); err != nil {
 			return err
 		}
 		started = true
@@ -222,8 +236,9 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 		return d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var pull *int
 			err := tx.QueryRow(ctx, `update claims set fix_base_sha = null, fix_reason = null, fix_tokens_from = null,
-				fix_abandoned_at = case when $3 = 'conflict' then fix_abandoned_at else now() end,
-				conflict_round_ended_at = case when $3 = 'conflict' then now() else conflict_round_ended_at end
+				fix_abandoned_at = case when $3 in ('conflict', 'checks') then fix_abandoned_at else now() end,
+				conflict_round_ended_at = case when $3 = 'conflict' then now() else conflict_round_ended_at end,
+				checks_round_ended_at = case when $3 = 'checks' then now() else checks_round_ended_at end
 				 where id = $1::uuid and fix_base_sha = $2 and closed_at is null returning pull_number`, f.claim, f.base, f.reason).Scan(&pull)
 			if errors.Is(err, pgx.ErrNoRows) || pull == nil {
 				return nil
@@ -255,13 +270,18 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 			}
 			continue
 		}
-		if f.reason == "conflict" {
+		if f.reason == "conflict" || f.reason == "checks" {
 			// Pushed: GitHub is asked again at once. Clean clears conflict_at; still conflicting keeps
-			// it (older than this push), so no new round starts and the notice says so.
+			// it (older than this push), so no new round starts and the notice says so. The checks
+			// are read again on the new head, where red is new evidence (a new round, within the
+			// limit).
 			errs = append(errs, d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, `update claims set fix_base_sha = null, fix_reason = null, conflict_round_ended_at = now(),
-					fix_tokens_from = null, conflict_checked_at = null, conflict_seen_at = null, last_activity_at = now()
-					 where id = $1::uuid and fix_base_sha = $2 and closed_at is null`, f.claim, f.base)
+				_, err := tx.Exec(ctx, `update claims set fix_base_sha = null, fix_reason = null,
+					conflict_round_ended_at = case when $3 = 'conflict' then now() else conflict_round_ended_at end,
+					checks_round_ended_at = case when $3 = 'checks' then now() else checks_round_ended_at end,
+					fix_tokens_from = null, conflict_checked_at = null, conflict_seen_at = null, checks_checked_at = null,
+					last_activity_at = now()
+					 where id = $1::uuid and fix_base_sha = $2 and closed_at is null`, f.claim, f.base, f.reason)
 				return err
 			}))
 			continue
@@ -270,7 +290,7 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 			var issue int
 			// A push may have resolved a conflict too: its evidence is cleared and GitHub asked again.
 			err := tx.QueryRow(ctx, `update claims set fix_base_sha = null, fix_reason = null, fix_pushed_at = now(), changes_requested = false,
-				conflict_seen_at = null, conflict_checked_at = null,
+				conflict_seen_at = null, conflict_checked_at = null, checks_checked_at = null,
 				fix_tokens_from = null, last_activity_at = now()
 				 where id = $1::uuid and fix_base_sha = $2 and closed_at is null returning issue`,
 				f.claim, f.base).Scan(&issue)
@@ -290,4 +310,12 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 		}))
 	}
 	return errors.Join(errs...)
+}
+
+// nonNilFailures is failures, or an empty list for none (stored as [], not null).
+func nonNilFailures(f []github.CheckFailure) []github.CheckFailure {
+	if f == nil {
+		return []github.CheckFailure{}
+	}
+	return f
 }

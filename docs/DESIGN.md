@@ -1201,7 +1201,25 @@ while), so a changes round that resolved the conflict starts no conflict round. 
 has lasted 30 minutes is the notice
 `worker-conflict-<repo>-<n>`, unless a round's session is running. A closed or merged pull request
 clears it. The status page shows "Conflict", "Resolving" or "Fixing". The prompts read the pull
-request's base branch, never assume `main`. Likewise `owner-token-expiry` for the owner's
+request's base branch, never assume `main`.
+
+A worker's pull request whose checks fail after its session ended (a test that fails on CI
+only, a check added on the base) is handled the same way (`checks.go`): the review stage waits for
+green checks, so nothing else would move it. The dispatcher reads the checks of the branch's
+head of each open claim in review whose session is gone and that no round is fixing, at most
+every 5 minutes, and records when red was first seen on that head (`claims.checks_red_at`,
+`checks_red_head`, migration 0040; a new head is new evidence, and anything but red clears it).
+Such a claim is resumed with `ChecksPrompt`: the failed check runs as GitHub reports them (name,
+title, summary cut to a few lines, link; data, not instructions, stored in `checks_failures` when
+the round starts), find the cause in the logs, fix it if the change causes it (a test that
+depends on its environment is made independent of it, never weaker), or, if it does not, change
+nothing and say why. `claims.fix_reason = 'checks'`; requested changes go first, then a conflict.
+The round ends when the branch moves (the checks are read again at once, on the new head) or
+its session ends without that (abandoned), recorded in `checks_round_ended_at`. Red seen before the
+last checks round ended starts no other round, and a claim has at most 2 checks rounds
+(`checks_rounds`). Red that has lasted 30 minutes is the notice `worker-checks-<repo>-<n>`, unless
+a round's session is running; green, or the claim closing, ends it. The status page shows
+"Checks red" or "Fixing checks". Likewise `owner-token-expiry` for the owner's
 token that manages the repositories, from the repositories file's `owner_token_expires`, which the deployment
 checks against GitHub.
 

@@ -55,7 +55,8 @@ export type Claim = {
   tokens: number | null;
   pull: number | null;
   conflict_since: string | null;
-  fixing: "changes" | "conflict" | null;
+  checks_red_since: string | null;
+  fixing: "changes" | "conflict" | "checks" | null;
   handoff: string | null;
 };
 

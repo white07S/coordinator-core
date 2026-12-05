@@ -201,6 +201,19 @@ func (g *GitHub) AddRepo(name string) {
 	g.record()
 }
 
+// SetCheckRuns sets a commit's check runs: each a status and a conclusion, e.g.
+// {"completed", "failure"}; they are named "check 1", "check 2", … in order.
+func (g *GitHub) SetCheckRuns(repo, sha string, runs ...[2]string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	r := g.state.Repos[repo]
+	if r.CheckRuns == nil {
+		r.CheckRuns = map[string][][2]string{}
+	}
+	r.CheckRuns[sha] = runs
+	g.record()
+}
+
 // AddIssue creates an issue directly (as the owner would) and returns its number.
 func (g *GitHub) AddIssue(repo, title string, labels ...string) int {
 	g.mu.Lock()
@@ -576,8 +589,10 @@ func (g *GitHub) route(r *http.Request, body []byte, write bool) (int, any) {
 		return g.pulls(r, repo, rest, body)
 	case r.Method == http.MethodGet && len(rest) == 3 && rest[0] == "commits" && rest[2] == "check-runs":
 		runs := []map[string]any{}
-		for _, c := range repo.CheckRuns[rest[1]] {
-			runs = append(runs, map[string]any{"status": c[0], "conclusion": c[1]})
+		for i, c := range repo.CheckRuns[rest[1]] {
+			runs = append(runs, map[string]any{"name": fmt.Sprintf("check %d", i+1), "status": c[0], "conclusion": c[1],
+				"html_url": fmt.Sprintf("https://github.example/runs/%d", i+1),
+				"output":   map[string]any{"title": c[1], "summary": ""}})
 		}
 		return http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs}
 	}

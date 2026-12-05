@@ -136,6 +136,42 @@ func (c *Client) CheckState(ctx context.Context, repo Repo, sha string) (Checks,
 	return ChecksSuccess, nil
 }
 
+// CheckFailure is a completed check run that failed: its name, its output's title and summary
+// (as the check wrote them, possibly empty), and where to read it.
+type CheckFailure struct {
+	Name, Title, Summary, URL string
+}
+
+// CheckFailures reads the failed check runs of a commit (every app's, every page): completed
+// with a conclusion other than success, neutral or skipped, as CheckState counts them.
+func (c *Client) CheckFailures(ctx context.Context, repo Repo, sha string) ([]CheckFailure, error) {
+	var out []CheckFailure
+	err := c.pages(ctx, fmt.Sprintf("%s/commits/%s/check-runs?per_page=100", repo.path(), sha), func(b []byte) (bool, error) {
+		var page struct {
+			CheckRuns []struct {
+				Name       string `json:"name"`
+				Status     string `json:"status"`
+				Conclusion string `json:"conclusion"`
+				HTMLURL    string `json:"html_url"`
+				Output     struct {
+					Title   string `json:"title"`
+					Summary string `json:"summary"`
+				} `json:"output"`
+			} `json:"check_runs"`
+		}
+		if err := json.Unmarshal(b, &page); err != nil {
+			return false, err
+		}
+		for _, r := range page.CheckRuns {
+			if r.Status == "completed" && r.Conclusion != "success" && r.Conclusion != "neutral" && r.Conclusion != "skipped" {
+				out = append(out, CheckFailure{Name: r.Name, Title: r.Output.Title, Summary: r.Output.Summary, URL: r.HTMLURL})
+			}
+		}
+		return true, nil
+	})
+	return out, err
+}
+
 // CompareFiles lists the paths changed between two commits (base...head).
 func (c *Client) CompareFiles(ctx context.Context, repo Repo, base, head string) ([]string, error) {
 	var out struct {

@@ -41,6 +41,7 @@ type pulls struct {
 	// checks ("" is success) and the issue's comments.
 	pr       github.Pull
 	checks   github.Checks
+	failures []github.CheckFailure // the failed checks (with checks: failure)
 	comments []github.Comment
 	prReads  int
 	delta    []string // files changed between two heads
@@ -66,6 +67,10 @@ func (p *pulls) CheckState(context.Context, github.Repo, string) (github.Checks,
 		return github.ChecksSuccess, nil
 	}
 	return p.checks, nil
+}
+
+func (p *pulls) CheckFailures(context.Context, github.Repo, string) ([]github.CheckFailure, error) {
+	return p.failures, nil
 }
 
 func (p *pulls) ListIssueComments(context.Context, github.Repo, int, time.Time) ([]github.Comment, error) {
@@ -1297,5 +1302,133 @@ func TestSyncCarriesSplitDrafts(t *testing.T) {
 	w.one(`select state from split_proposals where repo = $1 and issue = 50`, []any{&state}, w.repo)
 	if state != "proposed" {
 		t.Fatalf("state %s", state)
+	}
+}
+
+// Failed checks after the worker's session ended: the same worker is resumed with the failed
+// checks in its prompt; a push that is still red on the new head gets another round, up to the
+// limit; then the notice, which clears once the checks pass.
+func TestResumeChecks(t *testing.T) {
+	w := newWorld(t)
+	w.issue(24, "S", "")
+	sid, a := w.started()
+	cid, _, _ := w.claimOf(sid)
+	branch := a.Payload.Branch
+	w.exec(`update claims set state = 'review', lease_until = null, pull_number = 11 where id = $1::uuid`, cid)
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: sid, Alive: false}}})
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+	w.pulls.heads[branch] = "aaa"
+	w.round()
+	if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 0 {
+		t.Fatalf("green: starts %+v", starts)
+	}
+
+	w.pulls.checks = github.ChecksFailure
+	w.pulls.failures = []github.CheckFailure{{Name: "test", Title: "1 test failed", Summary: "--- FAIL: TestX\nwant dev", URL: "https://ci.example/1"}}
+	again := func() {
+		w.exec(`update claims set checks_checked_at = now() - interval '6 minutes' where id = $1::uuid`, cid)
+	}
+	again()
+	w.round() // seen
+	w.round() // resumed
+	starts := w.actions(w.sync(SyncRequest{}), "start")
+	if len(starts) != 1 || !strings.Contains(starts[0].Payload.Prompt, "the checks of your pull request #11 failed") ||
+		!strings.Contains(starts[0].Payload.Prompt, "- test: 1 test failed (https://ci.example/1)") ||
+		!strings.Contains(starts[0].Payload.Prompt, "--- FAIL: TestX") || starts[0].Payload.Worktree != a.Payload.Worktree {
+		t.Fatalf("starts %+v", starts)
+	}
+	round := func(start Action, head string) {
+		w.sync(SyncRequest{Done: []DoneReport{{ID: start.ID, OK: true}}})
+		if head != "" {
+			w.pulls.heads[branch] = head
+		}
+		w.round()
+		w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: start.SessionID, Alive: false}}})
+		w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+		w.round()
+	}
+	round(starts[0], "bbb") // pushed, still red on the new head: a second round
+	w.round()
+	second := w.actions(w.sync(SyncRequest{}), "start")
+	if len(second) != 1 || !strings.Contains(second[0].Payload.Prompt, "failed on its latest commit") {
+		t.Fatalf("no second round on the new head: %+v", second)
+	}
+	round(second[0], "ccc") // pushed, still red: the rounds are used up
+	again()
+	w.round()
+	w.round()
+	if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 0 {
+		t.Fatalf("a third round: %+v", starts)
+	}
+	var rounds int
+	w.one(`select checks_rounds from claims where id = $1::uuid`, []any{&rounds}, cid)
+	if rounds != 2 {
+		t.Fatalf("rounds %d", rounds)
+	}
+	w.rec.sent = nil
+	w.exec(`update claims set checks_red_at = now() - interval '31 minutes' where id = $1::uuid`, cid)
+	w.round()
+	if got := w.mine(); len(got) != 1 || !strings.Contains(got[0].Title, "has had failing checks for 31 minutes") {
+		t.Fatalf("notices %+v", got)
+	}
+	// Fixed by hand: green clears the evidence, and the notice is ended (posted once more, over).
+	w.pulls.checks = ""
+	again()
+	w.rec.sent = nil
+	w.round()
+	if got := w.mine(); len(got) != 1 || got[0].Until.After(time.Now()) {
+		t.Fatalf("the notice not ended after green: %+v", got)
+	}
+}
+
+// A checks round that ends without a push is abandoned: the same red starts no other round, and
+// the notice comes. Requested changes go before failed checks.
+func TestChecksAbandonedAndChangesFirst(t *testing.T) {
+	w := newWorld(t)
+	w.issue(25, "S", "")
+	sid, a := w.started()
+	cid, _, _ := w.claimOf(sid)
+	branch := a.Payload.Branch
+	w.exec(`update claims set state = 'review', lease_until = null, pull_number = 12, changes_requested = true where id = $1::uuid`, cid)
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: sid, Alive: false}}})
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+	w.pulls.heads[branch] = "aaa"
+	w.pulls.checks = github.ChecksFailure
+	w.round()
+	w.round()
+	first := w.actions(w.sync(SyncRequest{}), "start")
+	if len(first) != 1 || !strings.Contains(first[0].Payload.Prompt, "the owner asked for changes") {
+		t.Fatalf("changes did not go first: %+v", first)
+	}
+	// The changes, pushed (still red); the label's removal done.
+	w.sync(SyncRequest{Done: []DoneReport{{ID: first[0].ID, OK: true}}})
+	w.pulls.heads[branch] = "bbb"
+	w.round()
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: first[0].SessionID, Alive: false}}})
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+	w.exec(`update outbox set state = 'done', done_at = now() where kind = 'label' and payload->>'repo' = $1`, w.repo)
+	w.round()
+	w.round()
+	checks := w.actions(w.sync(SyncRequest{}), "start")
+	if len(checks) != 1 || !strings.Contains(checks[0].Payload.Prompt, "failed on its latest commit") ||
+		!strings.Contains(checks[0].Payload.Prompt, "GitHub listed no failed check") {
+		t.Fatalf("no checks round after the changes: %+v", checks)
+	}
+	// It ends without pushing: abandoned; no other round on the same red.
+	w.sync(SyncRequest{Done: []DoneReport{{ID: checks[0].ID, OK: true}}})
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: checks[0].SessionID, Alive: false}}})
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+	w.round()
+	w.exec(`update claims set checks_checked_at = now() - interval '6 minutes' where id = $1::uuid`, cid)
+	w.round()
+	w.round()
+	if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 0 {
+		t.Fatalf("a round on the same red after an abandoned one: %+v", starts)
+	}
+	w.rec.sent = nil
+	w.exec(`update claims set checks_red_at = now() - interval '31 minutes' where id = $1::uuid`, cid)
+	w.round()
+	if got := w.mine(); len(got) != 1 || !strings.Contains(got[0].Title, "failing checks") {
+		t.Fatalf("no notice after an abandoned round: %+v", got)
 	}
 }

@@ -54,10 +54,17 @@ function ClaimChip({ c, at }: { c: Claim; at: string }) {
     );
   if (c.fixing === "conflict") return <Chip state="warn" title="The worker is merging the base and resolving the conflicts">{`Resolving${pr}`}</Chip>;
   if (c.fixing === "changes") return <Chip state="ready" title="The worker is fixing the owner's review">{`Fixing${pr}`}</Chip>;
+  if (c.fixing === "checks") return <Chip state="warn" title="The worker is making the failed checks pass">{`Fixing checks${pr}`}</Chip>;
   if (c.conflict_since)
     return (
       <Chip state="warn" title={`Conflicts with its base since ${stamp(c.conflict_since)} (${since(c.conflict_since, at)})`}>
         {`Conflict${pr}`}
+      </Chip>
+    );
+  if (c.checks_red_since)
+    return (
+      <Chip state="warn" title={`Checks failing on its head since ${stamp(c.checks_red_since)} (${since(c.checks_red_since, at)})`}>
+        {`Checks red${pr}`}
       </Chip>
     );
   return <Chip state="ready">{`Review${pr}`}</Chip>;

@@ -89,6 +89,7 @@ type GitHubReads interface {
 	CompareFiles(ctx context.Context, repo github.Repo, base, head string) ([]string, error)
 	PullFiles(ctx context.Context, repo github.Repo, pr int) ([]string, error)
 	CheckState(ctx context.Context, repo github.Repo, sha string) (github.Checks, error)
+	CheckFailures(ctx context.Context, repo github.Repo, sha string) ([]github.CheckFailure, error)
 	ListIssueComments(ctx context.Context, repo github.Repo, number int, since time.Time) ([]github.Comment, error)
 	OpenPullsFromBranch(ctx context.Context, repo github.Repo, branch string) ([]github.Pull, error)
 	BranchHead(ctx context.Context, repo github.Repo, branch string) (github.BranchTip, error)
@@ -162,7 +163,7 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 // sessions whose work is done or gone; clean up after them; start sessions where there is work,
 // budget and room; tell the owner about sessions idle too long, providers paused, the runner down.
 func (d *Dispatcher) Round(ctx context.Context) error {
-	errs := []error{d.releaseEnded(ctx), d.fixesPushed(ctx), d.checkConflicts(ctx), d.renewPaused(ctx), d.reviewsEnded(ctx),
+	errs := []error{d.releaseEnded(ctx), d.fixesPushed(ctx), d.checkConflicts(ctx), d.checkChecks(ctx), d.renewPaused(ctx), d.reviewsEnded(ctx),
 		d.queueEnds(ctx), d.queueReviewEnds(ctx), d.queueCleanups(ctx), d.queueReviewCleanups(ctx)}
 	var paused []string
 	starting, err := d.starting(ctx)
@@ -506,14 +507,16 @@ func (d *Dispatcher) queueStart(ctx context.Context, tx pgx.Tx, sid string, revi
 	var body, size, state, reason string
 	var pull *int
 	var paused bool
+	var failures []github.CheckFailure
 	err := tx.QueryRow(ctx, `
 		select s.provider, s.agent, c.id::text, c.fence, c.repo, c.issue, coalesce(c.branch, ''), coalesce(i.title, ''), coalesce(i.body, ''),
-		       coalesce(b.fields->'Size'->>'Name', ''), c.state, c.pull_number, c.paused_at is not null, coalesce(c.fix_reason, '')
+		       coalesce(b.fields->'Size'->>'Name', ''), c.state, c.pull_number, c.paused_at is not null, coalesce(c.fix_reason, ''),
+		       coalesce(c.checks_failures, '[]'::jsonb)
 		  from sessions s join claims c on c.session_id = s.id and c.closed_at is null
 		  left join issues i on i.repo = c.repo and i.number = c.issue
 		  left join board_items b on b.board = $2 and b.repo = c.repo and b.number = c.issue
 		 where s.id = $1::uuid`, sid, d.Claims.BoardKey()).
-		Scan(&p.Provider, &p.Agent, &p.ClaimID, &p.Fence, &p.Repo, &p.Issue, &p.Branch, &p.Title, &body, &size, &state, &pull, &paused, &reason)
+		Scan(&p.Provider, &p.Agent, &p.ClaimID, &p.Fence, &p.Repo, &p.Issue, &p.Branch, &p.Title, &body, &size, &state, &pull, &paused, &reason, &failures)
 	if err != nil {
 		return err
 	}
@@ -528,6 +531,8 @@ func (d *Dispatcher) queueStart(ctx context.Context, tx pgx.Tx, sid string, revi
 	switch {
 	case state == "review" && pull != nil && reason == "conflict":
 		p.Prompt = ConflictPrompt(p, d.rules(p.Repo), *pull)
+	case state == "review" && pull != nil && reason == "checks":
+		p.Prompt = ChecksPrompt(p, d.rules(p.Repo), *pull, failures)
 	case state == "review" && pull != nil:
 		p.Prompt = FixPrompt(p, d.rules(p.Repo), *pull, review)
 	case paused:
@@ -662,6 +667,39 @@ func (d *Dispatcher) notices(ctx context.Context, starting bool, paused []string
 				Title: fmt.Sprintf("Pull request %s#%d (for #%d) has conflicted with its base for %d minutes", repo, pull, issue, int(age/60)),
 				Body: "Its worker was not resumed to resolve it (the dispatcher off, no budget), or its round ended without " +
 					"resolving it. Resolve it on the branch by hand, or close the pull request."})
+		}
+		return rows.Err()
+	}); err != nil {
+		return err
+	}
+	// A pull request whose checks have failed for a while: its worker could not be resumed (the
+	// switch off, no budget, the rounds used up) or did not make them pass.
+	if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			select c.repo, c.issue, c.pull_number, extract(epoch from now() - c.checks_red_at)::float8, c.checks_rounds
+			  from claims c
+			 where c.closed_at is null and c.state = 'review' and c.pull_number is not null
+			   and c.checks_red_at < now() - make_interval(secs => $1)
+			   -- not while a round's session runs
+			   and not exists (select 1 from sessions s where s.id = c.session_id and s.state = 'running' and s.gone_at is null
+			                     and c.fix_base_sha is not null)`, checksNoticeAfter.Seconds())
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var repo string
+			var issue, pull, rounds int
+			var age float64
+			if err := rows.Scan(&repo, &issue, &pull, &age, &rounds); err != nil {
+				return err
+			}
+			firing = append(firing, notify.Notice{Incident: fmt.Sprintf("worker-checks-%s-%d", strings.ReplaceAll(repo, "/", "-"), issue),
+				Route: d.Route, Severity: "warning",
+				Title: fmt.Sprintf("Pull request %s#%d (for #%d) has had failing checks for %d minutes", repo, pull, issue, int(age/60)),
+				Body: fmt.Sprintf("Its worker was not resumed to fix them (the dispatcher off, no budget), its round ended "+
+					"without fixing them, or it has had its %d rounds (%d so far). Its review waits for green checks. Fix "+
+					"them on the branch by hand, rerun a flaky check, or close the pull request.", checksMaxRounds, rounds)})
 		}
 		return rows.Err()
 	}); err != nil {
