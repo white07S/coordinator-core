@@ -606,18 +606,20 @@ func (d *Dispatcher) notices(ctx context.Context, starting bool, paused []string
 				"dispatcher starts none until that is %s ago. The runner's log says why (a token file, the login, "+
 				"a checkout Claude Code does not trust yet, the tool).", p, quickDeath, pauseFor, pauseFor)})
 	}
-	if starting && d.Runner != "" {
+	if d.Enabled && d.Runner != "" {
+		// The runner matters while work may start, or, the switch off, while a review waits or runs.
 		var silent bool
 		if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
-			return tx.QueryRow(ctx, `select not exists (select 1 from runner_syncs where runner = $1 and at > now() - interval '5 minutes')`,
-				d.Runner).Scan(&silent)
+			return tx.QueryRow(ctx, `select ($2 or exists (select 1 from reviews where state in ('waiting', 'running')))
+				and not exists (select 1 from runner_syncs where runner = $1 and at > now() - interval '5 minutes')`,
+				d.Runner, starting).Scan(&silent)
 		}); err != nil {
 			return err
 		}
 		if silent {
 			firing = append(firing, notify.Notice{Incident: "runner-down", Route: d.Route, Severity: "warning",
 				Title: "The coordinator's runner has not reported for 5 minutes",
-				Body: "Worker sessions are neither started nor watched while it is down: start it on the runner's machine (the user unit " +
+				Body: "Worker and review sessions are neither started nor watched while it is down: start it on the runner's machine (the user unit " +
 					"`coordinator-runner`)."})
 		}
 	}

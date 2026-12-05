@@ -72,7 +72,9 @@ The runner needs `tmux`, `claude`, a running Codex app-server daemon, `git`, `gh
 checkout listed in the runner's `checkouts`. The tokens are described in
 [Logins and credentials](logins-and-credentials.md).
 
-Until you [go live](#going-live), the dispatcher starts nothing.
+Until you [go live](#going-live), the dispatcher starts no worker sessions. With
+`coordinator.dispatcher.enabled: true` it already starts the review stage's reviews of open
+worker pull requests (a repository's `reviewers` set to 0 stops them there).
 
 ## Upgrade
 
@@ -138,15 +140,15 @@ One-time writes queued since the backup may be made again.
 
 ## Turn off
 
-To stop new sessions at once, with no deploy:
+To stop new worker sessions at once, with no deploy (reviews go on; see the table below):
 
 ```sh
 coordinator dispatcher off -reason "upgrade of the build machine"
 coordinator dispatcher status
 ```
 
-It prints `dispatcher OFF: no new sessions from the next round (within 30 s); running ones go on
-and are watched.` The switch is kept in the database with who threw it and why. To turn it on
+It prints `dispatcher OFF: no new worker sessions from the next round (within 30 s); reviews and
+running sessions go on and are watched.` The switch is kept in the database with who threw it and why. To turn it on
 again, run `coordinator go-live on` ([below](#going-live)).
 
 These commands read the deployed files. `-config` (default `/etc/coordinator/coordinator.json`)

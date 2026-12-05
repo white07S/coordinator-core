@@ -83,7 +83,7 @@ func kitMain(ctx context.Context, command string, argv []string, out io.Writer) 
 			if err := switches.Set(ctx, s, switches.Dispatcher, false, by, *reason); err != nil {
 				return err
 			}
-			fmt.Fprintln(out, "dispatcher OFF: no new sessions from the next round (within 30 s); running ones go on and are watched.")
+			fmt.Fprintln(out, "dispatcher OFF: no new worker sessions from the next round (within 30 s); reviews and running sessions go on and are watched.")
 			fallthrough
 		case "status":
 			st, err := switches.Get(ctx, s, switches.Dispatcher)

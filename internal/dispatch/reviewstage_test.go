@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -503,11 +504,19 @@ func TestReviewsWithTheSwitchOff(t *testing.T) {
 	}
 	w.d.Enabled = false
 	w.round()
-	if _, ok := w.reviewStart(); ok {
-		t.Fatal("a review with the dispatcher disabled")
+	var queued int
+	w.one(`select count(*) from reviews where repo = $1`, []any{&queued}, w.repo)
+	if queued != 0 {
+		t.Fatal("a review queued with the dispatcher disabled")
 	}
+	// Queued and started while enabled, then disabled before the runner took it: held back.
 	w.d.Enabled = true
 	w.round()
+	w.api.Enabled = false
+	if _, ok := w.reviewStart(); ok {
+		t.Fatal("a review handed out with the dispatcher disabled")
+	}
+	w.api.Enabled = true
 	resp := w.sync(SyncRequest{})
 	if len(w.workStarts(resp)) != 0 {
 		t.Fatalf("work started with the switch off: %+v", resp.Actions)
@@ -549,5 +558,13 @@ func TestReviewsWithTheSwitchOff(t *testing.T) {
 	}
 	if !arbiter || len(w.workStarts(resp)) != 0 {
 		t.Fatalf("with the switch off: arbiter %v, starts %+v", arbiter, resp.Actions)
+	}
+	// A review waits or runs: the runner's silence is the owner's to hear, the switch off too.
+	w.d.Runner = "runner"
+	w.rec.sent = nil
+	w.exec(`update runner_syncs set at = now() - interval '6 minutes'`)
+	w.round()
+	if !strings.Contains(fmt.Sprint(w.rec.sent), "runner-down") {
+		t.Fatalf("no runner-down notice with the switch off: %+v", w.rec.sent)
 	}
 }
