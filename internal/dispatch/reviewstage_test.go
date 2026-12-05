@@ -559,7 +559,9 @@ func TestReviewsWithTheSwitchOff(t *testing.T) {
 	if !arbiter || len(w.workStarts(resp)) != 0 {
 		t.Fatalf("with the switch off: arbiter %v, starts %+v", arbiter, resp.Actions)
 	}
-	// A review waits or runs: the runner's silence is the owner's to hear, the switch off too.
+	// Only the reproducer waits for the runner (no review waits or runs): its silence is the
+	// owner's to hear, the switch off too.
+	w.exec(`update reviews set state = 'superseded', token_hash = null where state in ('waiting', 'running')`)
 	w.d.Runner = "runner"
 	w.rec.sent = nil
 	w.exec(`update runner_syncs set at = now() - interval '6 minutes'`)

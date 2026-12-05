@@ -302,7 +302,7 @@ as the runner's user. [Operations](docs/guides/operations.md) has the details.
   turns the dispatcher on after a trial of the workers' token on throwaway branches, in the
   written repositories that are not public (or those named with `-trial-in owner/name,...`; it
   leaves a closed pull request and issue behind); `coordinator dispatcher off -reason "..."` stops
-  new sessions at once.
+  new worker sessions at once (reviews of open pull requests go on).
 
 ## Extending
 

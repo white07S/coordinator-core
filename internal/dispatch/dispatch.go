@@ -607,10 +607,12 @@ func (d *Dispatcher) notices(ctx context.Context, starting bool, paused []string
 				"a checkout Claude Code does not trust yet, the tool).", p, quickDeath, pauseFor, pauseFor)})
 	}
 	if d.Enabled && d.Runner != "" {
-		// The runner matters while work may start, or, the switch off, while a review waits or runs.
+		// The runner matters while work may start, or, the switch off, while a review waits or
+		// runs or a reproducer waits for it.
 		var silent bool
 		if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
-			return tx.QueryRow(ctx, `select ($2 or exists (select 1 from reviews where state in ('waiting', 'running')))
+			return tx.QueryRow(ctx, `select ($2 or exists (select 1 from reviews where state in ('waiting', 'running'))
+				    or exists (select 1 from reproductions where state in ('pending', 'taken')))
 				and not exists (select 1 from runner_syncs where runner = $1 and at > now() - interval '5 minutes')`,
 				d.Runner, starting).Scan(&silent)
 		}); err != nil {

@@ -151,7 +151,7 @@ func kitMain(ctx context.Context, command string, argv []string, out io.Writer) 
 		return err
 	}
 	fmt.Fprintf(out, "dispatcher ON (by %s): new sessions start from the next round, one per provider at most.\n"+
-		"Stop new ones at once: coordinator dispatcher off\n", by)
+		"Stop new worker sessions at once (reviews go on): coordinator dispatcher off\n", by)
 	return nil
 }
 
