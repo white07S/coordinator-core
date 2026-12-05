@@ -178,12 +178,14 @@ func TestResolveVersion(t *testing.T) {
 // The program prints the version linked at build time, and "dev" when none is: the startup call
 // to resolveVersion and the -X wiring are exercised on a real build.
 func TestVersionCommandOfBuiltBinary(t *testing.T) {
+	// -buildvcs=false: in a git checkout Go would otherwise stamp a pseudo-version into the
+	// unlinked build, and the test would depend on where it runs.
 	for _, c := range []struct{ name, flags, want string }{
 		{"linked", "-X main.version=v9.9.9", "v9.9.9"},
 		{"not linked", "", "dev"},
 	} {
 		bin := filepath.Join(t.TempDir(), "coordinator")
-		if out, err := exec.Command("go", "build", "-ldflags", c.flags, "-o", bin, ".").CombinedOutput(); err != nil {
+		if out, err := exec.Command("go", "build", "-buildvcs=false", "-ldflags", c.flags, "-o", bin, ".").CombinedOutput(); err != nil {
 			t.Fatalf("%s: build: %v\n%s", c.name, err, out)
 		}
 		out, err := exec.Command(bin, "version").Output()
