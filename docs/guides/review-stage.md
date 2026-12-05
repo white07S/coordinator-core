@@ -24,7 +24,8 @@ at the token ceiling of size S.
 The dispatcher looks at each worker pull request at most every 2 minutes. A round is queued when:
 
 - the pull request is open and is a worker's (opened by the machine user, or by a maintainer with
-  `coordinator handoff-push`);
+  `coordinator handoff-push`), and belongs to an open claim in review of one of the dispatcher's
+  worker agents, in the write scope (a pull request without such a claim is not reviewed);
 - its head is new: no review of that commit exists yet;
 - its checks are green on that head;
 - nothing else is under way: no `changes-requested` on the issue, no fix round running, no
@@ -99,10 +100,11 @@ reads them when a review runs, so a wrong path shows only then. Check the paths,
 
 A finding that quotes one of these files' lines is a blocking finding with a RULE proof.
 
-## Reviewer sessions cannot write to GitHub
+## What a reviewer session is given
 
-A reviewer has no way to change the repository or the board; on its machine it is no more
-contained than a worker (below):
+A reviewer is given no way to write to GitHub, but it is not contained: it runs as the runner's
+user, so a reviewer (or the tests it runs) that went looking could find whatever credentials that
+user can read. What it is given:
 
 - its environment has no GitHub token, no git credentials and no SSH agent, so it cannot push,
   comment or open anything;

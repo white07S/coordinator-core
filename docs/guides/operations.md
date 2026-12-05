@@ -112,7 +112,7 @@ The Postgres database holds the coordinator's state: claims, sessions, the outbo
 the agents' token hashes, and the owner's switch. The runner's worktrees can hold work that is
 nowhere else: commits not yet pushed (a workflow hand-off keeps its commit there until a
 maintainer pushes it) and uncommitted changes of running sessions. Back up the worktrees folder
-too, or push or hand off what matters before a machine is replaced.
+too, or replace a machine only once what matters is pushed.
 
 ```sh
 pg_dump -Fc -d "$DATABASE_OWNER_URL" -f /srv/backups/coordinator-$(date -u +%Y%m%dT%H%M%SZ).dump
@@ -122,8 +122,10 @@ pg_dump -Fc -d "$DATABASE_OWNER_URL" -f /srv/backups/coordinator-$(date -u +%Y%m
 - One dump holds every schema in the database. Add `-n <schema>` for one deployment's schema.
 - Also keep `coordinator.json`, the repositories file and the runner's file. Keep secrets in your
   secret store. Agent tokens can be made again with `agenttoken`.
-- You do not need to back up the runner's `state_dir`, the worktrees or `usage.dir`. The runner
-  adopts the sessions it finds running, and the writers fill `usage.dir` again.
+- You do not need to back up the runner's `state_dir` or `usage.dir`: the runner adopts the
+  sessions it finds running, and the writers fill `usage.dir` again. The worktrees are another
+  matter (above): back them up, or replace a machine only once nothing in them is unpushed (a
+  handed-off commit is pushed only by the maintainer's `coordinator handoff-push`).
 
 To restore, create the roles as for a new database, then restore with `pg_restore` as the
 owner. The schema remembers its deployment, so restore it under the same `coordinator.deployment`.
