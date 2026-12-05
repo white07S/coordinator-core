@@ -161,7 +161,7 @@ func (h *Handler) apply(ctx context.Context, tx pgx.Tx, repo string, issue int, 
 		}
 		pr := fmt.Sprintf("its pull request #%d", *pull)
 		return fmt.Sprintf("`/%s`: the claim of `%s` is in review: close %s first (the claim goes with it), then say `/%s` again.",
-			cmd.Name, claimAgent, pr, cmd.Name), true
+			cmd.Name, h.Claims.Who(repo, claimAgent), pr, cmd.Name), true
 	}
 	// closeIssue closes the issue (after giving back its working claim) and keeps it out of Todo.
 	closeIssue := func(reason, why string) (string, error) {
@@ -187,7 +187,7 @@ func (h *Handler) apply(ctx context.Context, tx pgx.Tx, repo string, issue int, 
 		case !open:
 			return "`/approve`: the issue is closed; nothing to do.", nil
 		case claimID != "":
-			return fmt.Sprintf("`/approve`: `%s` is already working on it; nothing to do.", claimAgent), nil
+			return fmt.Sprintf("`/approve`: `%s` is already working on it; nothing to do.", h.Claims.Who(repo, claimAgent)), nil
 		case status != "" && status != "Backlog":
 			return fmt.Sprintf("`/approve`: the issue is in %s, not Backlog; nothing to do.", status), nil
 		}
@@ -203,7 +203,7 @@ func (h *Handler) apply(ctx context.Context, tx pgx.Tx, repo string, issue int, 
 		case !open:
 			return "`/ready`: the issue is closed; not done.", nil
 		case claimID != "":
-			return fmt.Sprintf("`/ready`: `%s` is already working on it; nothing changed.", claimAgent), nil
+			return fmt.Sprintf("`/ready`: `%s` is already working on it; nothing changed.", h.Claims.Who(repo, claimAgent)), nil
 		case slices.Contains(labels, "who:human-only"):
 			return "`/ready`: the issue is for a human only (`who:human-only`); no agent takes it, so it is not marked ready.", nil
 		case slices.Contains(labels, "needs-template"):
@@ -245,11 +245,11 @@ func (h *Handler) apply(ctx context.Context, tx pgx.Tx, repo string, issue int, 
 		case agent == "":
 			return fmt.Sprintf("`/assign %s`: unknown; use `/assign claude` or `/assign codex`.", cmd.Arg), nil
 		case claimID != "" && claimAgent == agent:
-			return fmt.Sprintf("`/assign %s`: `%s` is already working on it.", cmd.Arg, agent), nil
+			return fmt.Sprintf("`/assign %s`: `%s` is already working on it.", cmd.Arg, h.Claims.Who(repo, agent)), nil
 		case claimID != "":
-			return fmt.Sprintf("`/assign %s`: `%s` is working on it; say `/release` first, then `/assign %s`.", cmd.Arg, claimAgent, cmd.Arg), nil
+			return fmt.Sprintf("`/assign %s`: `%s` is working on it; say `/release` first, then `/assign %s`.", cmd.Arg, h.Claims.Who(repo, claimAgent), cmd.Arg), nil
 		}
-		return fmt.Sprintf("`/assign %s`: assigned to `%s` (label `owner:%s`); it takes it before unassigned work.", cmd.Arg, agent, agent),
+		return fmt.Sprintf("`/assign %s`: assigned to `%s` (label `owner:%s`); it takes it before unassigned work.", cmd.Arg, h.Claims.Who(repo, agent), agent),
 			outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: issue, Payload: outbox.LabelGroup{Prefix: "owner:", Value: "owner:" + agent}})
 	case "release":
 		if claimID == "" {
@@ -302,7 +302,7 @@ func (h *Handler) apply(ctx context.Context, tx pgx.Tx, repo string, issue int, 
 			note = " Status set to Todo."
 		}
 		if claimID != "" {
-			note = fmt.Sprintf(" `%s` is already working on it.", claimAgent)
+			note = fmt.Sprintf(" `%s` is already working on it.", h.Claims.Who(repo, claimAgent))
 		}
 		return "`/urgent`: labelled `urgent`: it goes first, may use the budget up to the urgent limit, and a routine " +
 			"session is paused for it if every place is taken." + note, outbox.Enqueue(ctx, tx, writes...)

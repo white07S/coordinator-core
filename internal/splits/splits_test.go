@@ -143,7 +143,7 @@ func TestSplit(t *testing.T) {
 		t.Fatalf("handed out twice: %+v", jobs)
 	}
 	w.tx(func(ctx context.Context, tx pgx.Tx) error {
-		return Record(ctx, tx, w.board, Report{Repo: w.repo, Issue: 1, Attempt: 1, Tasks: good[:1]})
+		return Record(ctx, tx, w.board, Report{Repo: w.repo, Issue: 1, Attempt: 1, Tasks: good[:1]}, nil)
 	})
 	w.tx(func(ctx context.Context, tx pgx.Tx) (err error) { jobs, err = Take(ctx, tx, w.board); return })
 	if len(jobs) != 1 {
@@ -158,13 +158,13 @@ func TestSplit(t *testing.T) {
 		t.Fatalf("%s", reply)
 	}
 	w.tx(func(ctx context.Context, tx pgx.Tx) error { // the first take's answer again (a lost reply): ignored
-		return Record(ctx, tx, w.board, Report{Repo: w.repo, Issue: 1, Attempt: 1, Tasks: good})
+		return Record(ctx, tx, w.board, Report{Repo: w.repo, Issue: 1, Attempt: 1, Tasks: good}, nil)
 	})
 	if got := w.comments(); strings.Contains(got, "Say `/split-ok`") {
 		t.Fatalf("a stale answer was recorded:\n%s", got)
 	}
 	w.tx(func(ctx context.Context, tx pgx.Tx) error {
-		return Record(ctx, tx, w.board, Report{Repo: w.repo, Issue: 1, Attempt: jobs[0].Attempt, Tasks: good})
+		return Record(ctx, tx, w.board, Report{Repo: w.repo, Issue: 1, Attempt: jobs[0].Attempt, Tasks: good}, nil)
 	})
 	if got := w.comments(); !strings.Contains(got, "1. **Part one** (S, feature)") || !strings.Contains(got, "- [ ] two done") ||
 		!strings.Contains(got, "Say `/split-ok`") {
@@ -251,7 +251,7 @@ func TestSplitFails(t *testing.T) {
 			t.Fatalf("drafter error %d: %+v", i+1, jobs)
 		}
 		w.tx(func(ctx context.Context, tx pgx.Tx) error {
-			return Record(ctx, tx, w.board, Report{Repo: w.repo, Issue: 1, Attempt: jobs[0].Attempt, Error: "sudo: a password is required"})
+			return Record(ctx, tx, w.board, Report{Repo: w.repo, Issue: 1, Attempt: jobs[0].Attempt, Error: "sudo: a password is required"}, nil)
 		})
 		if again := take(); len(again) != 0 {
 			t.Fatalf("taken again at once: %+v", again)
@@ -265,7 +265,7 @@ func TestSplitFails(t *testing.T) {
 	var before int
 	w.one(`select attempts from split_proposals where repo = $1`, &before, w.repo)
 	w.tx(func(ctx context.Context, tx pgx.Tx) error {
-		return Record(ctx, tx, w.board, Report{Repo: w.repo, Issue: 1, Attempt: 1, Error: "sudo: a password is required"})
+		return Record(ctx, tx, w.board, Report{Repo: w.repo, Issue: 1, Attempt: 1, Error: "sudo: a password is required"}, nil)
 	})
 	var after int
 	w.one(`select attempts from split_proposals where repo = $1`, &after, w.repo)
@@ -282,7 +282,7 @@ func TestSplitFails(t *testing.T) {
 		if i == 0 {
 			r = Report{Repo: w.repo, Issue: 1, Attempt: jobs[0].Attempt, Error: "the answer holds no JSON array", Unusable: true}
 		}
-		w.tx(func(ctx context.Context, tx pgx.Tx) error { return Record(ctx, tx, w.board, r) })
+		w.tx(func(ctx context.Context, tx pgx.Tx) error { return Record(ctx, tx, w.board, r, nil) })
 	}
 	if got := w.comments(); !strings.Contains(got, "no split could be drafted (the draft: 1 sub-issues") {
 		t.Fatalf("%s", got)

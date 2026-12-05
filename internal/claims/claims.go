@@ -496,8 +496,8 @@ func (s *Service) IsPublic(repo string) bool {
 	return s != nil && s.Public != nil && s.Public(repo)
 }
 
-// who names an agent in a comment: by name, or "the agent" in a public repository.
-func (s *Service) who(repo, agent string) string {
+// Who names an agent in a comment: by name, or "the agent" in a public repository.
+func (s *Service) Who(repo, agent string) string {
 	if s.IsPublic(repo) {
 		return "the agent"
 	}
@@ -630,7 +630,7 @@ func (s *Service) Release(ctx context.Context, agent, claimID string, fence int6
 			if err != nil {
 				return err
 			}
-			return s.close(ctx, tx, claimID, "released", "Released by "+s.who(repo, agent)+reasonSuffix(why))
+			return s.close(ctx, tx, claimID, "released", "Released by "+s.Who(repo, agent)+reasonSuffix(why))
 		})
 	})
 }
@@ -787,7 +787,7 @@ func (s *Service) EndSession(ctx context.Context, agent, sessionID, claimID stri
 				if err != nil {
 					return err
 				}
-				if err := s.close(ctx, tx, current.id, "session-ended", "The session of "+s.who(repo, agent)+" ended; released"); err != nil {
+				if err := s.close(ctx, tx, current.id, "session-ended", "The session of "+s.Who(repo, agent)+" ended; released"); err != nil {
 					return err
 				}
 			}

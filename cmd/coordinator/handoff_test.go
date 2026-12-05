@@ -73,6 +73,7 @@ func TestPushHandoffInAPublicRepository(t *testing.T) {
 	for _, c := range f.calls {
 		if c[0] == "gh" {
 			if body := c[len(c)-1]; !strings.HasPrefix(body, "Closes #37\n\n## Summary\n") || strings.Contains(body, "claude-worker") ||
+				!strings.Contains(body, "## Why") || !strings.Contains(body, "## Breaking changes") || !strings.Contains(body, "## Changelog") ||
 				strings.Contains(body, "worker") || strings.Contains(body, "token") {
 				t.Fatalf("body %q", body)
 			}

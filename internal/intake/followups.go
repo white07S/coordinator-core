@@ -88,7 +88,7 @@ func (s *Service) advanceOne(ctx context.Context, id string) error {
 		if created.Number <= 0 || created.ID <= 0 || created.NodeID == "" {
 			return fmt.Errorf("intake %s: invalid creation receipt", id)
 		}
-		if err := abandonDeadLinks(ctx, tx, id, task.Repository, created.Number); err != nil {
+		if err := abandonDeadLinks(ctx, tx, id, task.Repository, created.Number, s.isPublic(task.Repository)); err != nil {
 			return err
 		}
 		if done {
@@ -110,8 +110,11 @@ func (s *Service) advanceOne(ctx context.Context, id string) error {
 			}
 			if task.Ready != nil { // the owner's approval: Todo, recorded, no grace
 				status = "Todo" // the mark is recorded once the Status write is enqueued, below
-				add("ready", outbox.Comment{Body: fmt.Sprintf("Ready: approved for Todo by the owner, through the %s (%s).",
-					task.Ready.Via, task.Ready.Ref)})
+				ready := fmt.Sprintf("Ready: approved for Todo by the owner, through the %s (%s).", task.Ready.Via, task.Ready.Ref)
+				if s.isPublic(task.Repository) {
+					ready = "Ready: approved for Todo by the owner." // where it was approved may be private
+				}
+				add("ready", outbox.Comment{Body: ready})
 			}
 			for _, field := range []struct {
 				name, value string
@@ -193,7 +196,7 @@ func (s *Service) advanceOne(ctx context.Context, id string) error {
 				reason = "deadline expired waiting for " + ref
 			}
 			if reason != "" {
-				if err := abandonLink(ctx, tx, id, task.Repository, created.Number, "blocker:"+ref, reason); err != nil {
+				if err := abandonLink(ctx, tx, id, task.Repository, created.Number, "blocker:"+ref, reason, s.isPublic(task.Repository)); err != nil {
 					return err
 				}
 				if _, err := tx.Exec(ctx, `delete from intake_edges where request_id=$1 and blocker=$2`, id, ref); err != nil {
@@ -226,7 +229,7 @@ func (s *Service) advanceOne(ctx context.Context, id string) error {
 				return err
 			}
 			if reason != "" {
-				if err := abandonLink(ctx, tx, id, task.Repository, created.Number, "sub:"+ref.String(), reason); err != nil {
+				if err := abandonLink(ctx, tx, id, task.Repository, created.Number, "sub:"+ref.String(), reason, s.isPublic(task.Repository)); err != nil {
 					return err
 				}
 				continue
@@ -243,7 +246,7 @@ func (s *Service) advanceOne(ctx context.Context, id string) error {
 				return err
 			}
 			if reason != "" {
-				if err := abandonLink(ctx, tx, id, task.Repository, created.Number, "parent", reason); err != nil {
+				if err := abandonLink(ctx, tx, id, task.Repository, created.Number, "parent", reason, s.isPublic(task.Repository)); err != nil {
 					return err
 				}
 			} else {
@@ -293,7 +296,7 @@ func (s *Service) retireObservedEdges(ctx context.Context) error {
 }
 
 // A missing link is terminal. The cause-keyed comment is also its durable once-only receipt.
-func abandonLink(ctx context.Context, tx pgx.Tx, id, repo string, number int, link, reason string) error {
+func abandonLink(ctx context.Context, tx pgx.Tx, id, repo string, number int, link, reason string, public bool) error {
 	key := "intake:" + id + ":" + link + ":abandoned"
 	var exists bool
 	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where idem_key=$1)`, key).Scan(&exists); err != nil {
@@ -309,12 +312,12 @@ func abandonLink(ctx context.Context, tx pgx.Tx, id, repo string, number int, li
 	if _, err := tx.Exec(ctx, `insert into audit_log(actor,action,repo,issue,detail) values('intake','intake.link_abandoned',$1,$2,$3)`, repo, number, string(detail)); err != nil {
 		return err
 	}
-	return outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: number, Key: key, Payload: outbox.Comment{Body: fmt.Sprintf("Could not add %s: %s. This link has been given up; please correct it on GitHub.", link, reason)}})
+	return outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: number, Key: key, Payload: outbox.Comment{Body: givenUp(link, reason, public)}})
 }
 
 // The outbox already audited the refused delivery. Finish only intake's failed link rows,
 // leaving other dead writes to their owner's recovery policy, and notify on the new issue.
-func abandonDeadLinks(ctx context.Context, tx pgx.Tx, id, repo string, number int) error {
+func abandonDeadLinks(ctx context.Context, tx pgx.Tx, id, repo string, number int, public bool) error {
 	rows, err := tx.Query(ctx, `select idem_key,last_error from outbox where state='dead'
  and kind in ('sub_issue','blocked_by') and starts_with(idem_key,$1) for update`, "intake:"+id+":")
 	if err != nil {
@@ -339,7 +342,7 @@ func abandonDeadLinks(ctx context.Context, tx pgx.Tx, id, repo string, number in
 				return err
 			}
 		}
-		if err := outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: number, Key: link.key + ":abandoned", Payload: outbox.Comment{Body: fmt.Sprintf("Could not add %s: %s. This link has been given up; please correct it on GitHub.", name, link.reason)}}); err != nil {
+		if err := outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: number, Key: link.key + ":abandoned", Payload: outbox.Comment{Body: givenUp(name, link.reason, public)}}); err != nil {
 			return err
 		}
 		if ref, ok := strings.CutPrefix(name, "blocker:"); ok {
@@ -368,3 +371,15 @@ func markIntakeReady(ctx context.Context, tx pgx.Tx, task Task, number int, boar
 	}
 	return claims.MarkReady(ctx, tx, task.Repository, number, task.Ready.Via, task.Ready.Ref)
 }
+
+// givenUp says a link could not be added; with the reason outside a public repository (a refusal
+// or an error may name an agent or the deployment).
+func givenUp(link, reason string, public bool) string {
+	if public {
+		return fmt.Sprintf("Could not add %s. This link has been given up; please correct it on GitHub.", link)
+	}
+	return fmt.Sprintf("Could not add %s: %s. This link has been given up; please correct it on GitHub.", link, reason)
+}
+
+// isPublic says whether repo is public.
+func (s *Service) isPublic(repo string) bool { return s.Public != nil && s.Public(repo) }

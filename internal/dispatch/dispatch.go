@@ -66,14 +66,11 @@ type Identity struct {
 
 // publicIdentity is the identity a session in repo commits as, nil outside a public repository.
 func (d *Dispatcher) publicIdentity(repo string) *Identity {
-	if d.Public == nil || d.PublicIdentity == nil || !d.Public(repo) {
+	if d.PublicIdentity == nil || !d.Claims.IsPublic(repo) {
 		return nil
 	}
 	return d.PublicIdentity
 }
-
-// isPublic says whether repo is public.
-func (d *Dispatcher) isPublic(repo string) bool { return d.publicIdentity(repo) != nil }
 
 // rules are the rules named in a worker's prompt for repo.
 func (d *Dispatcher) rules(repo string) Rules {
@@ -118,8 +115,7 @@ type Dispatcher struct {
 	WorkRules   string
 	ReviewRules []string
 	PublicRules string
-	// Public says whether a repository is public; PublicIdentity is who commits there.
-	Public         func(repo string) bool
+	// PublicIdentity is who commits in a public repository (Claims.IsPublic says which are).
 	PublicIdentity *Identity
 	Workers        map[string]Worker // by provider
 	Places         Places            // how many sessions run at once, per repository and on the machine

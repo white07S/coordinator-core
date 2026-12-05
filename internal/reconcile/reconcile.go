@@ -286,7 +286,7 @@ func (r *Reconciler) release(ctx context.Context, f *field, what string) error {
 		}
 		// The owner's values stand: the claim ends without giving anything back on GitHub.
 		err := r.Claims.CloseForOwnerEdit(ctx, tx, f.claim.id,
-			fmt.Sprintf("Released: the owner %s; the claim of %s ended.", what, f.claim.agent))
+			r.releasedComment(f, what))
 		if errors.Is(err, claims.ErrReleased) {
 			return nil // closed meanwhile
 		}
@@ -550,7 +550,7 @@ func (r *Reconciler) twoOwners(ctx context.Context) error {
 		for _, x := range found {
 			key := fmt.Sprintf("reconcile:owners:%s#%d:%s", x.repo, x.issue, strings.Join(x.owners, ","))
 			if err := outbox.Enqueue(ctx, tx, outbox.Write{Repo: x.repo, Issue: x.issue, Key: key, Payload: outbox.Comment{
-				Body: fmt.Sprintf("This issue has %s: nobody takes it until one of them is left.", strings.Join(x.owners, " and ")),
+				Body: r.ownersComment(x.repo, x.owners),
 			}}); err != nil {
 				return err
 			}
@@ -717,4 +717,21 @@ func (r *Reconciler) blocked(ctx context.Context, b blockedIssue) error {
 			"open_blockers", b.openBlockers)
 		return outbox.Enqueue(ctx, tx, writes...)
 	})
+}
+
+// releasedComment says the owner's edit ended a claim; in a public repository without the agents'
+// names (what may name them: "removed the owner:<agent> label", "assigned it to owner:<agent>").
+func (r *Reconciler) releasedComment(f *field, what string) string {
+	if r.Claims.IsPublic(f.repo) {
+		return "Released: the owner changed the issue's owner or Status; the claim ended."
+	}
+	return fmt.Sprintf("Released: the owner %s; the claim of %s ended.", what, f.claim.agent)
+}
+
+// ownersComment says an issue has more than one owner label.
+func (r *Reconciler) ownersComment(repo string, owners []string) string {
+	if r.Claims.IsPublic(repo) {
+		return "This issue has more than one owner label: nobody takes it until one of them is left."
+	}
+	return fmt.Sprintf("This issue has %s: nobody takes it until one of them is left.", strings.Join(owners, " and "))
 }

@@ -21,8 +21,11 @@ import (
 // Service owns intake policy. Configuration is fixed for its lifetime.
 // Only parent preflight reads GitHub, outside transactions.
 type Service struct {
-	Store             *store.Store
-	GitHub            *github.Client
+	Store  *store.Store
+	GitHub *github.Client
+	// Public says whether a repository is public (nil: none is): the follow-up comments there
+	// carry no refusal detail and no link to where the owner approved.
+	Public            func(repo string) bool
 	beforeAdvanceLock func() // tests: overlap scans before their locked recheck
 	Repositories      []string
 	Board             board.IDs

@@ -78,9 +78,7 @@ func (s *Service) Handoff(ctx context.Context, agent, claimID string, fence int6
 				return err
 			}
 			writes := []outbox.Write{{Repo: repo, Issue: issue, Key: "claim:" + claimID + ":handoff",
-				Payload: outbox.Comment{Body: fmt.Sprintf("%s committed %s on the branch `%s`. It changes %s, which the "+
-					"worker token may not push: a maintainer pushes it and opens the pull request.", s.who(repo, agent), sha[:12], branch,
-					strings.TrimSuffix(Workflows, "/"))}}}
+				Payload: outbox.Comment{Body: s.handoffComment(repo, agent, sha, branch)}}}
 			if node != "" {
 				w, err := s.statusWrite(repo, issue, node, "In Review")
 				if err != nil {
@@ -91,4 +89,14 @@ func (s *Service) Handoff(ctx context.Context, agent, claimID string, fence int6
 			return outbox.Enqueue(ctx, tx, writes...)
 		})
 	})
+}
+
+// handoffComment says a commit waits for a maintainer's push.
+func (s *Service) handoffComment(repo, agent, sha, branch string) string {
+	if s.IsPublic(repo) {
+		return fmt.Sprintf("Commit %s on the branch `%s` changes %s: a maintainer pushes it and opens the pull request.",
+			sha[:12], branch, strings.TrimSuffix(Workflows, "/"))
+	}
+	return fmt.Sprintf("%s committed %s on the branch `%s`. It changes %s, which the worker token may not push: a "+
+		"maintainer pushes it and opens the pull request.", agent, sha[:12], branch, strings.TrimSuffix(Workflows, "/"))
 }

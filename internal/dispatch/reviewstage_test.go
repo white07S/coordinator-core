@@ -320,7 +320,7 @@ func TestReviewSessionHasNoClaim(t *testing.T) {
 func TestDisputesAreSettled(t *testing.T) {
 	w, claim := reviewWorld(t)
 	// A public repository: the arbiter gets its public rules too.
-	w.d.Public = func(string) bool { return true }
+	w.d.Claims.Public = func(string) bool { return true }
 	w.d.PublicIdentity, w.d.PublicRules = &Identity{Name: "acme", Email: "1+acme@users.noreply.github.com"}, "/srv/rules/PUBLIC.md"
 	var branch string
 	w.one(`select branch from claims where id = $1::uuid`, []any{&branch}, claim)

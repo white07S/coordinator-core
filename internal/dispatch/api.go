@@ -200,7 +200,7 @@ func (a *API) Sync(ctx context.Context, req SyncRequest) (SyncResponse, error) {
 			if err != nil {
 				return err
 			}
-			if err := splits.Record(ctx, sp, a.Claims.BoardKey(), p); err != nil {
+			if err := splits.Record(ctx, sp, a.Claims.BoardKey(), p, a.Claims.IsPublic); err != nil {
 				_ = sp.Rollback(ctx)
 				a.log().Error("runner: a split draft could not be recorded; dropped", "repo", p.Repo, "issue", p.Issue, "err", err)
 				continue

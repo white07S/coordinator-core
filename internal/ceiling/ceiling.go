@@ -412,16 +412,8 @@ func (w *Watch) decide(ctx context.Context, c claim, sessions []Session) error {
 				return err
 			}
 			w.log().Info("ceiling: wrap up", "repo", c.repo, "issue", c.issue, "tokens", tokens, "limit", limit)
-			body := fmt.Sprintf("Token ceiling reached: this claim's sessions used %s of the %s "+
-				"weighted tokens for size %s (cache reads count a tenth). The working session is told to wrap up: push "+
-				"what it has and open the pull request, or release the issue. Without a pull request it is stopped in %s.",
-				millions(tokens), millions(limit), sizeName(c.size), minutes(w.Limits.Grace))
-			if w.Claims.IsPublic(c.repo) {
-				body = "Token ceiling reached. The working session is told to wrap up: push what it has and open the pull " +
-					"request, or release the issue. Without a pull request it is stopped soon."
-			}
 			return outbox.Enqueue(ctx, tx, outbox.Write{Repo: c.repo, Issue: c.issue, Key: "claim:" + c.id + ":wrap-up",
-				Payload: outbox.Comment{Body: body}})
+				Payload: outbox.Comment{Body: w.wrapUpComment(c, tokens, limit)}})
 		}
 		return nil
 	})
@@ -455,12 +447,7 @@ func (w *Watch) decide(ctx context.Context, c claim, sessions []Session) error {
 		if c.branch != "" {
 			branch = " on the branch `" + c.branch + "`"
 		}
-		comment := fmt.Sprintf("Stopped at the token ceiling: this claim's sessions used %s of the %s weighted tokens for "+
-			"size %s, without a pull request. The issue is back in Todo; what was pushed stays%s.",
-			millions(tokens), millions(limit), sizeName(c.size), branch)
-		if w.Claims.IsPublic(c.repo) {
-			comment = "Stopped at the token ceiling, without a pull request. The issue is back in Todo; what was pushed stays" + branch + "."
-		}
+		comment := w.stoppedComment(c, tokens, limit, branch)
 		w.log().Warn("ceiling: claim stopped", "repo", c.repo, "issue", c.issue, "tokens", tokens, "limit", limit)
 		return w.Claims.CloseForEvent(ctx, tx, c.id, "token ceiling", comment, true)
 	})
@@ -488,8 +475,33 @@ func (w *Watch) log() *slog.Logger {
 	return slog.Default()
 }
 
-// fixCeilingComment says a fix round stopped at the ceiling; with the numbers outside a public
-// repository.
+// The ceiling's comments: with the numbers (usage, the configured limit, the grace) outside a
+// public repository, where they are the deployment's.
+
+// wrapUpComment says the ceiling was reached and the session is told to wrap up.
+func (w *Watch) wrapUpComment(c claim, tokens, limit int64) string {
+	if w.Claims.IsPublic(c.repo) {
+		return "Token ceiling reached. The working session is told to wrap up: push what it has and open the pull " +
+			"request, or release the issue. Without a pull request it is stopped soon."
+	}
+	return fmt.Sprintf("Token ceiling reached: this claim's sessions used %s of the %s "+
+		"weighted tokens for size %s (cache reads count a tenth). The working session is told to wrap up: push "+
+		"what it has and open the pull request, or release the issue. Without a pull request it is stopped in %s.",
+		millions(tokens), millions(limit), sizeName(c.size), minutes(w.Limits.Grace))
+}
+
+// stoppedComment says a claim was stopped at the ceiling without a pull request; branch is
+// " on the branch `x`" or empty.
+func (w *Watch) stoppedComment(c claim, tokens, limit int64, branch string) string {
+	if w.Claims.IsPublic(c.repo) {
+		return "Stopped at the token ceiling, without a pull request. The issue is back in Todo; what was pushed stays" + branch + "."
+	}
+	return fmt.Sprintf("Stopped at the token ceiling: this claim's sessions used %s of the %s weighted tokens for "+
+		"size %s, without a pull request. The issue is back in Todo; what was pushed stays%s.",
+		millions(tokens), millions(limit), sizeName(c.size), branch)
+}
+
+// fixCeilingComment says a fix round stopped at the ceiling.
 func (w *Watch) fixCeilingComment(c claim, used, limit int64) string {
 	usage := fmt.Sprintf(": it used %s of the %s weighted tokens for size %s", millions(used), millions(limit), sizeName(c.size))
 	if w.Claims.IsPublic(c.repo) {

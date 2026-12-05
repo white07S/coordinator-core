@@ -396,7 +396,7 @@ func (d *Dispatcher) startReview(ctx context.Context, provider string, w Worker)
 		var prompt string
 		if r.kind == "arbiter" {
 			if prompt, err = reviews.ArbiterPrompt(ctx, tx, r.finding, spec, r.base, r.head, d.ReviewRules,
-				d.publicIdentity(r.repo) != nil, d.PublicRules); err != nil {
+				d.Claims.IsPublic(r.repo), d.PublicRules); err != nil {
 				return err
 			}
 		} else {
@@ -406,7 +406,7 @@ func (d *Dispatcher) startReview(ctx context.Context, provider string, w Worker)
 			}
 			prompt = reviews.Prompt(reviews.Input{Repo: r.repo, Pull: r.pull, Round: r.round, Head: r.head, Base: r.base,
 				LastHead: r.lastHead, Spec: spec, Settled: settled, Open: open, Rules: d.ReviewRules,
-				Public: d.publicIdentity(r.repo) != nil, PublicRules: d.PublicRules})
+				Public: d.Claims.IsPublic(r.repo), PublicRules: d.PublicRules})
 		}
 		token, hash := reviewToken()
 		choice := d.Models.Choose(provider, models.Field(body, "Type"), size, "")
@@ -520,7 +520,7 @@ func (d *Dispatcher) reviewsEnded(ctx context.Context) error {
 	for _, g := range gone {
 		errs = append(errs, d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			if g.answered {
-				return reviews.PostAnswered(ctx, tx, g.id, d.isPublic)
+				return reviews.PostAnswered(ctx, tx, g.id, d.Claims.IsPublic)
 			}
 			if g.attempts < reviewAttempts {
 				_, err := tx.Exec(ctx, `update reviews set state = 'waiting', session_id = null, token_hash = null

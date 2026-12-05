@@ -169,7 +169,7 @@ func Take(ctx context.Context, tx pgx.Tx, board string) ([]Job, error) {
 // Record takes a runner's report: a usable draft is stored and posted on the issue; otherwise it
 // is asked for again, or after the last attempt the proposal fails, said on the issue. In the
 // caller's transaction.
-func Record(ctx context.Context, tx pgx.Tx, board string, r Report) error {
+func Record(ctx context.Context, tx pgx.Tx, board string, r Report, public func(repo string) bool) error {
 	var attempts, takes int
 	err := tx.QueryRow(ctx, `select attempts, takes from split_proposals where repo = $1 and issue = $2 and state = 'requested'
 		for update`, r.Repo, r.Issue).Scan(&attempts, &takes)
@@ -216,8 +216,7 @@ func Record(ctx context.Context, tx pgx.Tx, board string, r Report) error {
 			return err
 		}
 		return outbox.Enqueue(ctx, tx, outbox.Write{Repo: r.Repo, Issue: r.Issue, Key: fmt.Sprintf("split:%s#%d:failed", r.Repo, r.Issue),
-			Payload: outbox.Comment{Body: "This issue is size L, but no split could be drafted (" + clip(problem) +
-				"). Split it by hand, or make it smaller."}})
+			Payload: outbox.Comment{Body: noSplitComment(problem, public != nil && public(r.Repo))}})
 	}
 	tasks, _ := json.Marshal(r.Tasks)
 	if _, err := tx.Exec(ctx, `update split_proposals set state = 'proposed', tasks = $3, error = null, proposed_at = now()
@@ -372,6 +371,9 @@ type Creator struct {
 		Submit(ctx context.Context, agent string, task intake.Task) (intake.Result, error)
 	}
 	Board string // board key of board_items
+	// Public says whether a repository is public (nil: none is): a stopped split's comment there
+	// carries no detail.
+	Public func(repo string) bool
 	// SubIssues reads an issue's sub-issues from GitHub (github.Client): one with some is split.
 	SubIssues func(ctx context.Context, repo string, issue int) (int, error)
 	Log       *slog.Logger
@@ -530,7 +532,7 @@ func (c *Creator) create(ctx context.Context, repo string, issue int, tasks []Su
 				return err
 			}
 			return outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: issue, Key: fmt.Sprintf("split:%s#%d:stopped", repo, issue),
-				Payload: outbox.Comment{Body: fmt.Sprintf("The split stopped: %s. Created so far: %s.", why, refs(created))}})
+				Payload: outbox.Comment{Body: c.stoppedComment(repo, why, created)}})
 		})
 	}
 	for i := len(created); i < len(tasks); i++ {
@@ -626,4 +628,21 @@ func (c *Creator) log() *slog.Logger {
 		return c.Log
 	}
 	return slog.Default()
+}
+
+// noSplitComment says no split could be drafted; why only outside a public repository (the
+// drafter's error may name the deployment).
+func noSplitComment(problem string, public bool) string {
+	if public {
+		return "This issue is size L, but no split could be drafted. Split it by hand, or make it smaller."
+	}
+	return "This issue is size L, but no split could be drafted (" + clip(problem) + "). Split it by hand, or make it smaller."
+}
+
+// stoppedComment says a split stopped; why only outside a public repository.
+func (c *Creator) stoppedComment(repo, why string, created []int) string {
+	if c.Public != nil && c.Public(repo) {
+		return fmt.Sprintf("The split stopped. Created so far: %s.", refs(created))
+	}
+	return fmt.Sprintf("The split stopped: %s. Created so far: %s.", why, refs(created))
 }

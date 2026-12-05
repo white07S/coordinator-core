@@ -114,8 +114,11 @@ func pushHandoff(ctx context.Context, run runner.Run, checkout string, h handoff
 		strings.TrimSuffix(claims.Workflows, "/"), commits)
 	if h.public {
 		// The pull request template's sections, naming no agent or token.
-		body = fmt.Sprintf("Closes #%d\n\n## Summary\nThe change for #%d. It changes %s, so a maintainer pushed this "+
-			"branch.\n\n## Commits\n%s\n", h.issue, h.issue, strings.TrimSuffix(claims.Workflows, "/"), commits)
+		body = fmt.Sprintf("Closes #%d\n\n## Summary\nThe change #%d asks for; the commits below say what each does. It "+
+			"changes %s, so a maintainer pushed this branch.\n\n%s\n\n## Why\nAs in #%d.\n\n## How to use\nAs in #%d.\n\n"+
+			"## Tests\nThe repository's checks run on this pull request; the review follows.\n\n## Breaking changes\n"+
+			"None known; the review checks.\n\n## Changelog\n- as in #%d\n", h.issue, h.issue,
+			strings.TrimSuffix(claims.Workflows, "/"), commits, h.issue, h.issue, h.issue)
 	}
 	out, err := run(ctx, nil, "gh", "pr", "create", "--repo", h.repo, "--head", h.branch,
 		"--base", strings.TrimPrefix(base, "origin/"), "--title", title, "--body", body)

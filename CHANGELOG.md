@@ -16,9 +16,11 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
   repositories).
 - leakscan: refuses Codex's "Generated with" line.
 - comments in public repositories: the coordinator's own comments there (claims, releases,
-  the hand-off, the token ceiling, failed starts, stalls) and its posted reviews name no agent,
-  provider, model or session, and show no error detail or configured limit. The maintainer's
-  hand-off pull request there uses the template's sections.
+  the hand-off, the token ceiling, failed starts, stalls, the answers to commands, the owner's
+  edits, intake follow-ups and splits) and its posted reviews name no agent, provider, model or
+  session, and show no error detail, private link or configured limit. The maintainer's hand-off
+  pull request there has the pull request template's sections. Text the agents write
+  themselves (findings, release reasons) is theirs: their prompts carry the public rules.
 - handoff-push: no agent line in a public repository's pull request.
 - docs: the README's configuration reference lists every option of the service's and the
   runner's file, with its type, default, meaning and an example; CI checks that it names every option and no other.

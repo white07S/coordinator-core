@@ -102,7 +102,7 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 	// Always built: off, it starts nothing new but still watches the sessions already running.
 	disp := &dispatch.Dispatcher{Enabled: dc.Enabled, Runner: dc.Runner, Store: s, Claims: claimSvc, Lease: lease,
 		GitHub: client, Models: dc.Models, ReviewModels: dc.ReviewModels, WorkRules: dc.Rules.Work, ReviewRules: dc.Rules.Review, PublicRules: dc.Rules.Public,
-		Public: cfg.Tracker.GitHub.IsPublic, PublicIdentity: publicIdentity(cfg.Tracker.GitHub.PublicIdentity), Workers: workers,
+		PublicIdentity: publicIdentity(cfg.Tracker.GitHub.PublicIdentity), Workers: workers,
 		Places: dispatch.Places{Max: dc.MaxSessions, Repo: cfg.Tracker.GitHub.RepoWorkers()}, IdleNotice: dc.IdleNotice.Duration,
 		EndAfter: dc.EndAfter.Duration, Interval: dc.Interval.Duration, Log: log,
 		// The review stage: the machine user's pull requests, reviewed through /review.
@@ -117,6 +117,7 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 	if err != nil {
 		return nil, err
 	}
+	in.Public = gh.IsPublic
 	in.GitHub, in.Log = client, log
 	in.ReadyAgents = co.Intake.ReadyAgents // who may pass the owner's approval for Todo
 	if co.Intake.Wait.Duration != 0 {
@@ -149,7 +150,7 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 			At: at, Board: claimSvc.BoardKey(), Log: log}
 	}
 	return &app{
-		splits: &splits.Creator{Store: s, Lease: lease, Intake: in, Board: claimSvc.BoardKey(), Log: log,
+		splits: &splits.Creator{Store: s, Lease: lease, Intake: in, Board: claimSvc.BoardKey(), Public: gh.IsPublic, Log: log,
 			SubIssues: func(ctx context.Context, repo string, issue int) (int, error) {
 				subs, err := client.SubIssues(ctx, github.Repo(repo), issue)
 				return len(subs), err
