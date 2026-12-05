@@ -5,6 +5,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.1.3
+
 - dispatcher: a worker's pull request whose checks fail after its session ended is no longer
   left waiting. The same worker is resumed in its worktree with the failed checks (name, title,
   summary, link) in its prompt, at most twice per claim, after requested changes and conflicts;
