@@ -145,5 +145,29 @@ class Range(unittest.TestCase):
         with self.assertRaises(leakscan.ScanError):
             leakscan.commit_range("-", "0" * 40)
 
+class Exits(unittest.TestCase):
+    """The command's exit status: 0 clean, 1 findings, 2 an error, in one line, never a traceback."""
+
+    def run_scan(self, *args, env=None):
+        here = os.path.dirname(os.path.abspath(__file__))
+        return subprocess.run([sys.executable, "-B", os.path.join(here, "leakscan.py"), *args],
+                              capture_output=True, text=True, env={**os.environ, **(env or {})})
+
+    def test_exit_codes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            deny, text = os.path.join(tmp, "deny.txt"), os.path.join(tmp, "t.txt")
+            with open(deny, "w") as f:
+                f.write("example-private.net\n")
+            with open(text, "w") as f:
+                f.write("plain words\n")
+            self.assertEqual(self.run_scan("code", text, env={"DENY_LIST_FILE": deny}).returncode, 0)
+            with open(text, "w") as f:
+                f.write("see example-private.net\n")
+            self.assertEqual(self.run_scan("code", text, env={"DENY_LIST_FILE": deny}).returncode, 1)
+            out = self.run_scan("commits", "-", "0" * 40, env={"DENY_LIST_FILE": deny})
+            self.assertEqual(out.returncode, 2)
+            self.assertNotIn("Traceback", out.stderr)
+            self.assertEqual(len(out.stderr.strip().splitlines()), 1)
+
 if __name__ == "__main__":
     unittest.main()
