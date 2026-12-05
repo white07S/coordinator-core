@@ -282,6 +282,38 @@ func WrittenRepos(cfg config.Config) []string {
 	return repos
 }
 
+// TrialRepos is where `go-live on` runs the worker-token trial: the repositories named (each
+// must be written), or else the written ones that are not public. A trial leaves a closed pull
+// request and issue behind; in a public repository that is noise in its public history, and its
+// rulesets are checked by reading them anyway. Refused when nothing is left: without a trial
+// nothing proves the worker cannot merge.
+func TrialRepos(cfg config.Config, named []string) ([]string, error) {
+	written := WrittenRepos(cfg)
+	var out []string
+	if len(named) > 0 {
+		for _, r := range named {
+			i := slices.IndexFunc(written, func(w string) bool { return strings.EqualFold(w, r) })
+			if i < 0 {
+				return nil, fmt.Errorf("-trial-in %s: not a repository the coordinator writes (the trial and the checks cover those)", r)
+			}
+			if !slices.Contains(out, written[i]) {
+				out = append(out, written[i])
+			}
+		}
+		return out, nil
+	}
+	for _, r := range written {
+		if !cfg.Tracker.GitHub.IsPublic(r) {
+			out = append(out, r)
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("no repository to run the worker-token trial in: every written repository is public; " +
+			"name one with -trial-in (a public one, or a test repository in the write scope with the same rulesets)")
+	}
+	return out, nil
+}
+
 // parseUser reads `gh api -i user`: the login, and the token's expiry from GitHub's header
 // (zero when it has none).
 func parseUser(out []byte) (string, time.Time) {

@@ -1180,7 +1180,11 @@ sessions, the next claim of the issue), `TestCeilingHardDefaultAndLeftAlone`,
 **Going live (the go-live kit).** New sessions start only while the
 configuration allows it (`dispatcher.enabled`) **and** the owner's run-time switch is on
 (`switches`, migration 0023; no row is off). `coordinator go-live on` throws it after every precondition
-and a trial of the worker's GitHub token on throwaway branches pass (`internal/golive`; the
+and a trial of the worker's GitHub token on throwaway branches pass (`internal/golive`; the trial
+runs in the written repositories that are not public, or those `-trial-in` names, each a written
+one: it leaves a closed pull request and issue behind, which a public repository's history should
+not carry, and a public repository's rulesets and access are still checked by reading them; with
+nothing left to try in, `go-live on` refuses; the
 rulesets on `main` and on the trial's bases, and the worker's access, are managed outside the
 coordinator, which the kit only checks: active, pull requests only, merge commits only, no
 force pushes, only Admin bypassing; the kit reads the service's own settings, over any `.env`, and refuses a

@@ -221,8 +221,10 @@ program.
 - **Commands that act for a maintainer** (`handoff-push`, `refactor-sweep`) also read the runner's
   file at `config/runner.json`, relative to the working directory.
 - **Going live:** `coordinator go-live check` lists every precondition; `coordinator go-live on`
-  turns the dispatcher on after a trial; `coordinator dispatcher off -reason "..."` stops new
-  sessions at once.
+  turns the dispatcher on after a trial of the workers' token on throwaway branches, in the
+  written repositories that are not public (or those named with `-trial-in owner/name,...`; it
+  leaves a closed pull request and issue behind); `coordinator dispatcher off -reason "..."` stops
+  new sessions at once.
 
 ## Extending
 

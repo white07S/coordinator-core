@@ -326,3 +326,25 @@ func TestCheckPlanFirst(t *testing.T) {
 		t.Fatalf("%+v", rs)
 	}
 }
+
+// The trial runs in the written repositories that are not public, or in the ones named (each a
+// written one); refused when nothing is left.
+func TestTrialRepos(t *testing.T) {
+	scope := []config.ScopeRule{{Repository: "acme/shop"}, {Repository: "acme/lib"}, {Repository: "acme/shop", OnlyLabel: "x"}}
+	var cfg config.Config
+	cfg.Tracker.GitHub.WriteScope = &scope
+	cfg.Tracker.GitHub.Public = []string{"acme/lib"}
+	if got, err := TrialRepos(cfg, nil); err != nil || fmt.Sprint(got) != "[acme/shop]" {
+		t.Fatalf("default: %v %v", got, err)
+	}
+	if got, err := TrialRepos(cfg, []string{"ACME/Lib", "acme/lib"}); err != nil || fmt.Sprint(got) != "[acme/lib]" {
+		t.Fatalf("named: %v %v", got, err)
+	}
+	if _, err := TrialRepos(cfg, []string{"acme/other"}); err == nil || !strings.Contains(err.Error(), "not a repository the coordinator writes") {
+		t.Fatalf("an unwritten repository: %v", err)
+	}
+	cfg.Tracker.GitHub.Public = []string{"acme/lib", "acme/shop"}
+	if _, err := TrialRepos(cfg, nil); err == nil || !strings.Contains(err.Error(), "every written repository is public") {
+		t.Fatalf("all public: %v", err)
+	}
+}

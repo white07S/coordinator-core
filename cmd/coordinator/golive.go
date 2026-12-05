@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"slices"
+	"strings"
 
 	"github.com/white07S/coordinator-core/config"
 	"github.com/white07S/coordinator-core/internal/golive"
@@ -38,6 +40,7 @@ func kitMain(ctx context.Context, command string, argv []string, out io.Writer) 
 	issueWrites := fs.String("issue-writes", "refuse", "refuse: a worker's label or issue comment fails the trial; warn: reported only")
 	rehearsal := fs.Bool("rehearsal", false, "against a test coordinator only (-unit \"\"): the owner's account checks and the ruleset's tries warn instead of refusing")
 	reason := fs.String("reason", "", "why (kept with the switch)")
+	trialIn := fs.String("trial-in", "", "on: the written repositories to run the worker-token trial in, comma-separated (default: the written ones that are not public)")
 	if err := fs.Parse(argv[1:]); err != nil {
 		return err
 	}
@@ -115,7 +118,22 @@ func kitMain(ctx context.Context, command string, argv []string, out io.Writer) 
 	if !ok {
 		return errors.New("go-live: refused: a check failed (FAIL above); nothing was changed")
 	}
-	for _, repo := range golive.WrittenRepos(cfg) { // each: one protected repository proves nothing of another; only where the coordinator writes
+	var named []string
+	for _, r := range strings.Split(*trialIn, ",") {
+		if r = strings.TrimSpace(r); r != "" {
+			named = append(named, r)
+		}
+	}
+	trials, err := golive.TrialRepos(cfg, named)
+	if err != nil {
+		return fmt.Errorf("go-live: refused: %w; the dispatcher stays off", err)
+	}
+	for _, repo := range golive.WrittenRepos(cfg) {
+		if !slices.Contains(trials, repo) {
+			fmt.Fprintf(out, "no token trial in %s (public, or not named): its access and rulesets are checked above\n", repo)
+		}
+	}
+	for _, repo := range trials { // each: one protected repository proves nothing of another; only where the coordinator writes
 		fmt.Fprintf(out, "token trial in %s:\n", repo)
 		steps, err := kit.Trial(ctx, repo)
 		passed := kit.ReportTrial(steps)
