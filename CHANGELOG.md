@@ -5,6 +5,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.1.6
+
 - claims: an issue is not handed out while it is Size L, labelled `needs-template` or
   `possible-duplicate`, or, made by hand, answers the form's "Who" with "human only" in its text
   or names under "Blocked by" an issue not known to be closed (for an issue made through
