@@ -5,6 +5,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.1.7
+
 - dispatch: reviews and arbitrations have places of their own per repository, the repositories
   file's `reviewers` (1 per provider by default, 0 to 8), apart from `workers`: a repository held
   at 0 workers still has its pull requests reviewed. Reviews, and the reproducers that settle
