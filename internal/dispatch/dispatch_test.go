@@ -1514,4 +1514,57 @@ func TestChecksRerunPushAndFailedStart(t *testing.T) {
 	if rounds != 1 {
 		t.Fatalf("rounds %d, want 1: the one that never ran was counted", rounds)
 	}
+	// Once the provider's pause after that failed start is over, the same red starts its round.
+	w.exec(`update dispatches set done_at = now() - interval '31 minutes' where session_id = $1::uuid`, failed[0].SessionID)
+	again()
+	w.round()
+	if retry := w.actions(w.sync(SyncRequest{}), "start"); len(retry) != 1 || !strings.Contains(retry[0].Payload.Prompt, "failed on its latest commit") {
+		t.Fatalf("no retry after a start that never ran: %+v", retry)
+	}
+}
+
+// Before a checks round starts, it reads again: no round for a closed pull request, for red seen
+// on a head the branch has left, or while a conflict is on record; green at that moment clears
+// the evidence.
+func TestChecksRoundReadsAgain(t *testing.T) {
+	w := newWorld(t)
+	w.pulls.pr.State = "open"
+	w.issue(27, "S", "")
+	sid, a := w.started()
+	cid, _, _ := w.claimOf(sid)
+	branch := a.Payload.Branch
+	w.exec(`update claims set state = 'review', lease_until = null, pull_number = 14 where id = $1::uuid`, cid)
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: sid, Alive: false}}})
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+	w.pulls.heads[branch] = "aaa"
+	w.pulls.checks = github.ChecksFailure
+	red := func(head string) {
+		w.exec(`update claims set checks_red_at = now() - interval '1 minute', checks_red_head = $2, checks_checked_at = now()
+			 where id = $1::uuid`, cid, head)
+	}
+	none := func(why string) {
+		t.Helper()
+		w.round()
+		if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 0 {
+			t.Fatalf("%s: starts %+v", why, starts)
+		}
+	}
+	red("aaa")
+	w.pulls.pr.State = "closed"
+	none("a closed pull request")
+	w.pulls.pr.State = "open"
+	red("old")
+	none("red seen on a head the branch has left")
+	red("aaa")
+	w.exec(`update claims set conflict_at = now() where id = $1::uuid`, cid)
+	none("a conflict on record")
+	w.exec(`update claims set conflict_at = null where id = $1::uuid`, cid)
+	w.pulls.checks = ""
+	red("aaa")
+	none("green at the round's start")
+	var gone *time.Time
+	w.one(`select checks_red_at from claims where id = $1::uuid`, []any{&gone}, cid)
+	if gone != nil {
+		t.Fatalf("green kept the red: %v", gone)
+	}
 }

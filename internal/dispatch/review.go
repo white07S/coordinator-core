@@ -267,7 +267,9 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 			err := tx.QueryRow(ctx, `update claims set fix_base_sha = null, fix_reason = null, fix_tokens_from = null,
 				fix_abandoned_at = case when $3 in ('conflict', 'checks') then fix_abandoned_at else now() end,
 				conflict_round_ended_at = case when $3 = 'conflict' then now() else conflict_round_ended_at end,
-				checks_round_ended_at = case when $3 = 'checks' then now() else checks_round_ended_at end,
+				-- a checks round whose session never started is not a round: its count is given back and
+				-- its end not recorded, so the same red may start one again
+				checks_round_ended_at = case when $3 = 'checks' and not $4 then now() else checks_round_ended_at end,
 				checks_rounds = checks_rounds - case when $3 = 'checks' and $4 then 1 else 0 end
 				 where id = $1::uuid and fix_base_sha = $2 and closed_at is null returning pull_number`, f.claim, f.base, f.reason, f.since == nil).Scan(&pull)
 			if errors.Is(err, pgx.ErrNoRows) || pull == nil {
