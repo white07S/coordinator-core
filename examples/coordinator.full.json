@@ -1,0 +1,206 @@
+{
+  "server": {
+    "listen": "127.0.0.1:8536",
+    "status_listen": "127.0.0.1:8538",
+    "status_hosts": [],
+    "status_theme": {
+      "css": "/etc/coordinator/theme.css",
+      "attributes": {
+        "data-theme": "blue"
+      }
+    }
+  },
+  "store": {
+    "postgres": {
+      "url_env": "DATABASE_URL"
+    }
+  },
+  "tracker": {
+    "github": {
+      "api_url": "https://api.github.com",
+      "token_env": "COORDINATOR_GITHUB_TOKEN",
+      "token_file": "~/.config/coordinator/github-token",
+      "repositories_file": "/etc/coordinator/github.json",
+      "poll_interval": "45s",
+      "board": {
+        "login": "acme",
+        "number": 7,
+        "project_id": "PVT_example0001",
+        "status": {
+          "id": "PVTSSF_example0001status",
+          "options": {
+            "Backlog": "aaaa0001",
+            "Todo": "aaaa0002",
+            "In Progress": "aaaa0003",
+            "In Review": "aaaa0004",
+            "Done": "aaaa0005"
+          }
+        },
+        "size": {
+          "id": "PVTSSF_example0001size",
+          "options": {
+            "S": "bbbb0001",
+            "M": "bbbb0002",
+            "L": "bbbb0003"
+          }
+        },
+        "project": {
+          "id": "PVTSSF_example0001project",
+          "options": {
+            "Shop": "cccc0001",
+            "Docs": "cccc0002"
+          }
+        },
+        "project_name": "Shop"
+      }
+    }
+  },
+  "coordinator": {
+    "deployment": "main",
+    "leader": {
+      "name": "main",
+      "ttl": "20s",
+      "renew": "5s"
+    },
+    "claims": {
+      "lease": "10m",
+      "grace": "1h"
+    },
+    "intake": {
+      "wait": "1s",
+      "blocker_timeout": "12h",
+      "duplicates": {
+        "refuse": 0.85,
+        "flag": 0.55,
+        "floor": 0.25
+      },
+      "ready_agents": [
+        "maintainer"
+      ]
+    },
+    "reconcile": {
+      "interval": "45s",
+      "settle": "5m",
+      "lookback": "72h"
+    },
+    "sweeps": {
+      "interval": "45s"
+    },
+    "release": {
+      "interval": "45s",
+      "stall_after": "12h"
+    },
+    "budget": {
+      "stale_after": "20m",
+      "providers": {
+        "claude": {
+          "windows": [
+            "5h",
+            "weekly"
+          ],
+          "routine": 75,
+          "urgent": 95
+        },
+        "codex": {
+          "windows": [
+            "weekly"
+          ],
+          "routine": 65,
+          "urgent": 95,
+          "orchestration": {
+            "warn": 75,
+            "stop": 85
+          },
+          "warn_unknown_after": "2h"
+        }
+      }
+    },
+    "auth": {
+      "warn_before": "120h",
+      "stale_after": "45m"
+    },
+    "digest": {
+      "at": "06:30"
+    },
+    "dispatcher": {
+      "enabled": true,
+      "runner": "runner",
+      "workers": {
+        "claude": {
+          "agent": "claude-worker"
+        },
+        "codex": {
+          "agent": "codex-worker"
+        }
+      },
+      "max_sessions": 4,
+      "interval": "30s",
+      "idle_notice": "30m",
+      "end_after": "5m",
+      "models": [
+        {
+          "provider": "claude",
+          "type": "bug",
+          "model": "sonnet",
+          "effort": "medium"
+        },
+        {
+          "provider": "claude",
+          "model": "opus"
+        },
+        {
+          "provider": "codex",
+          "model": "default"
+        }
+      ],
+      "review_models": [
+        {
+          "provider": "claude",
+          "model": "sonnet",
+          "effort": "high"
+        },
+        {
+          "provider": "codex",
+          "model": "default"
+        }
+      ],
+      "rules": {
+        "work": "/etc/coordinator/rules/WORK.md",
+        "review": [
+          "/etc/coordinator/rules/REVIEW.md"
+        ]
+      }
+    },
+    "ceiling": {
+      "tokens": {
+        "S": 4000000,
+        "M": 8000000,
+        "L": 16000000
+      },
+      "default": 8000000,
+      "grace": "15m",
+      "hard": 1.5
+    },
+    "refactor_sweep": {
+      "enabled": false,
+      "per_week": 3,
+      "max_lines": 100
+    }
+  },
+  "usage": {
+    "dir": "/var/lib/coordinator/usage",
+    "poll": "60s"
+  },
+  "notifier": {
+    "alertmanager": {
+      "url_env": "NOTIFY_URL",
+      "service": "coordinator",
+      "routes": {
+        "budget": "limits",
+        "auth": "logins",
+        "dispatch": "workers",
+        "digest": "daily"
+      }
+    }
+  }
+}

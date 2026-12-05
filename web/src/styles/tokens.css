@@ -1,0 +1,100 @@
+/* The page's default look: neutral design tokens, in a light and a dark scheme.
+ *
+ * Every colour, corner and size the page uses is one of these variables, mapped to Tailwind's
+ * utilities in theme.css. A deployment can restyle the page without rebuilding it: the server's
+ * `server.status_theme` names a CSS file that is loaded after this one and redefines any of these
+ * variables (and may set attributes on <html> for its selectors). See the README, "Theming".
+ *
+ * The scheme follows the device; the page's switch may force it with <html data-scheme>.
+ */
+
+:root {
+  --bg: #f6f6f7;
+  --surface: #ffffff;
+  --surface-2: #f9f9fa;
+  --line: #e3e3e6;
+  --card-line: #e3e3e6;
+  --fg: #18181b;
+  --fg-2: #52525b;
+  --fg-3: #63636b;
+  --accent: #2563eb;
+  --on-accent: #ffffff;
+  --ok: #15803d;
+  --warn: #a16207;
+  --crit: #b91c1c;
+
+  --chart-1: #2563eb;
+  --chart-2: #65a30d;
+  --chart-3: #0891b2;
+  --chart-4: #7c3aed;
+  --chart-5: #c026d3;
+  --chart-curve: linear;
+  --chart-fill: 0.25;
+  --chart-w: 1.5;
+
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --text: 14px;
+  --small: 12px;
+  --tiny: 11px;
+  --h1: 20px;
+  --h2: 14px;
+
+  --r-s: 4px;
+  --r-m: 6px;
+  --r-l: 8px;
+  --r-ctl: 6px;
+  --card-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+
+  --ctl-h: 32px;
+  --row-h: 36px;
+  --pad: 14px;
+  --gap: 12px;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-scheme="light"]) {
+    --bg: #0f0f11;
+    --surface: #18181b;
+    --surface-2: #1f1f23;
+    --line: #2e2e33;
+    --card-line: #2e2e33;
+    --fg: #ececef;
+    --fg-2: #a1a1aa;
+    --fg-3: #8e8e96;
+    --accent: #60a5fa;
+    --on-accent: #0f0f11;
+    --ok: #4ade80;
+    --warn: #facc15;
+    --crit: #f87171;
+    --chart-1: #60a5fa;
+    --chart-2: #a3e635;
+    --chart-3: #22d3ee;
+    --chart-4: #a78bfa;
+    --chart-5: #e879f9;
+    --card-shadow: none;
+  }
+}
+
+:root[data-scheme="dark"] {
+  --bg: #0f0f11;
+  --surface: #18181b;
+  --surface-2: #1f1f23;
+  --line: #2e2e33;
+  --card-line: #2e2e33;
+  --fg: #ececef;
+  --fg-2: #a1a1aa;
+  --fg-3: #8e8e96;
+  --accent: #60a5fa;
+  --on-accent: #0f0f11;
+  --ok: #4ade80;
+  --warn: #facc15;
+  --crit: #f87171;
+  --chart-1: #60a5fa;
+  --chart-2: #a3e635;
+  --chart-3: #22d3ee;
+  --chart-4: #a78bfa;
+  --chart-5: #e879f9;
+  --card-shadow: none;
+}

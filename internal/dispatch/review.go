@@ -1,0 +1,293 @@
+package dispatch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/white07S/coordinator-core/internal/github"
+	"github.com/white07S/coordinator-core/internal/outbox"
+	"github.com/white07S/coordinator-core/internal/reviews"
+	"github.com/white07S/coordinator-core/internal/store"
+)
+
+// A review round with changes requested (DESIGN §9). The owner puts `changes-requested` on
+// the issue of a claim in review; once the claim's session is gone, the dispatcher starts the same
+// agent again in the same worktree (kept while the claim is in review), with the owner's review
+// in its prompt, and remembers the branch's head. When a commit made after the fix session
+// started is the head (the fix is pushed), the coordinator removes the label. A round that ends
+// without a push (the session gone, its start failed, the ceiling) is abandoned: the label stays,
+// and another round starts only when the owner puts the label back after that.
+
+// resumable selects the candidates of a round: an open claim of this agent in review, in the
+// write scope, its pull request known, changes requested, its session gone, no fix under way,
+// and no removal of the label still owed (the mirror may still show the label it is about to
+// take off). After an earlier round it also gives when that round ended (the label's removal
+// done, or the round abandoned): the label must have been put back since (checked against
+// GitHub's label events in resumeOne).
+var resumable = `
+	select c.id::text, c.repo, c.issue, c.branch, c.pull_number,
+	       greatest(c.fix_abandoned_at, case when c.fix_pushed_at is null then null else coalesce(
+	         (select max(o.done_at) from outbox o where o.kind = $2 and o.payload->>'repo' = c.repo
+	             and (o.payload->>'issue')::int = c.issue and o.payload->'args'->>'name' = 'changes-requested'
+	             and o.created_at >= c.fix_pushed_at), c.fix_pushed_at) end)
+	  from claims c join sessions s on s.id = c.session_id
+	 where c.agent = $1 and c.closed_at is null and c.state = 'review' and c.changes_requested
+	   and c.pull_number is not null and coalesce(c.branch, '') <> '' and c.fix_base_sha is null
+	   and s.started_by = 'dispatcher' and s.gone_at is not null
+	   and ` + store.WriteAllowedSQL("c.repo", "c.issue") + `
+	   and not exists (select 1 from outbox o where o.kind = $2 and o.state in ('pending', 'inflight') and o.payload->>'repo' = c.repo
+	           and (o.payload->>'issue')::int = c.issue and o.payload->'args'->>'name' = 'changes-requested')`
+
+type candidate struct {
+	claim, repo, branch string
+	issue, pull         int
+	ended               *time.Time // when the last round ended: the label must be newer
+	reason              string     // changes (requested by the owner) or conflict
+}
+
+func scanCandidate(row pgx.Row) (candidate, error) {
+	var c candidate
+	return c, row.Scan(&c.claim, &c.repo, &c.issue, &c.branch, &c.pull, &c.ended)
+}
+
+// resumeOne starts a fix session for one review of this provider's agent, if there is room and
+// budget.
+func (d *Dispatcher) resumeOne(ctx context.Context, provider string, w Worker) (bool, error) {
+	var cands []candidate
+	err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		// Changes requested first; then conflicts.
+		for _, q := range []struct{ sql, reason string }{{resumable, "changes"}, {conflicted, "conflict"}} {
+			rows, err := tx.Query(ctx, q.sql+` order by c.last_activity_at limit 20`, w.Agent, outbox.KindLabel)
+			if err != nil {
+				return err
+			}
+			got, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (candidate, error) {
+				c, err := scanCandidate(r)
+				c.reason = q.reason
+				return c, err
+			})
+			if err != nil {
+				return err
+			}
+			cands = append(cands, got...)
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	// One candidate that cannot be resumed (its branch gone, GitHub failing for it) does not
+	// hold up the others.
+	var errs []error
+	for _, c := range cands {
+		if c.reason == "changes" && c.ended != nil {
+			// After a round: the label is the owner's again only if GitHub's last change of it
+			// came after that round ended (a snapshot older than the removal shows it too).
+			last, err := d.GitHub.LastLabelChange(ctx, github.Repo(c.repo), c.issue, "changes-requested")
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if !last.After(*c.ended) {
+				continue
+			}
+		}
+		started, err := d.resume(ctx, provider, w, c)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s#%d: %w", c.repo, c.issue, err))
+			continue
+		}
+		if started {
+			return true, errors.Join(errs...)
+		}
+	}
+	return false, errors.Join(errs...)
+}
+
+func (d *Dispatcher) resume(ctx context.Context, provider string, w Worker, c candidate) (bool, error) {
+	head, err := d.GitHub.BranchHead(ctx, github.Repo(c.repo), c.branch)
+	if err != nil {
+		return false, err
+	}
+	if head.SHA == "" {
+		return false, fmt.Errorf("the branch %s of %s#%d is gone", c.branch, c.repo, c.issue)
+	}
+	var review []github.Feedback
+	if c.reason == "changes" {
+		feedback, err := d.GitHub.PullFeedback(ctx, github.Repo(c.repo), c.pull)
+		if err != nil {
+			return false, err
+		}
+		review = d.ownersOnly(feedback)
+	}
+	query := resumable
+	if c.reason == "conflict" {
+		query = conflicted
+	}
+	started := false
+	err = d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		// Still a candidate, under the claim's lock (the claim, then the session).
+		if _, err := tx.Exec(ctx, `select 1 from claims where id = $1::uuid for update`, c.claim); err != nil {
+			return err
+		}
+		if _, err := scanCandidate(tx.QueryRow(ctx, `select * from (`+query+` and c.id = $3::uuid) x`,
+			w.Agent, outbox.KindLabel, c.claim)); errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if b := d.Claims.Budget; b != nil {
+			dec, err := b.Decide(ctx, tx, provider)
+			if err != nil {
+				return err
+			}
+			if !dec.Routine {
+				d.log().Debug("dispatch: no budget to fix a review", "provider", provider, "why", dec.Reason)
+				return nil
+			}
+		}
+		if ok, err := d.roomIn(ctx, tx, provider, w.Agent, c.repo); err != nil || !ok {
+			return err
+		}
+		// Never beside work that started meanwhile and that its Touches overlap: it waits.
+		if ok, err := d.clearOf(ctx, tx, c.claim); err != nil || !ok {
+			return err
+		}
+		var sid string
+		if err := tx.QueryRow(ctx, `insert into sessions (agent, provider, started_by, state, last_seen_at)
+			values ($1, $2, 'dispatcher', 'starting', now()) returning id::text`, w.Agent, provider).Scan(&sid); err != nil {
+			return err
+		}
+		// A changes round restarts the changes rounds' record; a conflict round keeps its own
+		// (conflict_round_ended_at), so neither hides the other's work.
+		if _, err := tx.Exec(ctx, `update claims set session_id = $2::uuid, fix_base_sha = $3, fix_reason = $4,
+			fix_pushed_at = case when $4 = 'changes' then null else fix_pushed_at end,
+			fix_abandoned_at = case when $4 = 'changes' then null else fix_abandoned_at end,
+			fix_tokens_from = coalesce(tokens, 0), last_activity_at = now()
+			 where id = $1::uuid`, c.claim, sid, head.SHA, c.reason); err != nil {
+			return err
+		}
+		started = true
+		return d.queueStart(ctx, tx, sid, review)
+	})
+	return started, err
+}
+
+// ownersOnly keeps the owner's own words: anyone who can comment on the pull request could
+// otherwise write the worker's instructions.
+func (d *Dispatcher) ownersOnly(all []github.Feedback) []github.Feedback {
+	owner := d.Claims.Board.Login
+	var out []github.Feedback
+	for _, f := range all {
+		if owner != "" && strings.EqualFold(f.Author, owner) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// fixesPushed removes `changes-requested` from each review whose fix session has pushed: the
+// branch's head is a commit made after that session started. A round whose session is gone
+// without that is abandoned. Runs with the dispatcher off too.
+func (d *Dispatcher) fixesPushed(ctx context.Context) error {
+	type fix struct {
+		claim, repo, branch, base, reason string
+		since                             *time.Time // when the fix session started (its start done)
+		gone                              bool
+	}
+	var fixes []fix
+	if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select c.id::text, c.repo, c.branch, c.fix_base_sha, coalesce(c.fix_reason, 'changes'),
+			       (select x.done_at from dispatches x where x.session_id = c.session_id and x.kind = 'start' and x.state = 'done'),
+			       coalesce((select s.gone_at is not null from sessions s where s.id = c.session_id), true)
+			  from claims c where c.closed_at is null and c.state = 'review' and c.fix_base_sha is not null`)
+		if err != nil {
+			return err
+		}
+		fixes, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (fix, error) {
+			var f fix
+			return f, r.Scan(&f.claim, &f.repo, &f.branch, &f.base, &f.reason, &f.since, &f.gone)
+		})
+		return err
+	}); err != nil {
+		return err
+	}
+	var errs []error
+	abandon := func(f fix) error {
+		return d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			var pull *int
+			err := tx.QueryRow(ctx, `update claims set fix_base_sha = null, fix_reason = null, fix_tokens_from = null,
+				fix_abandoned_at = case when $3 = 'conflict' then fix_abandoned_at else now() end,
+				conflict_round_ended_at = case when $3 = 'conflict' then now() else conflict_round_ended_at end
+				 where id = $1::uuid and fix_base_sha = $2 and closed_at is null returning pull_number`, f.claim, f.base, f.reason).Scan(&pull)
+			if errors.Is(err, pgx.ErrNoRows) || pull == nil {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			// Decisions on the review's findings that came while the worker was fixing.
+			return reviews.Reconcile(ctx, tx, f.repo, *pull, false) // never resumes: that would loop
+		})
+	}
+	for _, f := range fixes {
+		if f.since == nil {
+			if f.gone { // its start failed or was cancelled: nothing ran
+				errs = append(errs, abandon(f))
+			}
+			continue
+		}
+		head, err := d.GitHub.BranchHead(ctx, github.Repo(f.repo), f.branch)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		// A new head made before the session started (a force-push back to an older commit) is
+		// not its fix. (A minute's slack for the clocks of GitHub and this machine.)
+		if head.SHA == "" || head.SHA == f.base || head.CommittedAt.Before(f.since.Add(-time.Minute)) {
+			if f.gone {
+				errs = append(errs, abandon(f))
+			}
+			continue
+		}
+		if f.reason == "conflict" {
+			// Pushed: GitHub is asked again at once. Clean clears conflict_at; still conflicting keeps
+			// it (older than this push), so no new round starts and the notice says so.
+			errs = append(errs, d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `update claims set fix_base_sha = null, fix_reason = null, conflict_round_ended_at = now(),
+					fix_tokens_from = null, conflict_checked_at = null, conflict_seen_at = null, last_activity_at = now()
+					 where id = $1::uuid and fix_base_sha = $2 and closed_at is null`, f.claim, f.base)
+				return err
+			}))
+			continue
+		}
+		errs = append(errs, d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			var issue int
+			// A push may have resolved a conflict too: its evidence is cleared and GitHub asked again.
+			err := tx.QueryRow(ctx, `update claims set fix_base_sha = null, fix_reason = null, fix_pushed_at = now(), changes_requested = false,
+				conflict_seen_at = null, conflict_checked_at = null,
+				fix_tokens_from = null, last_activity_at = now()
+				 where id = $1::uuid and fix_base_sha = $2 and closed_at is null returning issue`,
+				f.claim, f.base).Scan(&issue)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			// The review stage's request, if it was one, is answered by this push.
+			if _, err := tx.Exec(ctx, `update review_loops set requested_at = null, requested_seen = false, requested_by = null where repo = $1
+				and pull = (select pull_number from claims where id = $2::uuid)`, f.repo, f.claim); err != nil {
+				return err
+			}
+			return outbox.Enqueue(ctx, tx, outbox.Write{Repo: f.repo, Issue: issue,
+				Payload: outbox.Label{Name: "changes-requested", Present: false}})
+		}))
+	}
+	return errors.Join(errs...)
+}

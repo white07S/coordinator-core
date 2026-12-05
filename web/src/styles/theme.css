@@ -1,0 +1,73 @@
+/* The tokens (tokens.css, or a deployment's theme) as a Tailwind v4 theme.
+ *
+ * Tailwind's own colours, corner sizes, fonts, text sizes and shadows are switched off below, so
+ * only the tokens produce classes: `bg-surface`, `text-fg-2`, `rounded-l`, `text-small`,
+ * `shadow-card`. Spacing keeps Tailwind's 4 px scale.
+ */
+
+@theme inline {
+  --color-*: initial;
+  --radius-*: initial;
+  --font-*: initial;
+  --text-*: initial;
+  --shadow-*: initial;
+
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-line: var(--line);
+  --color-card-line: var(--card-line);
+  --color-fg: var(--fg);
+  --color-fg-2: var(--fg-2);
+  --color-fg-3: var(--fg-3);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-crit: var(--crit);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+
+  --radius-s: var(--r-s);
+  --radius-m: var(--r-m);
+  --radius-l: var(--r-l);
+  --radius-ctl: var(--r-ctl);
+
+  --font-sans: var(--sans);
+  --font-mono: var(--mono);
+
+  --text-body: var(--text);
+  --text-small: var(--small);
+  --text-tiny: var(--tiny);
+  --text-title: var(--h1);
+  --text-heading: var(--h2);
+
+  --shadow-card: var(--card-shadow);
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* The page itself. Everything else is utilities. */
+@layer base {
+  html {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--sans);
+    font-size: var(--text);
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+    }
+  }
+}

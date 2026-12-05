@@ -1,0 +1,152 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"fmt"
+	"github.com/jackc/pgx/v5"
+	"github.com/white07S/coordinator-core/internal/store"
+	"github.com/white07S/coordinator-core/internal/store/storetest"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestHealthz(t *testing.T) {
+	answer := httptest.NewRecorder()
+	handler(nil, nil, nil).ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if answer.Code != http.StatusOK || answer.Body.String() != "ok\n" {
+		t.Fatalf("GET /healthz: %d %q", answer.Code, answer.Body.String())
+	}
+}
+
+// Every path answers only this machine's clients, /healthz too.
+func TestWholeServerIsLocalOnly(t *testing.T) {
+	h := rootHandler("127.0.0.1:8536", nil, nil, nil)
+	for _, c := range []struct {
+		host, origin string
+		want         int
+	}{
+		{"127.0.0.1:8536", "", http.StatusOK},
+		{"evil.example:8536", "", http.StatusForbidden},
+		{"127.0.0.1:8536", "https://evil.example", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+		req.Host = c.host
+		if c.origin != "" {
+			req.Header.Set("Origin", c.origin)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != c.want {
+			t.Fatalf("%s %s: %d, want %d", c.host, c.origin, rec.Code, c.want)
+		}
+	}
+}
+
+func TestArgs(t *testing.T) {
+	env := func(m map[string]string) func(string) (string, bool) {
+		return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+	}
+	for _, c := range []struct {
+		argv     []string
+		env      map[string]string
+		want     args
+		wantFail bool
+	}{
+		{nil, nil, args{config: "config/coordinator.json"}, false},
+		{nil, map[string]string{"CONFIG_FILE": "/etc/coordinator/coordinator.json"}, args{config: "/etc/coordinator/coordinator.json", explicit: true}, false},
+		{[]string{"-config", "x.json"}, map[string]string{"CONFIG_FILE": "/etc/y.json"}, args{config: "x.json", explicit: true, flagConfig: true}, false},
+		{[]string{"migrate"}, nil, args{command: "migrate", config: "config/coordinator.json"}, false},
+		{[]string{"-config", "x.json", "migrate"}, nil, args{command: "migrate", config: "x.json", explicit: true, flagConfig: true}, false},
+		{[]string{"migrate", "-config", "x.json"}, nil, args{command: "migrate", config: "x.json", explicit: true, flagConfig: true}, false},
+		{[]string{"serve"}, nil, args{}, true},
+		{[]string{"would-write"}, nil, args{command: "would-write", config: "config/coordinator.json"}, false},
+		{[]string{"would-write", "acme/shop"}, nil, args{command: "would-write", arg1: "acme/shop", config: "config/coordinator.json"}, false},
+		{[]string{"scope-add", "acme/shop"}, nil, args{}, true}, // gone: the repositories file
+		{[]string{"would-write", "a/b", "c"}, nil, args{}, true},
+		{nil, map[string]string{"CONFIG_FILE": ""}, args{}, true},
+		{[]string{"-config", ""}, nil, args{}, true},
+		{[]string{"-config", "", "migrate"}, map[string]string{"CONFIG_FILE": "/etc/y.json"}, args{}, true},
+		{[]string{"migrate", "now"}, nil, args{}, true},
+		{[]string{"runner"}, map[string]string{"CONFIG_FILE": "/etc/y.json"}, args{command: "runner", config: "/etc/y.json", explicit: true}, false},
+		{[]string{"runner", "-config", "r.json"}, nil, args{command: "runner", config: "r.json", explicit: true, flagConfig: true}, false},
+		{[]string{"runner-hook", "session-end", "/s"}, nil, args{command: "runner-hook", arg1: "session-end", arg2: "/s", config: "config/coordinator.json"}, false},
+		{[]string{"runner-hook", "session-end"}, nil, args{}, true},
+	} {
+		got, err := parseArgs(c.argv, env(c.env))
+		if (err != nil) != c.wantFail || got != c.want {
+			t.Errorf("%v %v: %+v %v, want %+v (fail %v)", c.argv, c.env, got, err, c.want, c.wantFail)
+		}
+	}
+}
+
+// `coordinator migrate` brings a schema to this build's version as the owner, and refuses
+// without DATABASE_OWNER_URL.
+func TestMigrateCommand(t *testing.T) {
+	owner := os.Getenv("TEST_DATABASE_URL_MIGRATIONS")
+	if owner == "" {
+		t.Skip("TEST_DATABASE_URL_MIGRATIONS not set")
+	}
+	app := storetest.Open(t) // refuses a database a live server uses
+	ctx := context.Background()
+	if err := migrate(ctx, "", ""); err == nil {
+		t.Fatal("migrate ran without DATABASE_OWNER_URL")
+	}
+	b := make([]byte, 4)
+	_, _ = rand.Read(b)
+	schema := fmt.Sprintf("t_mig_%x", b)
+	example, err := os.ReadFile("../../config/testdata/coordinator.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := strings.Replace(string(example), `"url_env": "DATABASE_URL"`, `"url_env": "DATABASE_URL", "schema": "`+schema+`"`, 1)
+	path := filepath.Join(t.TempDir(), "c.json")
+	if err := os.WriteFile(path, []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		s, err := store.Open(ctx, owner)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer s.Close()
+		_ = s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `drop schema if exists `+pgx.Identifier{schema}.Sanitize()+` cascade`)
+			return err
+		})
+	})
+	if err := migrate(ctx, owner, path); err != nil {
+		t.Fatal(err)
+	}
+	// In that schema itself, not public (the search path would fall back to public's table).
+	var version int
+	if err := app.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select max(version) from `+pgx.Identifier{schema, "schema_migrations"}.Sanitize()).Scan(&version)
+	}); err != nil {
+		t.Fatalf("the schema was not migrated: %v", err)
+	}
+	if version != store.LatestVersion() {
+		t.Fatalf("schema at version %d, want %d", version, store.LatestVersion())
+	}
+}
+
+// The runner reads its own file: -config when given, else config/runner.json, never the
+// service's CONFIG_FILE.
+func TestRunnerConfig(t *testing.T) {
+	env := func(m map[string]string) func(string) (string, bool) {
+		return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+	}
+	a, _ := parseArgs([]string{"runner"}, env(map[string]string{"CONFIG_FILE": "/etc/coordinator/coordinator.json"}))
+	if got := a.runnerConfig(); got != "config/runner.json" {
+		t.Fatalf("%q", got)
+	}
+	a, _ = parseArgs([]string{"runner", "-config", "r.json"}, env(nil))
+	if got := a.runnerConfig(); got != "r.json" {
+		t.Fatalf("%q", got)
+	}
+}

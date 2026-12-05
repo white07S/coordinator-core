@@ -1,0 +1,41 @@
+# Fails a pull request whose issue ("Closes #n" in its description) still has an open
+# "Blocked by" issue. It warns; a maintainer decides whether to merge.
+# It reads only this repository: a blocker in another repository is listed only if the default
+# token can see it.
+name: blocked-by
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions:
+  issues: read
+  pull-requests: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const body = context.payload.pull_request.body || "";
+            const pattern = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b/gi;
+            const issues = [...new Set([...body.matchAll(pattern)].map((m) => Number(m[1])))];
+            if (issues.length === 0) {
+              core.warning('No "Closes #n" in the description: no issue to check.');
+              return;
+            }
+            const open = [];
+            for (const issue_number of issues) {
+              const { data } = await github.request(
+                "GET /repos/{owner}/{repo}/issues/{issue_number}/dependencies/blocked_by",
+                { ...context.repo, issue_number, per_page: 100 },
+              );
+              for (const blocker of data) {
+                if (blocker.state === "open") open.push(`#${issue_number} is blocked by ${blocker.html_url}`);
+              }
+              core.info(`#${issue_number}: ${data.length} blocker(s), ${data.filter((b) => b.state === "open").length} open`);
+            }
+            if (open.length > 0) core.setFailed(`Open blockers:\n${open.join("\n")}`);

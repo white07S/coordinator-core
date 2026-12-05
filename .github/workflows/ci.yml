@@ -1,0 +1,85 @@
+# What every pull request and every release must pass: format, vet, the tests with the race
+# detector against Postgres behind PgBouncer in transaction mode, the committed status page
+# matching its sources, and a build from a clean checkout.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgres://coordinator_test_app:ci-app@127.0.0.1:6433/coordinator_test?sslmode=disable
+      TEST_DATABASE_URL_MIGRATIONS: postgres://coordinator_test_owner:ci-owner@127.0.0.1:6433/coordinator_test?sslmode=disable
+      TEST_DATABASE_URL_READONLY: postgres://coordinator_test_ro:ci-ro@127.0.0.1:6433/coordinator_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Tools
+        run: sudo apt-get update -q && sudo apt-get install -y -q pgbouncer
+      - name: Database behind PgBouncer
+        run: |
+          PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -f .github/ci/init.sql
+          mkdir -p /tmp/pgbouncer
+          cp .github/ci/pgbouncer.ini .github/ci/userlist.txt /tmp/pgbouncer/
+          pgbouncer -d /tmp/pgbouncer/pgbouncer.ini
+      - name: Format
+        run: test -z "$(gofmt -l .)"
+      - name: Vet
+        run: go vet ./...
+      - name: Migrate from an empty database, four migrators at once
+        run: |
+          go build -o /tmp/migrate ./cmd/migrate
+          for i in 1 2 3 4; do /tmp/migrate TEST_DATABASE_URL_MIGRATIONS & done
+          for job in $(jobs -p); do wait "$job"; done
+          test "$(PGPASSWORD=ci-owner psql -h 127.0.0.1 -p 6433 -U coordinator_test_owner coordinator_test -Atc 'select count(*) from schema_migrations')" = "$(ls internal/store/migrations/*.sql | wc -l)"
+      - name: Tests
+        run: go test -race ./...
+      - name: The leak scanner's own tests
+        run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
+
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 20
+      - name: The committed page is its sources' build
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          git diff --exit-code --stat -- dist || { echo "web/dist differs from its sources: run 'just web' and commit web/dist"; exit 1; }
+          test -z "$(git status --porcelain -- dist)"
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build from a clean checkout
+        run: CGO_ENABLED=0 go build -trimpath -o bin/coordinator ./cmd/coordinator

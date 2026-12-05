@@ -1,0 +1,8 @@
+ Claude Code
+ ~/work/acme-shop
+
+
+────────────────────────────────────────────────────────────────────────
+❯ Try "add a test for the cart total"
+────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

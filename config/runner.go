@@ -1,0 +1,146 @@
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// Runner is the runner's own file (DESIGN §9): it runs as the owner on its machine, apart from the
+// service, and reads only this. Paths may start with "~/" (the owner's home).
+type Runner struct {
+	// The coordinator, and the file with the runner agent's token (never printed).
+	URL       string `json:"url"`
+	TokenFile string `json:"token_file"`
+	// Where worktrees go, the runner's state, and each repository's checkout on the runner's machine.
+	Worktrees string            `json:"worktrees"`
+	StateDir  string            `json:"state_dir"`
+	Checkouts map[string]string `json:"checkouts"`
+	Interval  Duration          `json:"interval"` // default 15s
+	// The workers' GitHub token (push and pull requests only).
+	GitHubTokenFile string `json:"github_token_file"`
+	Claude          *struct {
+		Command      string   `json:"command"`        // claude
+		Tmux         string   `json:"tmux"`           // tmux
+		TmuxSocket   string   `json:"tmux_socket"`    // the workers' tmux server (-L); empty: the default one
+		MCPTokenFile string   `json:"mcp_token_file"` // the Claude worker agent's MCP token
+		EndGrace     Duration `json:"end_grace"`      // after /exit, killed (default 60s)
+		// ReviewDirs: folders a Claude reviewer may read besides its worktree (--add-dir), e.g.
+		// where the RULES files are.
+		ReviewDirs []string `json:"review_dirs"`
+	} `json:"claude"`
+	Codex *struct {
+		Socket       string `json:"socket"`         // the app-server daemon's socket
+		MCPTokenFile string `json:"mcp_token_file"` // the Codex worker agent's MCP token
+	} `json:"codex"`
+	// Proposer drafts the splits of size L issues with Claude Code as a text-only call,
+	// as a Unix user of its own (it never runs as the owner); absent, none.
+	Proposer *struct {
+		Command string   `json:"command"` // the drafter's claude, an absolute path (sudo's rule names it)
+		User    string   `json:"user"`    // the drafter's Unix user (sudo -n -u <user>), required
+		Model   string   `json:"model"`   // e.g. sonnet; empty: Claude Code's default
+		Timeout Duration `json:"timeout"` // default 5m
+	} `json:"proposer"`
+}
+
+// LoadRunner reads and checks the runner's file, with "~/" expanded.
+func LoadRunner(path string) (Runner, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Runner{}, err
+	}
+	defer f.Close()
+	dec := json.NewDecoder(f)
+	dec.DisallowUnknownFields()
+	var r Runner
+	if err := dec.Decode(&r); err != nil {
+		return Runner{}, fmt.Errorf("runner config %s: %w", path, err)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return Runner{}, err
+	}
+	expand := func(p *string) {
+		if rest, ok := strings.CutPrefix(*p, "~/"); ok {
+			*p = filepath.Join(home, rest)
+		}
+	}
+	for _, p := range []*string{&r.TokenFile, &r.Worktrees, &r.StateDir, &r.GitHubTokenFile} {
+		expand(p)
+	}
+	for k, v := range r.Checkouts {
+		expand(&v)
+		r.Checkouts[k] = v
+	}
+	if r.Claude != nil {
+		expand(&r.Claude.MCPTokenFile)
+		for i := range r.Claude.ReviewDirs {
+			expand(&r.Claude.ReviewDirs[i])
+		}
+	}
+	if r.Codex != nil {
+		expand(&r.Codex.Socket)
+		expand(&r.Codex.MCPTokenFile)
+	}
+	var errs []error
+	need := func(ok bool, what string) {
+		if !ok {
+			errs = append(errs, errors.New(what+" is required"))
+		}
+	}
+	need(strings.HasPrefix(r.URL, "http://127.0.0.1:") || strings.HasPrefix(r.URL, "http://localhost:"), "url (the coordinator on this machine)")
+	need(r.TokenFile != "" && r.Worktrees != "" && r.StateDir != "" && r.GitHubTokenFile != "", "token_file, worktrees, state_dir and github_token_file")
+	need(len(r.Checkouts) > 0, "checkouts")
+	for _, p := range append([]string{r.TokenFile, r.Worktrees, r.StateDir, r.GitHubTokenFile}, values(r.Checkouts)...) {
+		if !filepath.IsAbs(p) {
+			errs = append(errs, fmt.Errorf("%q: paths must be absolute or start with ~/", p))
+		}
+	}
+	if c := r.Claude; c != nil {
+		need(c.Command != "" && c.Tmux != "" && c.MCPTokenFile != "", "claude.command, claude.tmux and claude.mcp_token_file")
+	}
+	if p := r.Proposer; p != nil {
+		need(p.Command != "", "proposer.command")
+		need(drafterUser(p.User) == nil, "proposer.user (the drafter's own Unix user, never the owner's or root)")
+		need(filepath.IsAbs(p.Command), "proposer.command (an absolute path: the sudo rule allows exactly it)")
+	}
+	if c := r.Codex; c != nil {
+		need(filepath.IsAbs(c.Socket) && filepath.IsAbs(c.MCPTokenFile), "codex.socket and codex.mcp_token_file (absolute or ~/)")
+	}
+	if r.Interval.Duration < 0 || (r.Claude != nil && r.Claude.EndGrace.Duration < 0) {
+		errs = append(errs, errors.New("durations must not be negative"))
+	}
+	if errs != nil {
+		return Runner{}, fmt.Errorf("runner config %s: %w", path, errors.Join(errs...))
+	}
+	return r, nil
+}
+
+func values(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for _, v := range m {
+		out = append(out, v)
+	}
+	return out
+}
+
+// drafterUser checks the split drafter's Unix user: an existing user by name, neither root
+// nor the user the runner runs as (the owner), whatever name or number points at them.
+func drafterUser(name string) error {
+	if name == "" || strings.HasPrefix(name, "#") {
+		return errors.New("a user name")
+	}
+	u, err := user.Lookup(name)
+	if err != nil {
+		return err
+	}
+	if u.Uid == "0" || u.Uid == strconv.Itoa(os.Getuid()) {
+		return errors.New("not root, not the owner")
+	}
+	return nil
+}

@@ -1,0 +1,83 @@
+# Nothing private goes public. gitleaks on the code and on the history being added, and
+# scripts/leakscan.py on the code (the deny-list), the commits (messages, authors) and a pull
+# request's title and body (no tool trailers or worker names, none of the deny-list's words); the
+# messages and the pull request's text go through gitleaks too. The deny-list is the repository
+# secret DENY_LIST, never in the repository; a pull request that gets no secrets (from a fork, or a
+# bot's) runs the other checks, and the maintainers' review stands in for the deny-list.
+name: leaks
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+  push:
+    branches: [main]
+  workflow_call:
+    secrets:
+      DENY_LIST:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  leaks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: gitleaks 8.30.1, pinned by checksum
+        run: |
+          curl -fsSLO https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks_8.30.1_linux_x64.tar.gz" | sha256sum -c -
+          tar -xzf gitleaks_8.30.1_linux_x64.tar.gz gitleaks && mv gitleaks "$RUNNER_TEMP/"
+      - name: The range of commits to check
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then range="$PR_BASE..$PR_HEAD"
+          elif [ "$EVENT" = push ] && [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then range="$BEFORE..$AFTER"
+          else range="HEAD"; fi   # a first push, or a release: everything reachable
+          echo "RANGE=$range" >> "$GITHUB_ENV"
+      - name: No secret in the code or in the commits added
+        run: |
+          "$RUNNER_TEMP/gitleaks" dir --redact --no-banner --ignore-gitleaks-allow .
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --ignore-gitleaks-allow --log-opts="$RANGE" .
+      - name: The deny-list, from the repository secret
+        env:
+          DENY_LIST: ${{ secrets.DENY_LIST }}
+          FORK: ${{ github.event.pull_request.head.repo.fork || false }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          if [ -n "$DENY_LIST" ]; then
+            umask 077; printf '%s\n' "$DENY_LIST" > "$RUNNER_TEMP/deny.txt"
+            echo "DENY_LIST_FILE=$RUNNER_TEMP/deny.txt" >> "$GITHUB_ENV"
+          elif [ "$FORK" = "true" ] || [[ "$ACTOR" == *"[bot]" ]]; then
+            echo "::notice::this run gets no secrets (a fork's or a bot's pull request): the deny-list is checked in review"
+          else
+            echo "::error::the repository secret DENY_LIST is not set"; exit 1
+          fi
+      - name: The code, against the deny-list
+        if: env.DENY_LIST_FILE != ''
+        run: git ls-files -z | xargs -0 cat -- > "$RUNNER_TEMP/code.txt" && python3 -B scripts/leakscan.py code "$RUNNER_TEMP/code.txt"
+      - name: The commits' messages and authors
+        run: |
+          case "$RANGE" in *..*) base="${RANGE%%..*}" head="${RANGE##*..}" ;; *) base=- head="$RANGE" ;; esac
+          python3 -B scripts/leakscan.py commits "$base" "$head"
+          mkdir -p "$RUNNER_TEMP/text"
+          git log --format='%an <%ae>%n%cn <%ce>%n%B' "$RANGE" > "$RUNNER_TEMP/text/messages.txt"
+      - name: The pull request's title and body
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s\n\n%s\n' "$TITLE" "$BODY" > "$RUNNER_TEMP/text/pr.txt"
+          python3 -B scripts/leakscan.py text "$RUNNER_TEMP/text/pr.txt"
+      - name: No secret in the messages or the pull request's text
+        run: '"$RUNNER_TEMP/gitleaks" dir --redact --no-banner --ignore-gitleaks-allow "$RUNNER_TEMP/text"'

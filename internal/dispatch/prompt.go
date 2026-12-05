@@ -1,0 +1,157 @@
+package dispatch
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/white07S/coordinator-core/internal/github"
+)
+
+// Prompt is a worker's first message: the issue, its claim (already made for it), and the rules
+// it works by (rules: the deployment's, besides AGENTS.md; config Rules.Work).
+func Prompt(p Payload, rules, sessionID string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "You are %s, a worker session the coordinator started for %s#%d", p.Agent, p.Repo, p.Issue)
+	if p.Title != "" {
+		fmt.Fprintf(&b, " (%q)", p.Title)
+	}
+	fmt.Fprintf(&b, ". Your working directory is its worktree, on the branch %s; it already exists, do not make another.\n\n", p.Branch)
+	fmt.Fprintf(&b, "The claim is already yours: session_id %s, claim_id %s, fence %d. ", sessionID, p.ClaimID, p.Fence)
+	b.WriteString("Do not call claim_next.\n\n")
+	b.WriteString(workAs(rules, ":"))
+	fmt.Fprintf(&b, "1. Read the issue: gh issue view %d --repo %s\n", p.Issue, p.Repo)
+	b.WriteString("2. Call the coordinator's heartbeat (MCP server `coordinator`) with your claim_id and fence every " +
+		"5 minutes until your pull request is open. If it is refused, stop at once. If it answers with wrap_up, " +
+		"push what you have and open the pull request now. If the coordinator does not answer at all (it may be " +
+		"restarting), keep working and try again at the next heartbeat.\n")
+	fmt.Fprintf(&b, "3. Before you write a new function or type, look for one that already does the job, or most of "+
+		"it: in this worktree (main as of your branch; search by what it does, not only by name), and in the other "+
+		"open pull requests of %s (gh pr list --repo %s; gh pr diff <n> --repo %s). Reuse or extend it rather than "+
+		"writing a second one; split a part out of a function rather than copying it.\n", p.Repo, p.Repo, p.Repo)
+	fmt.Fprintf(&b, "4. Commit with messages starting \"#%d: \", push the branch %s, and open the pull request: "+
+		"its description starts with \"Closes #%d\", then \"Agent: %s\", what changed and how it was tested, and a "+
+		"line \"Reused: \" naming what existing code you used or extended (or \"nothing that fits\").\n",
+		p.Issue, p.Branch, p.Issue, p.Agent)
+	b.WriteString("   If your change touches .github/workflows, GitHub refuses your push (your token may not change " +
+		"workflows): commit everything, do not push, and call handoff_push with your claim_id, fence, the commit " +
+		"(git rev-parse HEAD) and the files (git diff --no-renames --name-only origin/main...HEAD). A maintainer pushes it and opens the " +
+		"pull request; say so and stop. Do not release the issue for that.\n")
+	b.WriteString("5. Never add or remove labels, set board fields, comment on issues or merge: the coordinator and " +
+		"the owner do that.\n")
+	b.WriteString("6. When the pull request is open, say so and stop: the coordinator ends this session. Never call " +
+		"end_session. If you cannot finish, call release with your claim_id and fence and what is left in the reason.\n")
+	return b.String()
+}
+
+// FixPrompt is the first message of a session restarted to fix a pull request after a review
+// with changes requested: the review's comments, oldest first, within a size the prompt can hold.
+func FixPrompt(p Payload, rules string, pull int, review []github.Feedback) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "You are %s, restarted by the coordinator for %s#%d", p.Agent, p.Repo, p.Issue)
+	if p.Title != "" {
+		fmt.Fprintf(&b, " (%q)", p.Title)
+	}
+	fmt.Fprintf(&b, ": the owner asked for changes on your pull request #%d. Your working directory is its worktree, "+
+		"on the branch %s, as you left it; do not make another.\n\n", pull, p.Branch)
+	b.WriteString("The owner's review, and the coordinator's independent review posted in the owner's name (only " +
+		"those comments are given here):\n\n")
+	// The newest comments, whole, within the room a prompt has; the older ones are left out.
+	const room = 12000
+	var items []string
+	for _, f := range review {
+		var feedback strings.Builder
+		fmt.Fprintf(&feedback, "- %s", f.Author)
+		if f.State != "" {
+			fmt.Fprintf(&feedback, " (review: %s)", f.State)
+		}
+		if f.Path != "" {
+			fmt.Fprintf(&feedback, " on %s", f.Path)
+			if f.Line > 0 {
+				fmt.Fprintf(&feedback, ":%d", f.Line)
+			}
+		}
+		fmt.Fprintf(&feedback, ", %s:\n%s\n\n", f.At.UTC().Format("2006-01-02 15:04"), indent(f.Body))
+		items = append(items, feedback.String())
+	}
+	kept, used := len(items), 0
+	for kept > 0 && used+len(items[kept-1]) <= room {
+		used += len(items[kept-1])
+		kept--
+	}
+	switch {
+	case len(items) == 0:
+		b.WriteString("(no written comments from the owner: read the issue and the pull request; if what to change is " +
+			"not clear, say so in one line and stop)\n\n")
+	case kept == len(items): // the newest alone is too long
+		last := items[len(items)-1]
+		b.WriteString(strings.ToValidUTF8(last[:room], "") + "\n(cut for length)\n\n")
+	default:
+		if kept > 0 {
+			fmt.Fprintf(&b, "(%d earlier comments left out for length)\n\n", kept)
+		}
+		b.WriteString(strings.Join(items[kept:], ""))
+	}
+	fmt.Fprintf(&b, "The whole conversation: gh pr view %d --repo %s --comments; the comments on lines: "+
+		"gh api repos/%s/pulls/%d/comments\n\n", pull, p.Repo, p.Repo, pull)
+	b.WriteString(workAs(rules, ", for changes requested:"))
+	fmt.Fprintf(&b, "1. Fix what the review asks on this branch, with commits starting \"#%d: \", and push. Do not "+
+		"open another pull request. If the pull request conflicts with its base (`gh pr view %d --repo %s --json "+
+		"mergeable,baseRefName`), first merge the base in (`git fetch origin && git merge origin/<baseRefName>`, "+
+		"never rebase or force-push) and resolve it keeping both sides' intent.\n", p.Issue, pull, p.Repo)
+	fmt.Fprintf(&b, "2. If the review is the coordinator's independent review (its blocking findings are numbered F1, F2, "+
+		"...), answer every open blocking finding with the coordinator's tool answer_findings (claim_id %s, fence %d): "+
+		"fixed, with the commit that fixes it, or disputed, with your reason and evidence (a test, a command and its "+
+		"output, or the SPEC or RULE line). A dispute is settled by the reviewer's reproducer or one arbiter, and the "+
+		"decision is final: do not dispute what you can fix. Notes never block.\n", p.ClaimID, p.Fence)
+	b.WriteString("3. The claim is in review: no heartbeat is needed. Never call end_session or claim_next.\n")
+	b.WriteString("4. Never add or remove labels (the coordinator removes changes-requested when you push), set " +
+		"board fields, comment on issues or merge.\n")
+	b.WriteString("5. When the fix is pushed and every finding answered, say so and stop: the coordinator ends this session.\n")
+	return b.String()
+}
+
+// ConflictPrompt is the first message of a session that resolves its pull request's conflicts
+// with the base after another merge.
+func ConflictPrompt(p Payload, rules string, pull int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "You are %s, restarted by the coordinator for %s#%d", p.Agent, p.Repo, p.Issue)
+	if p.Title != "" {
+		fmt.Fprintf(&b, " (%q)", p.Title)
+	}
+	fmt.Fprintf(&b, ": your pull request #%d now conflicts with its base branch, after another pull request was "+
+		"merged. Your working directory is its worktree, on the branch %s, as you left it; do not make another.\n\n",
+		pull, p.Branch)
+	b.WriteString(workAs(rules, ":"))
+	fmt.Fprintf(&b, "1. Find the pull request's base branch (`gh pr view %d --repo %s --json baseRefName`), then fetch "+
+		"and merge it into this branch (`git fetch origin && git merge origin/<baseRefName>`; never rebase or "+
+		"force-push: the pull request's history stays). Resolve each conflict keeping what both sides meant: the "+
+		"other change is merged and stays; yours is fitted around it. Where they truly contradict, keep the merged "+
+		"side, adapt yours, and say so in the merge commit.\n", pull, p.Repo)
+	fmt.Fprintf(&b, "2. Build and test as the repository's AGENTS.md says. Commit the merge (its message starts "+
+		"\"#%d: \") and push. Do not open another pull request.\n", p.Issue)
+	b.WriteString("3. The claim is in review: no heartbeat is needed. Never call end_session or claim_next.\n")
+	b.WriteString("4. Never add or remove labels, set board fields, comment on issues or merge.\n")
+	fmt.Fprintf(&b, "5. When it is pushed, check `gh pr view %d --repo %s --json mergeable` says MERGEABLE (it may "+
+		"take a minute to compute), say so and stop: the coordinator ends this session.\n", pull, p.Repo)
+	return b.String()
+}
+
+func indent(s string) string {
+	return "  " + strings.ReplaceAll(strings.TrimSpace(s), "\n", "\n  ")
+}
+
+// ResumePrompt is the first message of a session that takes up a claim paused for urgent work:
+// the worker's prompt, after a word on where the work stands.
+func ResumePrompt(p Payload, rules, sessionID string) string {
+	return "This work was paused to make room for an urgent issue, and is now resumed. The worktree holds what " +
+		"was done so far, committed or not (git status, git log); the branch may have been pushed. Read the issue " +
+		"again, see where the work stands, and go on from there.\n\n" + Prompt(p, rules, sessionID)
+}
+
+// workAs is the line that opens a worker's steps: the rules it works by.
+func workAs(rules, then string) string {
+	if rules == "" {
+		return "Work as the repository's AGENTS.md says" + then + "\n"
+	}
+	return "Work as " + rules + " says" + then + "\n"
+}

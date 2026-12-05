@@ -1,0 +1,16 @@
+ Claude Code
+ ~/work/acme-shop-12
+
+● Read internal/cart/total.go (88 lines)
+
+● The tests pass on the branch.
+
+────────────────────────────────────────────────────────────────────────
+ Autocompact now defaults to 400k tokens
+
+ Long sessions are compacted sooner. Choose where the new default applies.
+
+ ❯ 1. Apply (all models)
+   2. Keep the current setting
+
+ Enter to confirm · Esc to close

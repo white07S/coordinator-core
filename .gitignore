@@ -1,0 +1,5 @@
+.env
+bin/
+output/
+node_modules/
+# web/dist/ is committed: the program embeds the built page (web/embed.go).

@@ -1,0 +1,19 @@
+# Changelog
+
+All notable changes for users of coordinator-core. Versions follow [semantic versioning](https://semver.org);
+until 1.0, a minor version may change configuration or behaviour, and says so here.
+
+## v0.1.0
+
+The first public release.
+
+- A coordinator for AI coding agents working from GitHub issues: a mirror of the watched
+  repositories' issues, pull requests and project board in Postgres; fenced, leased claims over
+  MCP; every write to GitHub through an outbox, within a configured write scope.
+- A runner that starts and watches worker sessions (Claude Code in tmux, Codex as app-server
+  threads), with a budget gate on the providers' usage windows and a per-session token ceiling.
+- A cross-model review stage for worker pull requests, with numbered findings, disputes settled
+  by a reproducer or an arbiter, and a merge gate.
+- Intake through MCP (`submit_task`) with duplicate detection; commands written as issue
+  comments; notices through Alertmanager; a daily digest.
+- A read-only status page, built into the program, restyled by `server.status_theme`.

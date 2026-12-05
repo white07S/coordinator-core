@@ -1,0 +1,333 @@
+// Package commands handles the owner's commands, written as comments on an issue
+// (DESIGN §10): /approve, /ready, /reject, /assign claude|codex, /release, /urgent,
+// /split-ok, /dup-ok, /dup-of #n. A command is the first word of a line of the comment; each comment is
+// handled once (the poller's inbox, by comment id; a command added by editing a comment later is
+// not seen) and answered with one comment. Only the owner's comments count: anyone else's, and the
+// coordinator's own (marked), are not commands. That rests on the workers having a GitHub identity
+// of their own (the machine user): a token that logs in as the owner could command too.
+// /urgent labels the issue urgent. On a pull request the review stage reviewed: /uphold n,
+// /drop n, /spec <text>, /review.
+package commands
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/white07S/coordinator-core/internal/claims"
+	"github.com/white07S/coordinator-core/internal/outbox"
+	"github.com/white07S/coordinator-core/internal/poller"
+	"github.com/white07S/coordinator-core/internal/reviews"
+	"github.com/white07S/coordinator-core/internal/splits"
+)
+
+// Handler turns the owner's issue comments into commands.
+type Handler struct {
+	Claims *claims.Service
+	Owner  string            // the owner's GitHub login: only their comments count
+	Agents map[string]string // /assign's provider → the agent that takes its work (the dispatcher's worker)
+}
+
+// Register makes h the poller's handler of issue comments.
+func Register(p *poller.Poller, h *Handler) {
+	if p.Handlers == nil {
+		p.Handlers = map[poller.Kind]poller.Handler{}
+	}
+	p.Handlers[poller.IssueComment] = h
+	p.Handlers[poller.PullComment] = h // the review stage's commands only
+}
+
+// Command is one command of a comment.
+type Command struct {
+	Name string // approve, reject, assign, release, split-ok, dup-ok, dup-of
+	Arg  string // assign: the provider; dup-of: the issue number
+}
+
+var line = regexp.MustCompile(`^/([A-Za-z-]+)(?:[ \t]+(\S+))?[ \t]*$`)
+
+// specLine is /spec and the rest of its line, the owner's amendment of the issue.
+var specLine = regexp.MustCompile(`^/spec[ \t]+(\S.*?)[ \t]*$`)
+
+// Parse finds the commands of a comment: lines that are only a command (and its argument),
+// written as prose. Lines in a fenced code block, indented code (four spaces or a tab) and quotes
+// are examples, never commands; anything else is conversation.
+func Parse(body string) []Command {
+	var out []Command
+	fenced := false
+	for _, l := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
+			fenced = !fenced
+			continue
+		}
+		if fenced || strings.HasPrefix(l, "    ") || strings.HasPrefix(l, "\t") {
+			continue
+		}
+		if m := specLine.FindStringSubmatch(t); m != nil {
+			out = append(out, Command{Name: "spec", Arg: m[1]})
+		} else if m := line.FindStringSubmatch(t); m != nil {
+			out = append(out, Command{Name: strings.ToLower(m[1]), Arg: m[2]})
+		}
+	}
+	return out
+}
+
+// Handle applies the comment's commands in the poller's transaction (no I/O: outbox writes only).
+func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, e poller.Event) error {
+	c := e.Comment
+	if c == nil || strings.Contains(c.Body, "<!-- coordinator:") {
+		return nil
+	}
+	cmds := Parse(c.Body)
+	if e.Kind == poller.PullComment { // on a pull request, only the review stage's commands count
+		var keep []Command
+		for _, cmd := range cmds {
+			switch cmd.Name {
+			case "uphold", "drop", "spec", "review":
+				keep = append(keep, cmd)
+			}
+		}
+		cmds = keep
+	}
+	if len(cmds) == 0 || h.Owner == "" || !strings.EqualFold(c.User.Login, h.Owner) {
+		return nil // conversation, or not the owner's: not a command
+	}
+	repo, issue := string(e.Repo), e.Number
+	var answers []string
+	closed := false // one close per comment (/reject, /dup-of): both use the comment's close key
+	for _, cmd := range cmds {
+		if closed && (cmd.Name == "reject" || cmd.Name == "dup-of") {
+			answers = append(answers, fmt.Sprintf("`/%s`: one closing command per comment; this one is not done.", cmd.Name))
+			continue
+		}
+		answer, err := h.apply(ctx, tx, repo, issue, c.ID, cmd, &closed)
+		if err != nil {
+			return fmt.Errorf("/%s on %s#%d: %w", cmd.Name, repo, issue, err)
+		}
+		answers = append(answers, answer)
+	}
+	since := c.CreatedAt
+	if since.IsZero() {
+		since = c.UpdatedAt
+	}
+	return outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: issue, Key: fmt.Sprintf("cmd:%s:%d:reply", repo, c.ID),
+		Payload: outbox.Comment{Body: "- " + strings.Join(answers, "\n- "), Since: &since}})
+}
+
+func (h *Handler) apply(ctx context.Context, tx pgx.Tx, repo string, issue int, comment int64, cmd Command, closed *bool) (string, error) {
+	switch cmd.Name {
+	case "uphold", "drop", "spec", "review":
+		return h.review(ctx, tx, repo, issue, cmd)
+	}
+	var node, status string
+	var open bool
+	var labels []string
+	err := tx.QueryRow(ctx, `select i.node_id, i.state = 'open', coalesce(b.fields->'Status'->>'Name', ''), i.labels
+		  from issues i left join board_items b on b.board = $3 and b.repo = i.repo and b.number = i.number
+		 where i.repo = $1 and i.number = $2 and not i.is_pr`, repo, issue, h.Claims.BoardKey()).Scan(&node, &open, &status, &labels)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Sprintf("`/%s`: this issue is not in the coordinator's mirror yet; try again in a minute.", cmd.Name), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	switch cmd.Name {
+	case "approve", "reject", "release", "dup-ok", "split-ok", "urgent", "ready":
+		if cmd.Arg != "" {
+			return fmt.Sprintf("`/%s %s`: `/%s` takes nothing after it; not done.", cmd.Name, cmd.Arg, cmd.Name), nil
+		}
+	}
+	// The open claim, if any: its id, agent, state and pull request.
+	var claimID, claimAgent, claimState string
+	var pull *int
+	err = tx.QueryRow(ctx, `select id::text, agent, state, pull_number from claims where repo = $1 and issue = $2 and closed_at is null`,
+		repo, issue).Scan(&claimID, &claimAgent, &claimState, &pull)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	// inReview: a claim whose pull request is open is ended with its pull request, not by a
+	// command (its worktree and branch would be left to a pull request nobody holds).
+	// A claim handed off for a maintainer's push has no pull request yet: it is ended by the
+	// command as a working claim is.
+	inReview := func() (string, bool) {
+		if claimState != "review" || pull == nil {
+			return "", false
+		}
+		pr := fmt.Sprintf("its pull request #%d", *pull)
+		return fmt.Sprintf("`/%s`: the claim of `%s` is in review: close %s first (the claim goes with it), then say `/%s` again.",
+			cmd.Name, claimAgent, pr, cmd.Name), true
+	}
+	// closeIssue closes the issue (after giving back its working claim) and keeps it out of Todo.
+	closeIssue := func(reason, why string) (string, error) {
+		note := ""
+		if claimID != "" {
+			if err := h.Claims.CloseForEvent(ctx, tx, claimID, "released", why, true); err != nil {
+				return "", err
+			}
+			note = " Its claim is closed and its session ended."
+		}
+		done, err := h.Claims.StatusWrite(repo, issue, node, "Done")
+		if err != nil {
+			return "", err
+		}
+		*closed = true
+		return note, outbox.Enqueue(ctx, tx,
+			outbox.Write{Repo: repo, Issue: issue, Key: fmt.Sprintf("cmd:%s:%d:close", repo, comment),
+				Payload: outbox.IssueState{State: "closed", Reason: reason}}, done)
+	}
+	switch cmd.Name {
+	case "approve":
+		switch {
+		case !open:
+			return "`/approve`: the issue is closed; nothing to do.", nil
+		case claimID != "":
+			return fmt.Sprintf("`/approve`: `%s` is already working on it; nothing to do.", claimAgent), nil
+		case status != "" && status != "Backlog":
+			return fmt.Sprintf("`/approve`: the issue is in %s, not Backlog; nothing to do.", status), nil
+		}
+		w, err := h.Claims.StatusWrite(repo, issue, node, "Todo")
+		if err != nil {
+			return "", err
+		}
+		return "`/approve`: Status set to Todo; an agent may take it.", outbox.Enqueue(ctx, tx, w)
+	case "ready":
+		//: the owner's approval for Todo, recorded; claim_next takes the issue in its next
+		// round, without the grace for unassigned issues.
+		switch {
+		case !open:
+			return "`/ready`: the issue is closed; not done.", nil
+		case claimID != "":
+			return fmt.Sprintf("`/ready`: `%s` is already working on it; nothing changed.", claimAgent), nil
+		case slices.Contains(labels, "who:human-only"):
+			return "`/ready`: the issue is for a human only (`who:human-only`); no agent takes it, so it is not marked ready.", nil
+		case slices.Contains(labels, "needs-template"):
+			return "`/ready`: the issue does not follow the Task form yet (`needs-template`); fix it, then say `/ready` again.", nil
+		case status == "Todo":
+			return "`/ready`: the issue is in Todo already; nothing changed.", nil
+		case status != "" && status != "Backlog":
+			return fmt.Sprintf("`/ready`: the issue is in %s, not Backlog; nothing changed.", status), nil
+		}
+		// Said again before the board shows the first one's move: nothing more.
+		var marked bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from ready_marks m where m.repo = $1 and m.issue = $2
+			   and m.at > coalesce((select (b.fields->'Status'->>'UpdatedAt')::timestamptz from board_items b
+			                         where b.board = $3 and b.repo = $1 and b.number = $2), '-infinity'))`,
+			repo, issue, h.Claims.BoardKey()).Scan(&marked); err != nil {
+			return "", err
+		}
+		if marked {
+			return "`/ready`: already marked ready; the move to Todo is on its way; nothing changed.", nil
+		}
+		w, err := h.Claims.StatusWrite(repo, issue, node, "Todo")
+		if err != nil {
+			return "", err
+		}
+		if err := outbox.Enqueue(ctx, tx, w); err != nil {
+			return "", err
+		}
+		return "`/ready`: Status set to Todo with the owner's approval; an agent may take it in the next round (no grace).",
+			claims.MarkReady(ctx, tx, repo, issue, "ready-command", fmt.Sprintf("https://github.com/%s/issues/%d#issuecomment-%d", repo, issue, comment))
+	case "reject":
+		if a, ok := inReview(); ok {
+			return a, nil
+		}
+		note, err := closeIssue("not_planned", "The owner rejected this issue (/reject); the claim is closed.")
+		return "`/reject`: closing the issue as not planned." + note, err
+	case "assign":
+		agent := h.Agents[cmd.Arg]
+		switch {
+		case agent == "":
+			return fmt.Sprintf("`/assign %s`: unknown; use `/assign claude` or `/assign codex`.", cmd.Arg), nil
+		case claimID != "" && claimAgent == agent:
+			return fmt.Sprintf("`/assign %s`: `%s` is already working on it.", cmd.Arg, agent), nil
+		case claimID != "":
+			return fmt.Sprintf("`/assign %s`: `%s` is working on it; say `/release` first, then `/assign %s`.", cmd.Arg, claimAgent, cmd.Arg), nil
+		}
+		return fmt.Sprintf("`/assign %s`: assigned to `%s` (label `owner:%s`); it takes it before unassigned work.", cmd.Arg, agent, agent),
+			outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: issue, Payload: outbox.LabelGroup{Prefix: "owner:", Value: "owner:" + agent}})
+	case "release":
+		if claimID == "" {
+			return "`/release`: no open claim on this issue; nothing to do.", nil
+		}
+		if a, ok := inReview(); ok {
+			return a, nil
+		}
+		return "`/release`: the claim is closed and its session ended; the issue is back in Todo.",
+			h.Claims.CloseForEvent(ctx, tx, claimID, "released", "The owner released this issue (/release); the issue is back in Todo.", true)
+	case "dup-ok":
+		return "`/dup-ok`: not a duplicate; `possible-duplicate` removed.",
+			outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: issue, Payload: outbox.Label{Name: "possible-duplicate", Present: false}})
+	case "dup-of":
+		n, err := strconv.Atoi(strings.TrimPrefix(cmd.Arg, "#"))
+		if err != nil || n <= 0 || n == issue {
+			return fmt.Sprintf("`/dup-of %s`: give the original as `/dup-of #<n>`.", cmd.Arg), nil
+		}
+		var known bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from issues where repo = $1 and number = $2 and not is_pr)`,
+			repo, n).Scan(&known); err != nil {
+			return "", err
+		}
+		if !known {
+			return fmt.Sprintf("`/dup-of #%d`: #%d is not an issue of this repository the coordinator knows.", n, n), nil
+		}
+		if a, ok := inReview(); ok {
+			return a, nil
+		}
+		// Closed as not planned: the reply's "Duplicate of #n" is what GitHub links as a duplicate.
+		note, err := closeIssue("not_planned", fmt.Sprintf("The owner marked this issue a duplicate of #%d (/dup-of).", n))
+		return fmt.Sprintf("`/dup-of #%d`: closing this issue. Duplicate of #%d.%s", n, n, note), err
+	case "split-ok":
+		//: the proposed split is created by a leader part through intake.
+		return splits.Approve(ctx, tx, h.Claims.BoardKey(), repo, issue)
+	case "urgent":
+		//: the label makes it go first and lets it use the budget up to the urgent limit; a
+		// routine session is paused for it if every place is taken.
+		if !open {
+			return "`/urgent`: the issue is closed; nothing to do.", nil
+		}
+		writes := []outbox.Write{{Repo: repo, Issue: issue, Payload: outbox.Label{Name: "urgent", Present: true}}}
+		note := ""
+		if claimID == "" && (status == "" || status == "Backlog") {
+			todo, err := h.Claims.StatusWrite(repo, issue, node, "Todo")
+			if err != nil {
+				return "", err
+			}
+			writes = append(writes, todo)
+			note = " Status set to Todo."
+		}
+		if claimID != "" {
+			note = fmt.Sprintf(" `%s` is already working on it.", claimAgent)
+		}
+		return "`/urgent`: labelled `urgent`: it goes first, may use the budget up to the urgent limit, and a routine " +
+			"session is paused for it if every place is taken." + note, outbox.Enqueue(ctx, tx, writes...)
+	}
+	return fmt.Sprintf("`/%s`: not a command. The commands: /approve, /reject, /assign claude|codex, /release, /urgent, "+
+		"/split-ok, /dup-ok, /dup-of #n; on a reviewed pull request /uphold n, /drop n, /spec <text>, /review.", cmd.Name), nil
+}
+
+// review applies the owner's word on a pull request's independent review, written on the
+// pull request or on its issue.
+func (h *Handler) review(ctx context.Context, tx pgx.Tx, repo string, number int, cmd Command) (string, error) {
+	var pull int
+	err := tx.QueryRow(ctx, `select pull_number from claims where repo = $1 and closed_at is null and pull_number is not null
+		and (pull_number = $2 or issue = $2) order by opened_at desc limit 1`, repo, number).Scan(&pull)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Sprintf("`/%s`: no open worker pull request here; nothing to do.", cmd.Name), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if (cmd.Name == "uphold" || cmd.Name == "drop") && cmd.Arg == "" {
+		return fmt.Sprintf("`/%s`: name the finding, as `/%s 3`.", cmd.Name, cmd.Name), nil
+	}
+	if cmd.Name == "review" && cmd.Arg != "" {
+		return "`/review " + cmd.Arg + "`: `/review` takes nothing after it; not done.", nil
+	}
+	return reviews.Owner(ctx, tx, repo, pull, cmd.Name, cmd.Arg)
+}

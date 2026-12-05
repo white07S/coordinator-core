@@ -1,0 +1,43 @@
+{
+  "boards": {
+    "Planning": {
+      "number": 7,
+      "projects": [
+        "Coordinator",
+        "Shop"
+      ]
+    }
+  },
+  "generated": "a test copy of a repositories file, in its shape",
+  "owner": "acme",
+  "owner_token_expires": "2030-01-31",
+  "repositories": {
+    "coordinator": {
+      "board": "Planning",
+      "coordinator": "write",
+      "full_name": "acme/coordinator",
+      "only_label": "e2e-test",
+      "project": "Coordinator"
+    },
+    "shop": {
+      "board": "Planning",
+      "coordinator": "write",
+      "full_name": "acme/shop",
+      "project": "Shop"
+    }
+  },
+  "watch": [
+    "acme/coordinator",
+    "acme/shop"
+  ],
+  "worker": "acme-worker",
+  "write_scope": [
+    {
+      "only_label": "e2e-test",
+      "repository": "acme/coordinator"
+    },
+    {
+      "repository": "acme/shop"
+    }
+  ]
+}

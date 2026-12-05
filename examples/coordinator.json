@@ -1,0 +1,90 @@
+{
+  "server": {
+    "listen": "127.0.0.1:8536",
+    "status_listen": "127.0.0.1:8538"
+  },
+  "store": {
+    "postgres": {
+      "url_env": "DATABASE_URL"
+    }
+  },
+  "tracker": {
+    "github": {
+      "api_url": "https://api.github.com",
+      "token_env": "COORDINATOR_GITHUB_TOKEN",
+      "token_file": "~/.config/coordinator/github-token",
+      "repositories_file": "/etc/coordinator/github.json",
+      "poll_interval": "45s",
+      "board": {
+        "login": "acme",
+        "number": 7,
+        "project_id": "PVT_example0001",
+        "status": {
+          "id": "PVTSSF_example0001status",
+          "options": {
+            "Backlog": "aaaa0001",
+            "Todo": "aaaa0002",
+            "In Progress": "aaaa0003",
+            "In Review": "aaaa0004",
+            "Done": "aaaa0005"
+          }
+        },
+        "size": {
+          "id": "PVTSSF_example0001size",
+          "options": {
+            "S": "bbbb0001",
+            "M": "bbbb0002",
+            "L": "bbbb0003"
+          }
+        },
+        "project": {
+          "id": "PVTSSF_example0001project",
+          "options": {
+            "Shop": "cccc0001",
+            "Docs": "cccc0002"
+          }
+        },
+        "project_name": "Shop"
+      }
+    }
+  },
+  "coordinator": {
+    "deployment": "main",
+    "leader": {
+      "name": "main",
+      "ttl": "20s",
+      "renew": "5s"
+    },
+    "claims": {
+      "lease": "10m",
+      "grace": "1h"
+    },
+    "intake": {
+      "wait": "1s",
+      "blocker_timeout": "12h",
+      "duplicates": {
+        "refuse": 0.85,
+        "flag": 0.55,
+        "floor": 0.25
+      },
+      "ready_agents": [
+        "maintainer"
+      ]
+    },
+    "reconcile": {
+      "interval": "45s",
+      "settle": "5m",
+      "lookback": "72h"
+    },
+    "sweeps": {
+      "interval": "45s"
+    },
+    "release": {
+      "interval": "45s",
+      "stall_after": "12h"
+    },
+    "dispatcher": {
+      "enabled": false
+    }
+  }
+}

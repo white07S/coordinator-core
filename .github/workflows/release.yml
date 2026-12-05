@@ -1,0 +1,36 @@
+# A tag vX.Y.Z is a release: CI and the leak checks must pass on it, then a GitHub release is made
+# with that version's section of CHANGELOG.md as its notes.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  leaks:
+    uses: ./.github/workflows/leaks.yml
+    secrets:
+      DENY_LIST: ${{ secrets.DENY_LIST }}
+
+  release:
+    needs: [ci, leaks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Release notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          awk -v tag="## $TAG" '$0 == tag {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          test -s notes.md || { echo "CHANGELOG.md has no section '## $TAG'"; exit 1; }
+          gh release create "$TAG" --title "$TAG" --notes-file notes.md --verify-tag

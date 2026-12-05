@@ -1,0 +1,20 @@
+{
+  "url": "http://127.0.0.1:8536",
+  "token_file": "~/.config/coordinator/runner-token",
+  "worktrees": "~/.cache/worktrees",
+  "state_dir": "~/.cache/coordinator-runner",
+  "checkouts": {"acme/coordinator": "~/src/coordinator", "acme/shop": "~/src/shop"},
+  "interval": "15s",
+  "github_token_file": "~/.config/coordinator/worker-github-token",
+  "claude": {
+    "command": "claude",
+    "tmux": "tmux",
+    "tmux_socket": "agents",
+    "mcp_token_file": "~/.config/coordinator/mcp-claude-worker-token",
+    "end_grace": "60s"
+  },
+  "codex": {
+    "socket": "~/.codex/app-server-control/app-server-control.sock",
+    "mcp_token_file": "~/.config/coordinator/mcp-codex-worker-token"
+  }
+}

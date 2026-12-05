@@ -1,0 +1,89 @@
+name: Task
+description: One piece of work that ends in one pull request (the form the coordinator works from)
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: One sentence. What is different when this is done?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: What exists already, and links to the code and to other issues of this repository.
+    validations:
+      required: true
+  - type: textarea
+    id: requirements
+    attributes:
+      label: Requirements
+      description: Behaviour or limits that must hold (optional).
+  - type: textarea
+    id: done-when
+    attributes:
+      label: Done when
+      description: Checkable points, at least one, each a checkbox.
+      placeholder: |
+        - [ ] ...
+        - [ ] ...
+    validations:
+      required: true
+  - type: textarea
+    id: not-in-scope
+    attributes:
+      label: Not in scope
+      description: What this issue deliberately leaves out.
+    validations:
+      required: true
+  - type: input
+    id: blocked-by
+    attributes:
+      label: Blocked by
+      description: >-
+        Issues that must be done first (#12, acme/other#40), or "none". The coordinator turns them
+        into "Blocked by" links and refuses a cycle.
+      placeholder: none
+    validations:
+      required: true
+  - type: dropdown
+    id: type
+    attributes:
+      label: Type
+      options: [feature, bug, chore]
+    validations:
+      required: true
+  - type: dropdown
+    id: size
+    attributes:
+      label: Size
+      description: L is refused until it is split into sub-issues.
+      options: [S, M, L]
+    validations:
+      required: true
+  - type: dropdown
+    id: who
+    attributes:
+      label: Who
+      options: [agents may take it, human only]
+    validations:
+      required: true
+  - type: dropdown
+    id: prefers
+    attributes:
+      label: Prefers
+      description: Which agent should take it (optional).
+      options: [any, claude, codex]
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: A model for the worker (optional). Empty = the coordinator's choice by its model policy.
+  - type: textarea
+    id: touches
+    attributes:
+      label: Touches
+      description: >-
+        The paths the change will touch, one per line (internal/outbox/, web/src/). The coordinator never runs two issues side by side whose Touches overlap;
+        empty means the whole repository, so nothing else runs beside it.

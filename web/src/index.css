@@ -1,0 +1,4 @@
+/* The order matters: Tailwind first, then the default tokens, then their mapping to utilities. */
+@import "tailwindcss";
+@import "./styles/tokens.css";
+@import "./styles/theme.css";

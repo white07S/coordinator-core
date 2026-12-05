@@ -1,0 +1,14 @@
+# A Postgres for trying the coordinator: `docker compose -f examples/compose.yaml up -d`.
+# Three roles on the database `coordinator` (examples/init.sql): the owner runs the migrations,
+# the app reads and writes, a read-only role reads. Change the passwords for anything real.
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports: ["127.0.0.1:5432:5432"]
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - coordinator-db:/var/lib/postgresql
+volumes:
+  coordinator-db:

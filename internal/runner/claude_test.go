@@ -1,0 +1,212 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/white07S/coordinator-core/internal/dispatch"
+)
+
+// fakeRun records the commands, and answers has-session and agents as told.
+type fakeRun struct {
+	calls  [][]string
+	alive  bool
+	agents string
+	broken bool   // tmux cannot be asked at all
+	ls     string // list-sessions' answer
+	pane   string // capture-pane's answer
+	blind  bool   // capture-pane fails
+	nokill bool   // kill-session fails
+}
+
+func (f *fakeRun) run(_ context.Context, env []string, name string, args ...string) ([]byte, error) {
+	f.calls = append(f.calls, append([]string{name}, args...))
+	if len(args) > 2 && args[0] == "-L" { // the workers' server: the command follows
+		args = args[2:]
+	}
+	if len(env) > 0 {
+		return nil, errors.New("no environment is passed on a command line")
+	}
+	switch {
+	case f.broken:
+		return nil, errors.New("exec: \"tmux\": executable file not found in $PATH")
+	case len(args) > 0 && args[0] == "list-sessions":
+		return []byte(f.ls), nil
+	case len(args) > 0 && args[0] == "has-session" && !f.alive:
+		return nil, errors.New("can't find session: " + args[len(args)-1])
+	case len(args) > 0 && args[0] == "kill-session" && f.nokill:
+		return nil, errors.New("server exited unexpectedly")
+	case len(args) > 0 && args[0] == "capture-pane" && f.blind:
+		return nil, errors.New("capture-pane failed")
+	case len(args) > 0 && args[0] == "capture-pane":
+		return []byte(f.pane), nil
+	case len(args) > 0 && args[0] == "agents":
+		return []byte(f.agents), nil
+	}
+	return nil, nil
+}
+
+func claude(t *testing.T, f *fakeRun) *Claude {
+	return &Claude{Command: "claude", Tmux: "tmux", Self: "/usr/local/bin/coordinator it's", StateDir: t.TempDir(),
+		MCPURL: "http://127.0.0.1:8536/mcp", MCPToken: func() (string, error) { return "mcp-secret", nil },
+		GitHubToken: func() (string, error) { return "gh-secret", nil }, Run: f.run, Home: "/home/x", EndGrace: time.Minute}
+}
+
+var spec = Spec{SessionID: "22222222-2222-4222-8222-222222222222", Worktree: "/home/x/.cache/worktrees/coordinator-84",
+	Payload: dispatch.Payload{Remote: "coordinator#84", Worktree: "coordinator-84", Model: "sonnet", Effort: "high",
+		Prompt: "do it; rm -rf ~ $(id) `x` 'q'"}}
+
+// The start is one tmux command given as arguments: the session id, remote control by the issue,
+// the model and effort, the settings (the hook, and GH_TOKEN with git over HTTPS) and the MCP
+// configuration in the session's own 0600 files, the prompt as one argument. No token is on the
+// command line.
+func TestClaudeStart(t *testing.T) {
+	f := &fakeRun{}
+	c := claude(t, f)
+	h, err := c.Start(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(c.StateDir, "sessions", spec.SessionID)
+	want := []string{"tmux", "new-session", "-d", "-s", "coord-coordinator-84-22222222-2222-4222-8222-222222222222", "-c", spec.Worktree, "--",
+		"claude", "--session-id", spec.SessionID, "--remote-control", "coordinator#84", "--model", "sonnet", "--effort", "high",
+		"--dangerously-skip-permissions", "--settings", filepath.Join(dir, "settings.json"), "--strict-mcp-config",
+		"--mcp-config", filepath.Join(dir, "mcp.json"), "--", spec.Payload.Prompt}
+	if len(f.calls) != 2 || strings.Join(f.calls[0], " ") != "tmux has-session -t ="+want[4] ||
+		strings.Join(f.calls[1], "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("command:\n%q\nwant\n%q", f.calls, want)
+	}
+	for _, a := range f.calls[1] {
+		if strings.Contains(a, "secret") {
+			t.Fatalf("a token on the command line: %q", a)
+		}
+	}
+	if h["tmux"] != "coord-coordinator-84-22222222-2222-4222-8222-222222222222" ||
+		h["transcript"] != "/home/x/.claude/projects/-home-x--cache-worktrees-coordinator-84/"+spec.SessionID+".jsonl" {
+		t.Fatalf("handle %v", h)
+	}
+	var settings struct {
+		Env   map[string]string `json:"env"`
+		Hooks map[string][]struct {
+			Hooks []struct{ Command string } `json:"hooks"`
+		} `json:"hooks"`
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "settings.json"))
+	if err := json.Unmarshal(b, &settings); err != nil {
+		t.Fatal(err)
+	}
+	if settings.Env["GH_TOKEN"] != "gh-secret" || settings.Env["GIT_SSH_COMMAND"] != "false" ||
+		settings.Env["GIT_CONFIG_VALUE_0"] != "git@github.com:" ||
+		settings.Hooks["SessionEnd"][0].Hooks[0].Command != `'/usr/local/bin/coordinator it'\''s' runner-hook session-end '`+c.StateDir+`'` {
+		t.Fatalf("settings %s", b)
+	}
+	b, _ = os.ReadFile(filepath.Join(dir, "mcp.json"))
+	if !strings.Contains(string(b), `"Authorization": "Bearer mcp-secret"`) || !strings.Contains(string(b), `"url": "http://127.0.0.1:8536/mcp"`) {
+		t.Fatalf("mcp %s", b)
+	}
+	for _, name := range []string{"settings.json", "mcp.json"} {
+		if st, _ := os.Stat(filepath.Join(dir, name)); st.Mode().Perm() != 0o600 {
+			t.Fatalf("%s is %v", name, st.Mode())
+		}
+	}
+	none := spec
+	none.Payload.Model, none.Payload.Effort = "", ""
+	f.calls = nil
+	if _, err := c.Start(context.Background(), none); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(f.calls[1], " "), "--model") || strings.Contains(strings.Join(f.calls[1], " "), "--effort") {
+		t.Fatalf("flags for the tool's default: %q", f.calls[1])
+	}
+	// Started before (a crash before the runner saved it, or a lost report): adopted, not started twice.
+	f.alive, f.calls = true, nil
+	if h2, err := c.Start(context.Background(), spec); err != nil || h2["tmux"] != h["tmux"] || len(f.calls) != 1 {
+		t.Fatalf("a live session started again: %v %v %q", h2, err, f.calls)
+	}
+}
+
+// tmux that cannot be asked is no sign that a session is gone; the coord- sessions are found by
+// their full session id.
+func TestClaudeTmuxErrorsAndDiscover(t *testing.T) {
+	f := &fakeRun{broken: true}
+	c := claude(t, f)
+	if _, err := c.Status(context.Background(), spec.SessionID, Handle{"tmux": "coord-x-" + spec.SessionID}); err == nil {
+		t.Fatal("a tmux failure read as a gone session")
+	}
+	f.broken = false
+	f.ls = "coord-coordinator-84-" + spec.SessionID + "\nmine\ncoord-short-22222222\n"
+	found, err := c.Discover(context.Background())
+	if err != nil || len(found) != 1 || found[spec.SessionID]["tmux"] != "coord-coordinator-84-"+spec.SessionID {
+		t.Fatalf("%v %v", found, err)
+	}
+}
+
+// Alive with tmux, busy or idle by `claude agents`; gone with the hook's reason; asked to end,
+// it is killed after the grace.
+func TestClaudeStatusAndStop(t *testing.T) {
+	f := &fakeRun{alive: true, agents: `[{"sessionId":"x","status":"busy"},{"sessionId":"22222222-2222-4222-8222-222222222222","status":"idle"}]`}
+	c := claude(t, f)
+	h := Handle{"tmux": "coord-coordinator-84-22222222-2222-4222-8222-222222222222"}
+	if st, err := c.Status(context.Background(), spec.SessionID, h); err != nil || !st.Alive || st.Activity != "idle" {
+		t.Fatalf("%+v %v", st, err)
+	}
+	h2, err := c.Stop(context.Background(), spec.SessionID, h)
+	if err != nil || h2["stop_at"] == "" {
+		t.Fatalf("%v %v", h2, err)
+	}
+	last := f.calls[len(f.calls)-1]
+	if strings.Join(last, " ") != "tmux send-keys -t =coord-coordinator-84-22222222-2222-4222-8222-222222222222: /exit Enter" {
+		t.Fatalf("stop %q", last)
+	}
+	h2["stop_at"] = time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339)
+	if _, err := c.Status(context.Background(), spec.SessionID, h2); err != nil {
+		t.Fatal(err)
+	}
+	if last := f.calls[len(f.calls)-1]; strings.Join(last, " ") != "tmux kill-session -t =coord-coordinator-84-22222222-2222-4222-8222-222222222222" {
+		t.Fatalf("not killed after the grace: %q", last)
+	}
+	if err := Hook(c.StateDir, []byte(`{"session_id":"22222222-2222-4222-8222-222222222222","reason":"prompt_input_exit"}`)); err != nil {
+		t.Fatal(err)
+	}
+	f.alive = false
+	if st, _ := c.Status(context.Background(), spec.SessionID, h); st.Alive || st.Reason != "session ended: prompt_input_exit" {
+		t.Fatalf("%+v", st)
+	}
+	if err := Hook(c.StateDir, []byte(`{"session_id":"../../etc/passwd"}`)); err == nil {
+		t.Fatal("a session id that is no uuid was accepted")
+	}
+}
+
+// With a socket, every tmux call goes to the workers' own server, never the owner's.
+func TestClaudeTmuxSocket(t *testing.T) {
+	f := &fakeRun{agents: `[]`}
+	c := claude(t, f)
+	c.Socket = "coordinator"
+	if _, err := c.Start(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	f.alive = true
+	h := Handle{"tmux": "coord-coordinator-84-" + spec.SessionID}
+	_, _ = c.Status(context.Background(), spec.SessionID, h)
+	_, _ = c.Stop(context.Background(), spec.SessionID, h)
+	_, _ = c.Discover(context.Background())
+	n := 0
+	for _, call := range f.calls {
+		if call[0] != "tmux" {
+			continue
+		}
+		n++
+		if len(call) < 3 || call[1] != "-L" || call[2] != "coordinator" {
+			t.Fatalf("a tmux call on the default server: %q", call)
+		}
+	}
+	if n < 5 {
+		t.Fatalf("only %d tmux calls: %q", n, f.calls)
+	}
+}

@@ -1,0 +1,13 @@
+package b
+
+func helper(xs []int) int {
+	total := 0
+	for i, v := range xs {
+		if v%2 == 0 {
+			total += v * i
+		} else {
+			total -= v
+		}
+	}
+	return total
+}

@@ -1,0 +1,372 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// Claude runs Claude Code workers in tmux, with remote control: an interactive
+// session under the coordinator's session id (--session-id), named for the issue
+// (--remote-control "<repo>#<n>", which the owner sees in the app), on the chosen model and
+// effort, with the coordinator as its only MCP server (as the worker agent) and the worker's
+// GitHub token as GH_TOKEN. tmux is given the command as arguments, never as a shell line; the
+// tokens are in the session's own files (0600), never on a command line, which other users of
+// the machine can read.
+//
+// Alive while its tmux session is; the session's SessionEnd hook (a settings file of the
+// runner's own) records why it ended. Busy or idle from `claude agents --json`. Stop sends
+// /exit, and kills the tmux session after EndGrace.
+type Claude struct {
+	Command string // claude
+	Tmux    string // tmux
+	// Socket is the tmux server's name (`tmux -L <Socket>`): the workers' own server, apart from
+	// the owner's (whose `kill-server` would end them, and whose environment they would get).
+	// Empty: tmux's default server.
+	Socket      string
+	Self        string // this program, for the SessionEnd hook: <Self> runner-hook session-end <StateDir>
+	StateDir    string
+	MCPURL      string                 // the coordinator's MCP endpoint
+	MCPToken    func() (string, error) // the worker agent's MCP token
+	GitHubToken func() (string, error) // the worker's GitHub token (push and PRs only)
+	EndGrace    time.Duration
+	Run         Run
+	Home        string   // for the transcript's path (~/.claude/projects/...)
+	ReviewDirs  []string // folders a reviewer may read besides its worktree (runner file's review_dirs)
+	// TrustFile is Claude Code's ~/.claude.json: a session is not started in a repository it does
+	// not trust (it would wait at the trust prompt). Empty: not checked.
+	TrustFile string
+	// StartWatch is how long a new pane is watched for a dialog; 0: not watched.
+	StartWatch time.Duration
+	Log        *slog.Logger
+}
+
+func (c *Claude) log() *slog.Logger {
+	if c.Log != nil {
+		return c.Log
+	}
+	return slog.Default()
+}
+
+var tmuxName = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
+
+// name is the tmux session's: coord-<worktree>-<the session id>. The whole id, so that a
+// session the runner lost track of (a crash between starting it and saving its state) can be
+// found again (Discover).
+func (c *Claude) name(sessionID string, worktree string) string {
+	return "coord-" + tmuxName.ReplaceAllString(worktree, "_") + "-" + sessionID
+}
+
+var coordSession = regexp.MustCompile(`^coord-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$`)
+
+// tmux runs a tmux command on the workers' server.
+func (c *Claude) tmux(ctx context.Context, args ...string) ([]byte, error) {
+	if c.Socket != "" {
+		args = append([]string{"-L", c.Socket}, args...)
+	}
+	return c.Run(ctx, nil, c.Tmux, args...)
+}
+
+// Discover lists the coord- tmux sessions, by session id: the runner adopts those it does not
+// know, and the coordinator then keeps or stops them.
+func (c *Claude) Discover(ctx context.Context) (map[string]Handle, error) {
+	out, err := c.tmux(ctx, "list-sessions", "-F", "#{session_name}")
+	if err != nil {
+		if tmuxGone(err) {
+			return nil, nil // no tmux server: no sessions
+		}
+		return nil, err
+	}
+	found := map[string]Handle{}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if m := coordSession.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
+			found[m[1]] = Handle{"tmux": m[0]}
+		}
+	}
+	return found, nil
+}
+
+// tmuxGone says whether a tmux error means the session (or the whole server) is not there, as
+// against a failure to ask (no binary, a socket problem): only then is a session gone.
+func tmuxGone(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "can't find session") || strings.Contains(msg, "no server running") ||
+		strings.Contains(msg, "session not found") || strings.Contains(msg, "error connecting to")
+}
+
+// Start writes the session's settings (the hook) and MCP configuration, and starts it.
+func (c *Claude) Start(ctx context.Context, s Spec) (Handle, error) {
+	dir := filepath.Join(c.StateDir, "sessions", s.SessionID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	var secrets []string // redacted from errors
+	hook := strings.Join([]string{shellQuote(c.Self), "runner-hook", "session-end", shellQuote(c.StateDir)}, " ")
+	settings := map[string]any{
+		"hooks": map[string]any{"SessionEnd": []any{map[string]any{
+			"hooks": []any{map[string]any{"type": "command", "command": hook}}}}}}
+	var mcp map[string]any
+	if rv := s.Payload.Review; rv != nil {
+		// A reviewer: no GitHub token, no memory of other work, and the review endpoint as
+		// its only MCP server, with this review's own token.
+		env := ReviewEnv()
+		env["PATH"] = ToolPath(c.Home)
+		settings["env"], settings["autoMemoryEnabled"] = env, false
+		// The owner's user settings are not loaded (reviewFlags): their answer to the bypass
+		// question is given here, or the session would stop at it with nobody to answer.
+		settings["skipDangerousModePermissionPrompt"] = true
+		// It runs like a worker: no permission prompts and no
+		// sandbox, so nothing it needs (its toolchains, the tests, its one tool) is refused. What
+		// keeps it clean is unchanged: a new worktree, no memory, no GitHub token, one MCP tool.
+		mcp = map[string]any{"mcpServers": map[string]any{"review": map[string]any{
+			"type": "http", "url": rv.URL, "headers": map[string]string{"Authorization": "Bearer " + rv.Token}}}}
+		secrets = append(secrets, rv.Token)
+	} else {
+		gh, err := c.GitHubToken()
+		if err != nil {
+			return nil, fmt.Errorf("the worker's GitHub token: %w", err)
+		}
+		token, err := c.MCPToken()
+		if err != nil {
+			return nil, fmt.Errorf("the worker's MCP token: %w", err)
+		}
+		settings["env"] = WorkerEnv(gh)
+		mcp = map[string]any{"mcpServers": map[string]any{"coordinator": map[string]any{
+			"type": "http", "url": c.MCPURL, "headers": map[string]string{"Authorization": "Bearer " + token}}}}
+		secrets = append(secrets, gh, token)
+	}
+	if err := writeJSON(filepath.Join(dir, "settings.json"), settings); err != nil {
+		return nil, err
+	}
+	if err := writeJSON(filepath.Join(dir, "mcp.json"), mcp); err != nil {
+		return nil, err
+	}
+	name := c.name(s.SessionID, s.Payload.Worktree)
+	h := Handle{"tmux": name, "transcript": c.transcript(s.Worktree, s.SessionID)}
+	if _, err := c.tmux(ctx, "has-session", "-t", "="+name); err == nil {
+		return h, nil // started before (a crash, or a lost report): adopted, never started twice
+	}
+	if c.TrustFile != "" {
+		if err := ClaudeTrusts(c.TrustFile, s.Worktree); err != nil {
+			return nil, err
+		}
+	}
+	args := []string{"new-session", "-d", "-s", name, "-c", s.Worktree, "--", c.Command, "--session-id", s.SessionID}
+	if s.Payload.Review == nil {
+		args = append(args, "--remote-control", s.Payload.Remote)
+	}
+	if s.Payload.Model != "" {
+		args = append(args, "--model", s.Payload.Model)
+	}
+	if s.Payload.Effort != "" {
+		args = append(args, "--effort", s.Payload.Effort)
+	}
+	if s.Payload.Review != nil {
+		args = append(args, reviewFlags(c.ReviewDirs)...)
+	} else {
+		args = append(args, "--dangerously-skip-permissions")
+	}
+	args = append(args, "--settings", filepath.Join(dir, "settings.json"),
+		"--strict-mcp-config", "--mcp-config", filepath.Join(dir, "mcp.json"),
+		"--", s.Payload.Prompt) // --mcp-config takes several values: without "--" it would take the prompt
+	if _, err := c.tmux(ctx, args...); err != nil {
+		return nil, redact(err, secrets...)
+	}
+	if err := c.watchStart(ctx, name, h["transcript"], secrets); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// reviewFlags make a Claude reviewer uncontaminated and unattended (reviewers
+// run like workers): --setting-sources "" loads none of the owner's user
+// settings and none of the pull request's own .claude settings (project, local), only the file
+// --settings names (--restricted would too, but refuses skipped permissions); --tools leaves
+// only these built-in tools; permissions are skipped, as for a worker, so nobody has to answer
+// and nothing it needs is refused. dirs (the runner file's review_dirs) are added, for the
+// RULES files.
+func reviewFlags(dirs []string) []string {
+	flags := []string{"--setting-sources", "", "--tools", "Read,Grep,Glob,Bash", "--dangerously-skip-permissions"}
+	for _, d := range dirs {
+		flags = append(flags, "--add-dir", d)
+	}
+	return flags
+}
+
+// transcript is where Claude Code keeps the session's transcript: its project folder is the
+// working directory with every character but letters, digits and '-' turned into '-'.
+func (c *Claude) transcript(cwd, sessionID string) string {
+	project := regexp.MustCompile(`[^A-Za-z0-9-]`).ReplaceAllString(cwd, "-")
+	return filepath.Join(c.Home, ".claude", "projects", project, sessionID+".jsonl")
+}
+
+// Status: alive while its tmux session is; then why it ended, from the hook.
+func (c *Claude) Status(ctx context.Context, sessionID string, h Handle) (State, error) {
+	if _, err := c.tmux(ctx, "has-session", "-t", "="+h["tmux"]); err != nil {
+		if !tmuxGone(err) {
+			return State{}, err // could not ask: unknown this round, never "gone"
+		}
+		reason, _ := os.ReadFile(filepath.Join(c.StateDir, "ended", sessionID))
+		return State{Alive: false, Reason: strings.TrimSpace(string(reason))}, nil
+	}
+	st := State{Alive: true}
+	if at, err := time.Parse(time.RFC3339, h["stop_at"]); err == nil && time.Since(at) > c.endGrace() {
+		// Asked to end and still there: kill it. Gone, the next status says so.
+		_, err := c.tmux(ctx, "kill-session", "-t", "="+h["tmux"])
+		return st, err
+	}
+	// A dialog on screen: the coordinator tells the owner, who answers it (never the runner).
+	// Not for a session being ended: it is killed after the grace whatever its pane shows.
+	if h["stop_at"] == "" {
+		var read bool
+		st.Dialog, read = c.dialog(ctx, h["tmux"])
+		st.DialogUnknown = !read
+	}
+	out, err := c.Run(ctx, nil, c.Command, "agents", "--json")
+	if err != nil {
+		return st, nil // alive; the activity is not known this round
+	}
+	var agents []struct {
+		SessionID string `json:"sessionId"`
+		Status    string `json:"status"`
+	}
+	if json.Unmarshal(out, &agents) == nil {
+		for _, a := range agents {
+			if a.SessionID == sessionID && (a.Status == "busy" || a.Status == "idle") {
+				st.Activity = a.Status
+			}
+		}
+	}
+	return st, nil
+}
+
+// Stop asks the session to end (/exit); Status kills it after EndGrace.
+func (c *Claude) Stop(ctx context.Context, _ string, h Handle) (Handle, error) {
+	if h["stop_at"] != "" {
+		return h, nil
+	}
+	// Never type into a dialog: Enter would pick its option (the owner's setting, say).
+	// Held at one, or with a pane that cannot be read, the session is ended outright.
+	if title, ok := c.dialog(ctx, h["tmux"]); title != "" || !ok {
+		c.log().Warn("runner: ending a Claude session without /exit", "tmux", h["tmux"], "dialog", title, "pane_read", ok)
+		if _, err := c.tmux(ctx, "kill-session", "-t", "="+h["tmux"]); err != nil && !tmuxGone(err) {
+			return h, err
+		}
+		return h, nil
+	}
+	// "=<name>:" is the session's pane by its exact name ("=<name>" alone is a session target,
+	// which send-keys does not take).
+	if _, err := c.tmux(ctx, "send-keys", "-t", "="+h["tmux"]+":", "/exit", "Enter"); err != nil {
+		if _, gone := c.tmux(ctx, "has-session", "-t", "="+h["tmux"]); gone != nil && tmuxGone(gone) {
+			return h, nil // already gone
+		}
+		return h, err
+	}
+	out := Handle{}
+	for k, v := range h {
+		out[k] = v
+	}
+	out["stop_at"] = time.Now().UTC().Format(time.RFC3339)
+	return out, nil
+}
+
+func (c *Claude) endGrace() time.Duration {
+	if c.EndGrace > 0 {
+		return c.EndGrace
+	}
+	return time.Minute
+}
+
+// Hook is the SessionEnd hook: it records why the session ended (Claude Code gives the hook a
+// JSON object with session_id and reason on stdin).
+func Hook(stateDir string, stdin []byte) error {
+	var in struct {
+		SessionID string `json:"session_id"`
+		Reason    string `json:"reason"`
+	}
+	if err := json.Unmarshal(stdin, &in); err != nil {
+		return err
+	}
+	if !uuidLike.MatchString(in.SessionID) {
+		return errors.New("runner-hook: no session id")
+	}
+	dir := filepath.Join(stateDir, "ended")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	reason := in.Reason
+	if reason == "" {
+		reason = "ended"
+	}
+	return os.WriteFile(filepath.Join(dir, in.SessionID), []byte("session ended: "+reason), 0o600)
+}
+
+var uuidLike = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+func writeJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", " ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, b, 0o600)
+}
+
+// shellQuote quotes for the hook's command line (Claude Code runs hooks through a shell).
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// redact keeps tokens out of an error that may echo the command.
+func redact(err error, secrets ...string) error {
+	msg := err.Error()
+	for _, s := range secrets {
+		if s != "" {
+			msg = strings.ReplaceAll(msg, s, "[redacted]")
+		}
+	}
+	return errors.New(msg)
+}
+
+// ToolPath is the PATH a reviewer's tests run with: the toolchains in the user's home (cargo,
+// uv, Go's own) before the system's, since a user unit's PATH often has none of them.
+func ToolPath(home string) string {
+	return strings.Join([]string{filepath.Join(home, ".cargo", "bin"), filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, "go", "bin"), "/usr/local/go/bin", "/usr/local/bin", "/usr/bin", "/bin"}, ":")
+}
+
+// ReviewEnv is a reviewer's environment: no GitHub token and no way to push.
+func ReviewEnv() map[string]string {
+	// A reviewer runs as the owner's user with no sandbox, so the
+	// owner's credentials on disk are hidden too: gh reads a configuration folder that does not
+	// exist (not ~/.config/gh, which holds the owner's login), git reads no global or system
+	// configuration (no credential helper, no url rewrites), and no SSH agent is reachable.
+	// sccache off: a review builds on its own.
+	return map[string]string{"GH_TOKEN": "", "GITHUB_TOKEN": "", "GIT_SSH_COMMAND": "false",
+		"GH_CONFIG_DIR": "/nonexistent/coordinator-reviewer-gh", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+		"SSH_AUTH_SOCK":    "",
+		"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
+		"RUSTC_WRAPPER": "", "CARGO_BUILD_RUSTC_WRAPPER": "", "CARGO_NET_OFFLINE": "true"}
+}
+
+// WorkerEnv is a worker's environment for GitHub: the worker's token, used by gh and, through
+// gh's credential helper, by git over HTTPS. The checkouts' remotes are SSH (the owner's key,
+// which can push anywhere), so git is made to use HTTPS for github.com, and SSH is refused: a
+// worker can only do what its token allows (push branches, open pull requests).
+func WorkerEnv(githubToken string) map[string]string {
+	return map[string]string{
+		"GH_TOKEN":           githubToken,
+		"GIT_SSH_COMMAND":    "false",
+		"GIT_CONFIG_COUNT":   "3",
+		"GIT_CONFIG_KEY_0":   "url.https://github.com/.insteadOf",
+		"GIT_CONFIG_VALUE_0": "git@github.com:",
+		"GIT_CONFIG_KEY_1":   "credential.https://github.com.helper",
+		"GIT_CONFIG_VALUE_1": "", // drops the helpers configured before
+		"GIT_CONFIG_KEY_2":   "credential.https://github.com.helper",
+		"GIT_CONFIG_VALUE_2": "!gh auth git-credential",
+	}
+}

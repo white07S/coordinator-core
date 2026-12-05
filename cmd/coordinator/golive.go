@@ -1,0 +1,173 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/user"
+
+	"github.com/white07S/coordinator-core/config"
+	"github.com/white07S/coordinator-core/internal/golive"
+	"github.com/white07S/coordinator-core/internal/switches"
+)
+
+// The go-live kit's commands, each with flags of its own:
+//
+//	coordinator go-live check|on [flags]   the preconditions; `on` also runs the token trial and throws the switch
+//	coordinator dispatcher off|status [-reason r]
+//
+// The rulesets and the worker's access are managed outside the coordinator.
+var kitCommands = map[string]bool{"go-live": true, "dispatcher": true}
+
+func kitMain(ctx context.Context, command string, argv []string, out io.Writer) error {
+	if len(argv) == 0 {
+		return fmt.Errorf("usage: coordinator %s <verb> [flags]", command)
+	}
+	verb := argv[0]
+	fs := flag.NewFlagSet(command+" "+verb, flag.ContinueOnError)
+	cfgPath := fs.String("config", "/etc/coordinator/coordinator.json", "the deployed configuration (read with sudo when it is not readable)")
+	envFile := fs.String("env-file", "/etc/coordinator/env", "the service's settings: the database and notifier addresses are read from it with sudo, over the environment (empty: the environment's, for a test coordinator)")
+	runnerPath := fs.String("runner-config", "config/runner.json", "the runner's configuration")
+	serviceURL := fs.String("service-url", "http://127.0.0.1:8536", "the coordinator's address")
+	unit := fs.String("unit", "coordinator", "the service's systemd unit (empty: not checked)")
+	runnerUnit := fs.String("runner-unit", "coordinator-runner", "the runner's user unit (empty: not checked)")
+	issueWrites := fs.String("issue-writes", "refuse", "refuse: a worker's label or issue comment fails the trial; warn: reported only")
+	rehearsal := fs.Bool("rehearsal", false, "against a test coordinator only (-unit \"\"): the owner's account checks and the ruleset's tries warn instead of refusing")
+	reason := fs.String("reason", "", "why (kept with the switch)")
+	if err := fs.Parse(argv[1:]); err != nil {
+		return err
+	}
+	if *issueWrites != "refuse" && *issueWrites != "warn" {
+		return errors.New("-issue-writes is refuse or warn")
+	}
+	if *rehearsal && (*unit != "" || *envFile != "") {
+		return errors.New("-rehearsal is for a test coordinator only: give -unit \"\" -env-file \"\" and its own -config")
+	}
+	cfg, err := loadDeployed(ctx, *cfgPath)
+	if err != nil {
+		return err
+	}
+	names := []string{cfg.Store.Postgres.URLEnv}
+	if a := cfg.Notifier.Alertmanager; a != nil && command == "go-live" {
+		names = append(names, a.URLEnv)
+	}
+	if *envFile != "" {
+		if err := golive.LoadEnvFile(ctx, *envFile, names...); err != nil {
+			return err
+		}
+	}
+	by := "owner"
+	if u, err := user.Current(); err == nil {
+		by = u.Username
+	}
+
+	s, err := deploymentStoreOf(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	// The database is the configuration's deployment's, or nothing is changed.
+	if err := s.ClaimDeployment(ctx); err != nil {
+		return err
+	}
+	if command == "dispatcher" {
+		switch verb {
+		case "off":
+			if err := switches.Set(ctx, s, switches.Dispatcher, false, by, *reason); err != nil {
+				return err
+			}
+			fmt.Fprintln(out, "dispatcher OFF: no new sessions from the next round (within 30 s); running ones go on and are watched.")
+			fallthrough
+		case "status":
+			st, err := switches.Get(ctx, s, switches.Dispatcher)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "switch: on=%v (by %q at %s: %q); configuration allows it: %v\n", st.On, st.By, st.At, st.Reason,
+				cfg.Coordinator.Dispatcher.Enabled)
+			return nil
+		}
+		return errors.New("usage: coordinator dispatcher off|status [-reason r] (on is `go-live on`)")
+	}
+
+	// go-live
+	rc, err := config.LoadRunner(*runnerPath)
+	if err != nil {
+		return err
+	}
+	kit := &golive.Kit{Config: cfg, Runner: rc, ServiceURL: *serviceURL, Unit: *unit, RunnerUnit: *runnerUnit,
+		IssueWrites: *issueWrites, Rehearsal: *rehearsal, GH: golive.RunGH, Git: golive.RunGit, Out: out}
+	ok := kit.Report(kit.Check(ctx, s))
+	if verb == "check" {
+		if !ok {
+			return errors.New("go-live: not ready (FAIL above)")
+		}
+		fmt.Fprintln(out, "go-live: ready")
+		return nil
+	}
+	if verb != "on" {
+		return errors.New("usage: coordinator go-live check|on [flags]")
+	}
+	if !ok {
+		return errors.New("go-live: refused: a check failed (FAIL above); nothing was changed")
+	}
+	for _, repo := range golive.WrittenRepos(cfg) { // each: one protected repository proves nothing of another; only where the coordinator writes
+		fmt.Fprintf(out, "token trial in %s:\n", repo)
+		steps, err := kit.Trial(ctx, repo)
+		passed := kit.ReportTrial(steps)
+		if err != nil {
+			return fmt.Errorf("go-live: refused: the token trial in %s: %w; the dispatcher stays off", repo, err)
+		}
+		if !passed {
+			return fmt.Errorf("go-live: refused: in %s the worker's token can do more, or less, than it should (FAIL above); the dispatcher stays off", repo)
+		}
+	}
+	if *reason == "" {
+		*reason = "go-live: all checks and the token trial passed"
+	}
+	if err := golive.SwitchOn(ctx, s, by, *reason); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "dispatcher ON (by %s): new sessions start from the next round, one per provider at most.\n"+
+		"Stop new ones at once: coordinator dispatcher off\n", by)
+	return nil
+}
+
+// loadDeployed reads the configuration; one readable by root only is copied with sudo first
+// (it holds no secrets: it names where they are).
+func loadDeployed(ctx context.Context, path string) (config.Config, error) {
+	if f, err := os.Open(path); err == nil {
+		f.Close()
+		return config.Load(path)
+	}
+	tmp, err := os.CreateTemp("", "coordinator-config-*.json")
+	if err != nil {
+		return config.Config{}, err
+	}
+	defer os.Remove(tmp.Name())
+	b, err := sudoCat(ctx, path)
+	if err != nil {
+		return config.Config{}, err
+	}
+	if _, err := tmp.Write(b); err != nil {
+		return config.Config{}, err
+	}
+	tmp.Close()
+	return config.Load(tmp.Name())
+}
+
+func sudoCat(ctx context.Context, path string) ([]byte, error) {
+	b, err := execOutput(ctx, "sudo", "-n", "cat", path)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s with sudo: %w", path, err)
+	}
+	return b, nil
+}
+
+func execOutput(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, name, args...).Output()
+}

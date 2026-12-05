@@ -1,0 +1,22 @@
+# The coordinator service. Install the program at /usr/local/bin/coordinator, the configuration at
+# /etc/coordinator/coordinator.json and the repositories file at /etc/coordinator/github.json;
+# /etc/coordinator/env holds DATABASE_URL and COORDINATOR_GITHUB_TOKEN (mode 0600). Run
+# `coordinator migrate` (with DATABASE_OWNER_URL) before starting a new version.
+[Unit]
+Description=Coordinator for AI coding agents
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+User=coordinator
+Environment=CONFIG_FILE=/etc/coordinator/coordinator.json
+EnvironmentFile=/etc/coordinator/env
+ExecStart=/usr/local/bin/coordinator
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

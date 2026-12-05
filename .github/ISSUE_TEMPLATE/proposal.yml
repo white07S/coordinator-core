@@ -1,0 +1,24 @@
+name: Proposal or bug
+description: Something you cannot do, or something that goes wrong
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you cannot do, or what goes wrong, seen from your side. Use made-up names and addresses (example.com, acme/shop).
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The change you suggest. A need that is specific to one deployment is best met by a configuration option or an extension point.
+  - type: textarea
+    id: done-when
+    attributes:
+      label: Done when
+      description: The observable result, with a test.
+      placeholder: |
+        - [ ] ...
+    validations:
+      required: true

@@ -1,0 +1,15 @@
+
+────────────────────────────────────────────────────────────────────────
+ Accessing workspace:
+
+ /srv/work/acme-shop-12
+
+ Quick safety check: is this a project you created or one you trust? If you are not
+ sure, look at what is in this folder first.
+
+ Claude Code will be able to read, edit, and execute files here.
+
+ ❯ 1. Yes, I trust this folder
+   2. No, exit
+
+ Enter to confirm · Esc to cancel

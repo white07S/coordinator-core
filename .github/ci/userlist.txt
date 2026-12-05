@@ -1,0 +1,3 @@
+"coordinator_test_owner" "ci-owner"
+"coordinator_test_app" "ci-app"
+"coordinator_test_ro" "ci-ro"

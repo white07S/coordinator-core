@@ -1,0 +1,15 @@
+# The runner, as a user unit of the user whose Claude Code and Codex logins the workers use:
+#   systemctl --user link ./coordinator-runner.service && systemctl --user enable --now coordinator-runner
+# Its file (examples/runner.json) names the coordinator's URL, its agent token file, the checkouts
+# and the workers' tokens. `loginctl enable-linger <user>` keeps it running without a login.
+[Unit]
+Description=Coordinator runner (worker sessions)
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/coordinator runner -config %h/.config/coordinator/runner.json
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
