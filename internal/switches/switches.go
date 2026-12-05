@@ -11,7 +11,8 @@ import (
 	"github.com/white07S/coordinator-core/internal/store"
 )
 
-// Dispatcher lets the dispatcher start new sessions (with coordinator.dispatcher.enabled).
+// Dispatcher lets the dispatcher start new worker sessions (with coordinator.dispatcher.enabled);
+// reviews start without it.
 const Dispatcher = "dispatcher"
 
 // State is a switch as last thrown.

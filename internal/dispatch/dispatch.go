@@ -98,9 +98,9 @@ type GitHubReads interface {
 	PullMergeState(ctx context.Context, repo github.Repo, pr int) (github.MergeState, error)
 }
 
-// Dispatcher is the leader part that decides. It always runs: off (Enabled false, or the owner's
-// switch off), it starts nothing new but still ends, cleans up after and gives back the sessions
-// already running.
+// Dispatcher is the leader part that decides. It always runs: disabled (Enabled false) it starts
+// nothing new, and with the owner's switch off no new worker session (reviews still start); either
+// way it still ends, cleans up after and gives back the sessions already running.
 type Dispatcher struct {
 	Enabled bool
 	Runner  string // the runner's agent (its last sync tells whether it is up)
@@ -183,7 +183,7 @@ func (d *Dispatcher) Round(ctx context.Context) error {
 	return errors.Join(append(errs, d.notices(ctx, starting, paused))...)
 }
 
-// starting says whether new sessions may start: the configuration allows it (Enabled) and the
+// starting says whether new worker sessions may start (reviews need only Enabled): the configuration allows it (Enabled) and the
 // owner's run-time switch is on (`coordinator go-live on` throws it, `coordinator dispatcher off` at once undoes it).
 func (d *Dispatcher) starting(ctx context.Context) (bool, error) {
 	if !d.Enabled {

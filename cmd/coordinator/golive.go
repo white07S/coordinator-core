@@ -150,7 +150,7 @@ func kitMain(ctx context.Context, command string, argv []string, out io.Writer) 
 	if err := golive.SwitchOn(ctx, s, by, *reason); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "dispatcher ON (by %s): new sessions start from the next round, one per provider at most.\n"+
+	fmt.Fprintf(out, "dispatcher ON (by %s): new worker sessions start from the next round, one per provider at most.\n"+
 		"Stop new worker sessions at once (reviews go on): coordinator dispatcher off\n", by)
 	return nil
 }

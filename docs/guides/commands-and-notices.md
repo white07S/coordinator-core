@@ -62,7 +62,7 @@ claim. See [The review stage](review-stage.md).
 | `coordinator review-again <repo> <pull> [all]` | sets the last review (or, with `all`, every review) aside and reviews again |
 | `coordinator would-write [repo]` | the writes held outside the write scope |
 | `coordinator go-live check` / `go-live on` | the preconditions; `on` also runs the worker-token trial and turns the dispatcher's switch on |
-| `coordinator dispatcher off -reason "…"` / `dispatcher status` | stops new sessions at once; shows the switch |
+| `coordinator dispatcher off -reason "…"` / `dispatcher status` | stops new worker sessions at once (reviews go on); shows the switch |
 | `coordinator refactor-sweep [dry-run]` | files refactoring issues (with `coordinator.refactor_sweep.enabled`) |
 
 ## Notices

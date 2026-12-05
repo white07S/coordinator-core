@@ -99,7 +99,7 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 	for p, w := range dc.Workers {
 		workers[p] = dispatch.Worker{Agent: w.Agent}
 	}
-	// Always built: off, it starts nothing new but still watches the sessions already running.
+	// Always built: disabled, it starts nothing new but still watches the sessions already running.
 	disp := &dispatch.Dispatcher{Enabled: dc.Enabled, Runner: dc.Runner, Store: s, Claims: claimSvc, Lease: lease,
 		GitHub: client, Models: dc.Models, ReviewModels: dc.ReviewModels, WorkRules: dc.Rules.Work, ReviewRules: dc.Rules.Review, PublicRules: dc.Rules.Public,
 		PublicIdentity: publicIdentity(cfg.Tracker.GitHub.PublicIdentity), Workers: workers,

@@ -226,7 +226,7 @@ each repository it tries. The trial makes a base branch `coordinator-trial-base-
 
 Afterwards the trial closes the pull request and the issue, and deletes both branches. A closed
 pull request and a closed issue stay behind in the repository's history. If every step passes,
-the switch goes on and new sessions start from the next round.
+the switch goes on and new worker sessions start from the next round.
 
 | Flag | Default | Use |
 |---|---|---|
