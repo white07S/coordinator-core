@@ -1,0 +1,246 @@
+# Budget and sessions
+
+How coordinator-core keeps worker sessions within your Claude and Codex plans, how many run at
+once, and how it stops one session from using too much. The rules themselves are in
+[DESIGN §8](../DESIGN.md#8-budget-readings-gate-logins-sessions) and
+[§9](../DESIGN.md#9-the-dispatcher). This guide covers what you set, what you must provide, and
+what you will see.
+
+Four limits act on every new session, in this order:
+
+1. **Budget:** may this provider take work at all, and which work (`coordinator.budget`)?
+2. **Places:** is there room in this repository for this provider, and on the machine
+   (`workers`, `max_sessions`)?
+3. **Touches:** does this issue overlap work already running in the repository?
+4. **Ceiling:** once a session runs, how many tokens may it spend on the issue
+   (`coordinator.ceiling`)?
+
+## Usage windows and limits
+
+Each provider's plan has usage windows: `5h` (300 minutes) and `weekly` (10080 minutes). For
+each provider you name the windows that must be known, and two limits in percent of a window:
+
+```json
+"budget": {
+  "stale_after": "20m",
+  "providers": {
+    "claude": {"windows": ["5h", "weekly"], "routine": 75, "urgent": 95},
+    "codex":  {"windows": ["weekly"], "routine": 65, "urgent": 95, "warn_unknown_after": "2h"}
+  }
+}
+```
+
+- `routine`: at or above this share of any known window, the provider takes only urgent work.
+- `urgent`: at or above this share, it takes nothing. It must be at least `routine`.
+- `windows`: the windows that must have a reading. List only what the plan reports. Some Codex
+  plans report only a weekly window.
+- `stale_after`: a reading older than this counts as unknown.
+- `orchestration.warn` and `orchestration.stop` are reserved. They are checked, but nothing uses
+  them yet.
+
+**Urgent work** is an issue with the label `urgent`. A maintainer adds it by hand or with the
+`/urgent` command on the issue. All other work is routine. When urgent work cannot start for want
+of a place or because of Touches, the dispatcher pauses the routine session of the same worker
+agent that is in its way, or, with every place taken, the one started last.
+
+Leave `coordinator.budget` out and nothing is held back. `budget`, `ceiling` and `auth` all need
+`usage.dir`.
+
+### Unknown usage: one session at a time
+
+The gate never treats a missing figure as spare:
+
+| The provider's windows | New claims |
+|---|---|
+| all known, all under `routine` | any work |
+| a known window at or above `routine` | urgent work only |
+| a known window at or above `urgent` | none, whatever the other windows say |
+| under `routine`, but a window unknown (missing, older than `stale_after`, or reset since) | **one session of the provider at a time**: refused while any of its agents holds a working claim (a claim in review does not count) |
+| over `routine` with another window unknown | urgent work, one session at a time |
+
+A provider's login that the login checks judge failed also gets no new claims
+([Logins and credentials](logins-and-credentials.md#login-checks)). The gate never stops a
+running session: it finishes. An agent of the provider `other` is not gated.
+
+The refusal says why, for example
+`budget: codex at 72% of its weekly window (routine limit 65%); only urgent work`.
+
+### Budget notices
+
+On the route `notifier.alertmanager.routes.budget`, checked every minute:
+
+| Notice | Severity | Fires |
+|---|---|---|
+| `budget-<provider>` | warning at `routine`, critical at `urgent` | a known window at the limit; ended when it is under again |
+| `budget-unknown-<provider>` | warning | with `warn_unknown_after` set: no reading of any window for that long |
+
+Set `warn_unknown_after` for a provider whose readings come from a timer (Codex). Leave it out
+for Claude: Claude's figures arrive only while a session runs, so a quiet night is not a fault.
+
+## The usage-readings files (your deployment provides them)
+
+The coordinator does not ask Claude or Codex for usage. The logins belong to the runner's user,
+and the service runs as its own user with the home folders hidden. Something on the runner's
+machine, running as the runner's user, must write these files into `usage.dir`. The service
+reads that folder every `usage.poll` (default `1m`) and only reads it.
+
+| File | Written by (for example) | Used by |
+|---|---|---|
+| `claude.json` | a Claude Code status line script, on each redraw that shows rate limits | the budget |
+| `codex.json` | a timer that asks the Codex app server (`account/rateLimits/read`) | the budget |
+| `auth/<provider>.json` | a timer that checks the logins | the login checks ([guide](logins-and-credentials.md#login-checks)) |
+| `sessions/<tool>-<session id>.json` | a timer (for example every 2 minutes) that counts tokens in the sessions' transcripts | the token ceiling |
+
+Write each file whole and then rename it into place, so the service never reads half a file. The
+folder must be readable by the service's user. With `examples/systemd/coordinator.service`, use a
+folder outside `/home`, such as `/var/lib/coordinator/usage`.
+
+### `claude.json` and `codex.json` (version 1)
+
+```json
+{
+  "schema_version": 1,
+  "tool": "codex",
+  "updated_at": 1767225600,
+  "windows": {
+    "weekly": {"used_percent": 40, "resets_at": 1767484800, "window_minutes": 10080}
+  },
+  "unavailable_windows": {"5h": "not reported by this plan"}
+}
+```
+
+- `tool` is the file's provider. `updated_at` is when the figures were measured, in Unix seconds.
+  For Claude, use the redraw's time.
+- Each window's key is its name, `5h` or `weekly`, and `window_minutes` must be its length: 300
+  or 10080.
+- `used_percent` is 0 to 100. `resets_at` (Unix seconds) is optional.
+- `unavailable_windows` lists windows the tool did not report, with a reason.
+
+A window is left out (unknown) when:
+
+- the file is missing;
+- its `tool` is wrong, its `schema_version` is not 1, or it has no `updated_at`;
+- `updated_at` is more than 5 minutes in the future;
+- the percentage is missing or outside 0 to 100;
+- the key and the length disagree, or the length is neither 300 nor 10080;
+- the window is also listed as unavailable;
+- its `resets_at` has passed.
+
+A file without `schema_version` is read under the older rules in DESIGN §8.
+
+### `sessions/<tool>-<session id>.json` (version 1)
+
+```json
+{
+  "schema_version": 1,
+  "tool": "claude",
+  "session_id": "0f6c2a1e-0000-4000-8000-000000000001",
+  "cwd": "/srv/worktrees/shop-12",
+  "updated_at": 1767225600,
+  "tokens": {"input": 120000, "output": 40000, "cache_write": 300000, "cache_read": 9000000},
+  "worktrees": {
+    "shop-12": {"input": 120000, "output": 40000, "cache_write": 300000, "cache_read": 9000000,
+                "first_at": 1767220000}
+  }
+}
+```
+
+- `tokens` is what the session spent over its whole life.
+- `worktrees` is what it spent in each worktree, keyed `<repo name>-<issue>` (the folder the
+  runner makes), with `first_at` the first time it worked there.
+- Count a step's tokens in the worktree the session works in at that time.
+- Counts only grow, and none may be negative. Hold only numbers: no prompts and no text.
+
+## Token ceilings and the wrap-up
+
+A runaway session must not use up the routine share. With `coordinator.ceiling`, each claim has a
+ceiling in **weighted tokens**, by the issue's Size:
+
+```json
+"ceiling": {"tokens": {"S": 4000000, "M": 8000000, "L": 16000000},
+            "default": 8000000, "grace": "15m", "hard": 1.5}
+```
+
+Weighted tokens are input + output + cache writes + a tenth of cache reads. A claim is charged
+what its provider's sessions spent in its worktree since the claim began. Work done before the
+claim, or for an earlier claim of the same issue, is not charged. The total is shown on the status
+page.
+
+Every minute the leader looks at each working claim:
+
+1. **At the ceiling** (`tokens` for the issue's Size, `default` without one), the claim is told
+   to wrap up, once. The issue gets a comment, and every `heartbeat` answers `wrap_up`: push what
+   you have and open the pull request, or release.
+2. **After `grace`**, or at once at `hard` × the ceiling, the claim is stopped. If GitHub shows
+   an open pull request from the claim's branch that closes the issue, the claim is left to the
+   pull request instead. Otherwise the claim is closed with a comment naming the branch, the issue
+   goes back to Todo, and the session is ended.
+
+Claims in review are not counted. A fix round has a ceiling of its own, counted from when it
+began. Review sessions stop at the size S ceiling, whatever the issue's size. The example numbers
+are starting points: tune them from what your sessions actually use.
+
+## Places: `workers` per repository, `max_sessions` per machine
+
+Two caps decide how many dispatcher sessions run at once. Worker sessions, reviewers and fix
+rounds all hold a place until the runner reports their process gone.
+
+| Cap | Where | Default | Range |
+|---|---|---|---|
+| Per repository and provider | `workers` in the repositories file (`tracker.github.workers` without one) | 2 per provider for a written repository that names none, or names only the other provider | 0 to 8 |
+| On the machine, in all | `coordinator.dispatcher.max_sessions` | 6 (also when set to 0) | 0 to 16 |
+
+```json
+"repositories": {"shop": {"full_name": "acme/shop", "project": "Shop", "workers": {"claude": 2, "codex": 1}}}
+```
+
+`max_sessions` is the machine's capacity for builds side by side, not a budget. The budget
+decides above both caps: over its routine limit a provider starts nothing anywhere, and with its
+usage unknown it runs one session in all repositories together. A session not yet given work
+holds a place in every repository.
+
+## Touches: keeping overlapping work apart
+
+The issue form's **Touches** section (`submit_task`'s `touches`) lists the paths or folders a
+change will touch, one per line or separated by commas:
+
+```markdown
+### Touches
+
+internal/billing
+web/src/cart.tsx
+```
+
+A new session passes over an issue whose Touches overlap those of a claim running in the same
+repository. A claim counts as running while it is working, in a fix round, or paused for urgent
+work until its session is gone. Two paths overlap when one is the other or lies under it, by
+whole path segments: `internal/billing` overlaps `internal/billing/tax.go`, but not
+`internal/billingx`.
+
+An issue with no Touches (empty, `none`, `n/a`, or `all`) stands for the whole repository. It
+waits until nothing runs there, and nothing starts beside it.
+
+Known limits:
+
+- An issue with no Touches can keep waiting while narrower issues keep the repository busy.
+- Sessions you start by hand are not limited.
+- A conflicting pull request, sent back to its worker to merge the base, remains the fallback.
+
+## What the status page shows
+
+The page is served at `server.status_listen` and refreshes every 10 seconds:
+
+- **A card per provider:** each window's used share, when it resets and when it was measured. A
+  window the budget requires is marked "gates work". The card's chip shows the gate's own
+  judgement: Taking work, Urgent only, No work, or No budget set. Below that, the reason, and the
+  login's state.
+- **What needs a look**, at the top: "<provider>: routine work held", "<provider>: no work at all",
+  and failed or expiring logins.
+- **Open claims:** each claim's state, lease and session, and its **Tokens** against the ceiling.
+- **Dispatcher sessions:** open sessions and those ended in the last 24 hours, with model, state,
+  activity, and when each was last seen, gone and ended.
+- **Dispatcher:** whether the configuration allows it, the owner's switch, and who switched it
+  and why ([Operations](operations.md#turn-off)).
+
+"No reading yet: every window is unknown" under a provider means no usable file has arrived.
+Check the writer and the rules above.

@@ -17,8 +17,9 @@ were checked by hand.
 | GitHub's project automations | Status (Done on close or merge), auto-add of items | No |
 | The Postgres writer moving | Refuses commits for about a minute; asynchronous replication can lose the last seconds of acknowledged commits | No |
 
-All of them act on GitHub as the same user, the owner: the author of a label event
-or a comment says nothing about who made it. The coordinator therefore recognises its own
+The coordinator and the owner act on GitHub as the owner's account, and worker sessions as a
+machine user with Write only (they cannot merge); labels and comments are trusted whoever puts
+them, so the author of a label event or a comment says little about who made it. The coordinator therefore recognises its own
 writes by what it recorded, and its own comments by a marker, never by the author.
 
 GitHub is eventually consistent: a read just after a write may not show it (seen with the
@@ -516,7 +517,8 @@ the renewed lease, so another worker (a second instance later, or this one after
 take the row while it is being sent. The query stays correct for several workers (`SKIP LOCKED`,
 the `NOT EXISTS` order check), so more workers can come later without a new design. A row that
 fails for good (a 4xx that is not "already done") becomes `dead`, blocks the later rows of its
-issue (order matters more than progress), and raises a notice (with an `audit_log` row `write.dead` and an error in the log).
+issue (order matters more than progress), and is recorded (an `audit_log` row `write.dead` and an
+error in the log) and shown on the status page as a failed write; no notice is sent for it.
 *Tests* (`internal/outbox`): `TestOrderFollowsCommitOrder` (a transaction that enqueued first and
 commits late is not overtaken by a later one that commits first; it fails without the row lock);
 `TestNoSendWithoutTheRowLease` (a row whose lease passed to another holder is not sent);
@@ -719,8 +721,9 @@ its outbox rows. A command comment is therefore acted on exactly once even when 
 after acting and before saving its cursor: the re-read finds the `inbox` row. If a failover loses
 that transaction, the command is handled again with the same `idem_key`s, so its GitHub effects
 are not repeated (section 3). Commands are taken only from **issue** comments without the
-coordinator's marker; comments on pull requests are never commands, because workers can comment
-on PRs.
+coordinator's marker; on pull requests only the review stage's owner commands (`/uphold`,
+`/drop`, `/spec`, `/review`, section 9) count, and only from the owner's account, because workers
+can comment on PRs.
 The poller registers handlers by kind (`issue_comment`, `pull_review`, `pull_opened`,
 `pull_merged`, `pull_closed`), with repository-qualified source IDs. It inserts no inbox row when
 that kind has no handler, except for explicit baseline exclusions. A handler receives the event
@@ -736,7 +739,9 @@ After a failover that lost that transaction, the command is handled again, again
 it is then: commands are written so that this is harmless (`/approve` twice approves once,
 `/release` of a released issue does nothing), and their replies carry the same `idem_key`.
 
-*Who can write a command.* Workers' token cannot comment on issues, but workers run as the
+*Who can write a command.* Commands count only from the owner's account. Workers' token may be
+able to comment on issues (a token with the repository role Write can; the go-live trial reports
+it), and workers run as the
 same Unix user as the owner, whose `gh` login is on that machine; the isolation rests on the dispatcher
 setting the worker token in the session's environment. A worker that deliberately used the
 owner's login could post a command. Accepted for v1 and named here decides whether workers
@@ -1117,7 +1122,8 @@ clock, ignoring checks dated more than five minutes ahead of it:
 - *failed* when its expiry has passed: the newest expiry any check reported, kept through checks
   that could not tell; or when the last two checks, both younger than `stale_after`,
   each say it does not work: logged out, or logged in with the authenticated call refused (the
-  server answered with an error). A check that could not tell (no status; the tool would not
+  server answered with an error: `works: false` with an `error` starting `RuntimeError`; any
+  other error is the check failing, not the login). A check that could not tell (no status; the tool would not
   start; a timeout) is no evidence, and one bad check alone is not a failed login;
 - *expiring* when that expiry is within `warn_before`;
 - *unknown* with no check or a stale one (the checker has stopped), or one that could not tell,
@@ -1197,7 +1203,8 @@ with a sync (`runner_syncs.worker_token_expires`, migration 0027); the dispatche
 an interactive session waits there: the runner refuses to start a Claude worker in a
 checkout that `~/.claude.json` does not trust (`runner.ClaudeTrusts`, keyed on the main
 checkout, as Claude Code keys worktrees), `coordinator go-live check` checks every checkout, and the
-notice `worker-silent-<repo>-<n>` fires when a started session shows no activity for 5 minutes
+notice `worker-silent-<repo>-<n>` (in notice names `<repo>` is `owner-name`, its `/` made `-`, and
+`<n>` the issue's number) fires when a started session shows no activity for 5 minutes
 (a dialog the runner sees gets its own notice at once).
 
 A worker's pull request that goes into conflict with its base after another merge is

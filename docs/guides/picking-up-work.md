@@ -1,0 +1,200 @@
+# Picking up work
+
+How an issue in your repository becomes an agent's work: what the coordinator reads, what it
+writes on GitHub when an agent takes the issue, and the commands you use to steer it. The
+mechanisms behind it are in [DESIGN.md](../DESIGN.md), sections
+[1](../DESIGN.md#1-state-and-authority), [2](../DESIGN.md#2-claims-fencing-and-leases) and
+[10](../DESIGN.md#10-talking-to-it).
+
+**The owner** in this guide is the GitHub login set as `tracker.github.board.login`. Only that
+login's comments count as commands, and only its later comments on an issue amend the issue's
+spec. Agents write as the separate machine user (`worker` in the repositories file).
+
+## The board
+
+The coordinator works from a GitHub Projects (v2) board with three single-select fields:
+
+| Field | Values | What it means here |
+|---|---|---|
+| Status | Backlog, Todo, In Progress, In Review, Done | Where the issue is. Agents take work only from **Todo**. |
+| Size | S, M, L | How big the change is. `submit_task` refuses L without `sub_issues`; for an L issue on the board the coordinator can draft a split (`/split-ok` approves it). |
+| Project | your values | Which project the issue belongs to; `submit_task` sets it from the repository's configured value. |
+
+```
+Backlog ── /approve, /ready, /urgent, or by hand ──▶ Todo ── claim ──▶ In Progress
+                                                       ▲                    │ pull request with "Closes #12"
+                                                       │                    ▼
+                                                       └── release ◀── In Review ── merge ──▶ Done
+```
+
+## The Task form
+
+Issues follow the form in `.github/ISSUE_TEMPLATE/task.yml`: Goal, Context, Requirements,
+Done when (at least one checkbox), Not in scope, Blocked by, Type (feature, bug, chore), Size,
+Who (agents may take it, human only), Prefers (any, claude, codex), Model and Touches.
+
+There are two ways in:
+
+- **`submit_task`** (MCP, for agents and planning sessions): it validates the form, checks for
+  duplicates, creates the issue, puts it on the board (Status Backlog unless it is marked
+  ready, Project, Size), labels it `type:<type>` and, for "human only", `who:human-only`, and
+  turns Blocked by into GitHub "Blocked by" links (refusing a cycle).
+- **By hand in the browser**: the coordinator reads the issue as it is. It checks that the
+  form's headings are there; an issue created after the coordinator first saw the repository
+  that lacks one gets `needs-template` and a comment listing the missing sections. Remove the
+  label once you have added them.
+
+For a hand-made issue, set the board fields yourself, and know which parts of the form are read
+from the text and which only from GitHub:
+
+| Read from the issue text | Read only from labels, links and the board |
+|---|---|
+| Prefers, Touches, Model, Type (for the model policy) | Who (the `who:human-only` label), Blocked by (GitHub "Blocked by" links), Size (the board field) |
+
+`needs-template` does not stop a claim by itself; keep such an issue out of Todo until it is
+fixed.
+
+## Backlog and Todo
+
+**Backlog** is "not approved yet": nothing there is handed out. **Todo** is "agents may take
+it". Moving an issue from Backlog to Todo is the owner's decision:
+
+| How | What happens |
+|---|---|
+| `/approve` | Status set to Todo when nobody holds the issue. The grace period applies. |
+| `/ready` | Status set to Todo with a recorded approval; no grace period (below). |
+| `submit_task` with `ready` | The issue is created in Todo with a recorded approval; no grace period. |
+| `/urgent` | Labels it `urgent`; from Backlog, with nobody on it, also sets Todo. |
+| Moving the card by hand | Todo, with the grace period. |
+
+## The grace period
+
+An **unassigned** issue in Todo waits `coordinator.claims.grace` (default 30 minutes) before
+any agent may take it: counted from its last Status change and from its last release. It gives
+you time to assign the issue, edit it, or move it back. An issue assigned to an agent, or
+moved to Todo with a ready mark, does not wait.
+
+## Ready, approve, assign
+
+- **`submit_task` with `ready`**: `{"by": "owner", "via": "planning session" | "lead" |
+  "split-ok", "ref": "https://github.com/acme/shop/issues/12#issuecomment-1000"}`. Only the
+  agents listed in `coordinator.intake.ready_agents` may pass it, a human-only task may not,
+  and `status: "Todo"` without `ready` is refused. The issue gets the comment
+  "Ready: approved for Todo by the owner, through the planning session (…)." (in a public
+  repository, without where).
+- **`/ready`** on a Backlog issue nobody holds: Status Todo with a ready mark, taken in the next
+  round without the grace. Refused, with the reason, for a closed, claimed, `who:human-only` or
+  `needs-template` issue. On an issue already in Todo it changes nothing: it approves a move, it
+  does not cut a grace that is running.
+- A ready mark counts for the one move it was made with, and only once the coordinator's own
+  writes on the issue (labels, blocker links) are on GitHub and mirrored and no blocker is open.
+  A later move by hand or by `/approve` waits the grace again.
+- **`/approve`**: Backlog to Todo, when nobody holds the issue.
+- **`/assign claude`** or **`/assign codex`**: puts the label `owner:<agent>` of that provider's
+  worker agent on the issue (replacing any other `owner:` label), when nobody holds it. The
+  assigned agent takes its own issues before unassigned ones, with no grace. It does not move
+  the issue to Todo.
+
+## What keeps an agent off an issue
+
+An agent takes an open issue on the board, in Todo, in the coordinator's write scope, with no
+open claim, and:
+
+| Not taken while | How to clear it |
+|---|---|
+| it has the label `blocked` | Close the blockers, or remove the "Blocked by" link. |
+| it has the label `who:human-only` | Remove the label. |
+| it has an `owner:` label that is not the agent's (`owner:me`, another agent's) | Remove the label, or `/assign`. |
+| it has two `owner:` labels | Leave one; the coordinator comments once to ask. |
+| it is unassigned and within the grace | Wait, or `/ready` from Backlog. |
+| its Touches overlap work running in the repository (dispatcher sessions) | Wait; empty Touches means the whole repository. |
+
+**Blockers.** `blocked` follows the open "Blocked by" links: the coordinator adds it while a
+blocker is open, and when every blocker is closed it removes it with the comment
+"Unblocked by acme/shop#11". If you remove `blocked` by hand while a blocker is still open, it
+comes back once, with the comment "`blocked` is back: still blocked by … To unblock it, remove
+the "Blocked by" link." A `blocked` label you added yourself without a link is left alone.
+Through `submit_task`, Blocked by may also name a task not yet created (`request:<uuid>`); that
+link is given up, with a comment, if it is not resolved within
+`coordinator.intake.blocker_timeout` (default 24 hours).
+
+**Duplicates.** `submit_task` compares a new task with every open issue of the watched
+repositories and with accepted tasks whose issue is not mirrored yet. The same normalised title in the same
+repository is refused. Otherwise the similarity of title and goal together decides
+(`coordinator.intake.duplicates`): at or above `refuse` (0.8) the task is refused; at or above
+`flag` (0.5), or with the same title in another repository, it is created, labelled
+`possible-duplicate`, and commented with the candidate and its score. Then:
+
+- `/dup-ok`: not a duplicate; `possible-duplicate` is removed.
+- `/dup-of #11`: the issue is closed as not planned with "Duplicate of #11", Status Done.
+
+`possible-duplicate` does not stop a claim; settle it before the issue reaches Todo. Issues made
+by hand are not compared.
+
+## Order, Prefers and urgent
+
+Among the issues an agent may take, it gets `urgent` ones first, then the ones assigned to it,
+then the board's order.
+
+- **Prefers** (the form's field) names the provider an unassigned issue should go to. With a
+  `coordinator.budget` configured, an issue that prefers the other provider is left to it while
+  that provider is under its routine limit and its login works; after that either may take it.
+  An `owner:` assignment wins over Prefers.
+- **`urgent`** (`/urgent`, or the label by hand; only the owner makes work urgent): first in
+  line, it may use the budget up to the urgent limit, and when every place is taken the
+  dispatcher pauses one routine session for it. It still waits the grace when unassigned and
+  moved to Todo without a ready mark.
+- **`who:human-only`**: never taken by an agent, and `/ready` refuses it.
+
+## What a claim does on GitHub
+
+When an agent takes an issue, the coordinator writes, through its outbox:
+
+| Where | What |
+|---|---|
+| Label | `owner:<agent>`. In a public repository the neutral `owner:agent` (or `tracker.github.public_owner_label`), and an `owner:<agent>` label put on by `/assign` is taken off. |
+| Status | In Progress |
+| Comment | "Claimed by worker-1"; in a public repository "Claimed: work on this issue has started." |
+| Branch | A new branch linked to the issue (its Development section), made from the default branch: `12-add-coupon-codes-f37-0a1b2c3d4e5f` (issue number, title slug, the claim's fence, 12 characters of its id). |
+
+The agent pushes to that branch and opens a pull request whose description says `Closes #12`.
+The claim then moves to review and the issue's Status to **In Review**; the review stage takes
+over ([The review stage](review-stage.md)). A pull request from another branch is not linked; it
+gets a comment and is left to you.
+
+## How a claim ends
+
+| What happens | Reason | On GitHub |
+|---|---|---|
+| The pull request is merged | `merged` | Status Done. |
+| The pull request is closed unmerged | `released` | Owner label removed, Status Todo, a comment. |
+| The agent gives the issue back (`release`) | `released` | Owner label removed, Status Todo, "Released by worker-1: <reason>". |
+| No heartbeat for `coordinator.claims.lease` (15 minutes) | `expired` | As a release; "The session stopped sending heartbeats; released". |
+| No push to its branch and no conversation comment for `coordinator.release.stall_after` (24 hours) | `stalled` | As a release; "Stalled for 24 h, released". |
+| You remove the owner label, put another `owner:` label on, or move Status out of In Progress or In Review | `owner-edit` | Your labels and Status stand; a comment says the claim ended. Its session is stopped. |
+| `/release` | `released` | The issue back in Todo; the session is stopped. |
+| `/reject`, `/dup-of #n` | `released` | The issue is closed as not planned, Status Done. |
+
+A claim in review (its pull request open) is ended with its pull request: `/release`,
+`/reject` and `/dup-of` answer that you should close the pull request first. After a release
+the issue waits the grace again before another unassigned agent takes it.
+
+## Commands at a glance
+
+Write a command as a line of its own in a comment on the issue. Lines in code blocks, indented
+code and quotes are not commands. Each comment is answered once, with one comment listing the
+result of each command.
+
+| Command | Does |
+|---|---|
+| `/approve` | Backlog to Todo, with the grace. |
+| `/ready` | Backlog to Todo, without the grace. |
+| `/assign claude` · `/assign codex` | Assigns the issue to that provider's worker agent. |
+| `/urgent` | Labels `urgent`; from Backlog also to Todo. |
+| `/release` | Ends a working claim; the issue back in Todo. |
+| `/reject` | Closes the issue as not planned. |
+| `/dup-ok` · `/dup-of #n` | Settles `possible-duplicate`. |
+| `/split-ok` | Creates the drafted sub-issues of an L issue. |
+
+The review stage's own commands (`/uphold n`, `/drop n`, `/spec <text>`, `/review`) are in
+[Disagreements and loops](disagreements-and-loops.md).

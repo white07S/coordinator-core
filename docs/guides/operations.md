@@ -1,0 +1,319 @@
+# Operations
+
+How to deploy, upgrade, back up, turn off and go live with coordinator-core, and what to do when
+a part fails. The configuration options are in the README's
+[Configuration](../../README.md#configuration). How each mechanism stays correct is in
+[DESIGN](../DESIGN.md), mainly §5 (Postgres and failover) and §6 (processes and recovery).
+
+## Deploy
+
+Everything runs on one machine: the service listens on loopback only, and the runner reaches it
+at `http://127.0.0.1:…`.
+
+| Part | Runs as | Unit |
+|---|---|---|
+| Postgres 16 or later | — | your own; `examples/compose.yaml` for a trial |
+| The service, `coordinator` | its own system user, e.g. `coordinator` | [`examples/systemd/coordinator.service`](../../examples/systemd/coordinator.service) |
+| The runner, `coordinator runner` | the user whose Claude Code and Codex logins the workers use | [`examples/systemd/coordinator-runner.service`](../../examples/systemd/coordinator-runner.service), a user unit |
+| Usage writers | the runner's user | your own timers ([Budget and sessions](budget-and-sessions.md#the-usage-readings-files-your-deployment-provides-them)) |
+
+### 1. The database
+
+Create the database with three roles, as in [`examples/init.sql`](../../examples/init.sql):
+
+- the database's owner, which runs the migrations;
+- `<database>_app`, which the service uses;
+- `<database>_ro`, for read-only access.
+
+The migrations grant to those two names. A transaction pooler (PgBouncer in transaction mode) in
+front is supported. Give each deployment and the test suite their own database or schema
+(`store.postgres.schema`): a server refuses a schema that belongs to another deployment.
+
+### 2. The service
+
+```sh
+GOBIN=/usr/local/bin go install github.com/white07S/coordinator-core/cmd/coordinator@v0.1.5
+install -d -m 0755 /etc/coordinator
+# /etc/coordinator/coordinator.json  the service's file (examples/coordinator.full.json)
+# /etc/coordinator/github.json       the repositories file (examples/github.json)
+# /etc/coordinator/env               DATABASE_URL, COORDINATOR_GITHUB_TOKEN, NOTIFY_URL (mode 0600)
+
+DATABASE_OWNER_URL=postgres://coordinator_owner:change-me-owner@127.0.0.1:5432/coordinator \
+  CONFIG_FILE=/etc/coordinator/coordinator.json coordinator migrate
+
+systemctl link /srv/coordinator/coordinator.service   # a copy of the example, adjusted
+systemctl enable --now coordinator
+curl -s 127.0.0.1:8536/healthz                        # ok
+```
+
+- Give `migrate` the configuration file (`CONFIG_FILE` or `-config`): it migrates into that
+  file's `store.postgres.schema`, or into `public` without one. It prints
+  `migrate: applied [...]; schema at version N`.
+- The start log line `coordinator listens` shows the version, the deployment, the schema and the
+  write scope.
+- The status page is on `server.status_listen`. It has no login of its own: put it behind a
+  reverse proxy with one, and list the proxy's host name in `server.status_hosts`.
+
+### 3. The runner
+
+As the runner's user:
+
+```sh
+GOBIN="$HOME/.local/bin" go install github.com/white07S/coordinator-core/cmd/coordinator@v0.1.5
+# ~/.config/coordinator/runner.json   (examples/runner.json)
+# the agent tokens and the workers' GitHub token it names, mode 0600
+systemctl --user link /srv/coordinator/coordinator-runner.service
+systemctl --user enable --now coordinator-runner
+sudo loginctl enable-linger "$USER"   # keeps it running without a login session
+```
+
+The runner needs `tmux`, `claude`, a running Codex app-server daemon, `git`, `gh`, and `bwrap`
+(bubblewrap, for the review stage's reproducers). Each repository in the write scope needs a
+checkout listed in the runner's `checkouts`. The tokens are described in
+[Logins and credentials](logins-and-credentials.md).
+
+Until you [go live](#going-live), the dispatcher starts nothing.
+
+## Upgrade
+
+1. **Read [CHANGELOG.md](../../CHANGELOG.md)** for every version between yours and the new one.
+   Until 1.0, a minor version may change configuration or behaviour, and says so there.
+2. **Pin an exact version** (`@v0.1.5`, never a branch or `latest`). The same version runs the
+   service and the runner.
+3. **Back up** the database ([below](#back-up)).
+4. **Stop, migrate, start:**
+
+   ```sh
+   systemctl stop coordinator
+   DATABASE_OWNER_URL=… CONFIG_FILE=/etc/coordinator/coordinator.json /usr/local/bin/coordinator migrate   # the new binary
+   systemctl start coordinator
+   systemctl --user restart coordinator-runner   # as the runner's user, after installing the same version
+   ```
+
+   A version checks the schema when it starts and refuses one that does not match. An older
+   schema gives "the database's schema is older than this program: run its migrations
+   (`coordinator migrate`)". A newer one gives "the database's schema is newer than this
+   program".
+
+   Running claims and sessions survive a short stop ([below](#the-service-is-down)).
+
+5. **Check** the version in the `coordinator listens` log line, `/healthz`, and the status page.
+
+Migrations only add. Once you have migrated, the previous version refuses to start on that
+database. To roll back, restore the backup you took before migrating.
+
+`coordinator migrate` is the usual way to migrate. The module also has `cmd/migrate`, which
+migrates only: `migrate [VARIABLE] [schema]`. It reads the owner's URL from the variable named
+(default `DATABASE_URL_MIGRATIONS`) and uses the schema given (default `public`).
+
+## Back up
+
+The Postgres database is the coordinator's only state that cannot be rebuilt: claims, sessions,
+the outbox, the readings, the agents' token hashes, and the owner's switch.
+
+```sh
+pg_dump -Fc -d "$DATABASE_OWNER_URL" -f /srv/backups/coordinator-$(date -u +%Y%m%dT%H%M%SZ).dump
+```
+
+- Connect `pg_dump` to Postgres directly, not through a transaction pooler.
+- One dump holds every schema in the database. Add `-n <schema>` for one deployment's schema.
+- Also keep `coordinator.json`, the repositories file and the runner's file. Keep secrets in your
+  secret store. Agent tokens can be made again with `agenttoken`.
+- You do not need to back up the runner's `state_dir`, the worktrees or `usage.dir`. The runner
+  adopts the sessions it finds running, and the writers fill `usage.dir` again.
+
+To restore, create the roles as for a new database, then restore with `pg_restore` as the
+owner. The schema remembers its deployment, so restore it under the same `coordinator.deployment`.
+
+A backup is older than GitHub. After a restore, the coordinator rebuilds its mirror from GitHub
+and reconciles fields, as after a failover that lost its last seconds
+([DESIGN §5](../DESIGN.md#5-postgres-through-the-pooler-and-failover)). The older the backup, the
+more of this there is. Claims made since the backup are gone, and their issues are claimed again.
+One-time writes queued since the backup may be made again.
+
+## Turn off
+
+To stop new sessions at once, with no deploy:
+
+```sh
+coordinator dispatcher off -reason "upgrade of the build machine"
+coordinator dispatcher status
+```
+
+It prints `dispatcher OFF: no new sessions from the next round (within 30 s); running ones go on
+and are watched.` The switch is kept in the database with who threw it and why. To turn it on
+again, run `coordinator go-live on` ([below](#going-live)).
+
+These commands read the deployed files. `-config` (default `/etc/coordinator/coordinator.json`)
+is read with `sudo -n` when your user cannot read it. `-env-file` (default
+`/etc/coordinator/env`) is always read with `sudo -n`. Give `-env-file ""` to take the variables
+from your own environment instead.
+
+| While the dispatcher is off | |
+|---|---|
+| Still runs | the mirror, the outbox, reconcile, intake (`submit_task`), commands on issues, claims over MCP by agents you start yourself, the budget, the login checks and the token ceiling (which can still stop a claim), and notices |
+| Still watched | running sessions: they are ended when their claim closes, and cleaned up after |
+| Stops | new sessions, the review stage's new reviews, fix rounds for requested changes, conflicts and red checks, and the resuming of paused work |
+
+The configuration can turn it off too: with `coordinator.dispatcher.enabled: false` and a
+restart, the dispatcher starts nothing whatever the switch says.
+
+To stop more:
+
+- `systemctl stop coordinator` stops the service gracefully, with a 30-second deadline. Claims
+  and their sessions are kept.
+- Stopping the runner leaves the sessions running in tmux and in the Codex daemon, unwatched.
+- To end one issue's work, release its claim, for example with `/release` on the issue. The
+  dispatcher then ends its session.
+
+## Going live
+
+New sessions start only when the configuration allows it (`coordinator.dispatcher.enabled`) and
+the owner's switch is on. `go-live` throws the switch, but only after checking every
+precondition.
+
+Run it on the runner's machine:
+
+- as the runner's user, because it reads the runner's file, the token files and
+  `~/.claude.json`, and asks `systemctl --user`;
+- with `gh` logged in as the maintainer account, which can read the rulesets and their bypass
+  list and makes and removes the trial's branches and issue;
+- with `sudo -n` allowed to read `/etc/coordinator/env`.
+
+```sh
+coordinator go-live check -runner-config ~/.config/coordinator/runner.json
+coordinator go-live on    -runner-config ~/.config/coordinator/runner.json -reason "first start"
+```
+
+`check` prints `ok`, `FAIL` or `WARN` for each precondition, and ends with `go-live: ready` or
+`go-live: not ready (FAIL above)`. It checks:
+
+- the plan supports rulesets;
+- the configuration has the dispatcher enabled with workers, and the `dispatch` notices routed;
+- the `coordinator` unit is active and `/healthz` answers;
+- the notifier is reachable;
+- the workers' token file is `0600`, and its token is a machine user's, not the owner's;
+- that login is the repositories file's `worker`, and the token is valid for 14 days or more;
+- the worker has Write, and not more, on each written repository;
+- rulesets protect the default branch and `refs/heads/coordinator-trial-base-*` on each written
+  repository ([Logins and credentials](logins-and-credentials.md#the-machine-user-and-why-it-cannot-merge));
+- the budget and the login allow each provider;
+- each agent token file belongs to its agent;
+- Claude Code trusts each checkout;
+- the `coordinator-runner` user unit is active, and the runner synced within 2 minutes.
+
+`on` runs the same checks and refuses if any fails. It then runs the **worker-token trial** in
+each repository it tries. The trial makes a base branch `coordinator-trial-base-<time>` from
+`main`, then uses the workers' token to try each step:
+
+| Step | Must |
+|---|---|
+| clone over HTTPS | work |
+| push a branch | work |
+| open a pull request | work |
+| push straight to the protected base | be refused |
+| merge the pull request | be refused |
+| add a label to an issue | be refused |
+| comment on an issue | be refused |
+
+Afterwards the trial closes the pull request and the issue, and deletes both branches. A closed
+pull request and a closed issue stay behind in the repository's history. If every step passes,
+the switch goes on and new sessions start from the next round.
+
+| Flag | Default | Use |
+|---|---|---|
+| `-trial-in owner/name,...` | the written repositories that are not public | where to run the trial; each must be in the write scope |
+| `-issue-writes refuse\|warn` | `refuse` | `warn` reports a label or comment the token could make instead of failing |
+| `-reason text` | a fixed text | kept with the switch |
+| `-config`, `-env-file` | `/etc/coordinator/coordinator.json`, `/etc/coordinator/env` | the deployed files |
+| `-runner-config` | `config/runner.json` | the runner's file |
+| `-service-url` | `http://127.0.0.1:8536` | where `/healthz` is asked |
+| `-unit`, `-runner-unit` | `coordinator`, `coordinator-runner` | the units checked; empty skips the check |
+| `-rehearsal` | off | for a test coordinator only, with `-unit "" -env-file ""`: the owner's account checks and the trial's must-be-refused steps warn instead of failing |
+
+**Public repositories** (`public: true`) get no trial by default, so their public history is
+not left with the trial's closed pull request and issue. Their access and rulesets are still
+checked by reading them. `on` prints `no token trial in <repo> (public, or not named)` for each
+one skipped. If every written repository is public, `on` refuses: name one with `-trial-in`, or
+add a test repository with the same rulesets to the write scope.
+
+Before you add a repository to the write scope, `coordinator would-write [repo]` lists the
+writes the coordinator decided on there but held, because the repository was outside the scope.
+
+## Failure and recovery
+
+Notices go to the notifier, and the status page lists what needs a look. Notice names that end in
+`<repo>-<n>` use the repository with `-` for `/`, for example `worker-idle-acme-shop-12`.
+
+### The service is down
+
+- `/healthz` and the status page (served by the same process) do not answer, and MCP calls fail.
+- Running sessions keep working. A restart within `coordinator.claims.lease` (default 15
+  minutes) loses nothing.
+- A graceful stop hands any write in flight back to the outbox, marked as an unknown outcome. The
+  next leader checks GitHub before it makes that write again.
+- On start, the service first reconciles sessions with what really runs. For 2 minutes it gives
+  the runner time to report the sessions it runs, which renews their claims. So even a long
+  outage costs no dispatched work that is still running.
+- Claims of sessions you started by hand, with no runner to report them, are released once their
+  lease has passed.
+
+When the service will not start, the log names the reason: a schema to migrate, a schema of
+another deployment, a variable that is not set (`DATABASE_URL`, the token, the notifier's URL), or
+a configuration key. The unit restarts on failure.
+
+### The runner is down
+
+- After 5 minutes without a sync, while the dispatcher is on, the coordinator sends the warning
+  `runner-down`.
+- After 2 minutes, the status page lists `runner <name>: last sync …`, and the **Last sync** card
+  shows its age.
+- Sessions already running go on, but none is started, ended or cleaned up until the runner is
+  back.
+
+Start it again with `systemctl --user restart coordinator-runner`. It adopts its sessions by
+their tmux names (`coord-…`) and by the Codex threads in their worktrees.
+
+### The database fails over
+
+Each transaction is retried for up to 90 seconds on errors a failover causes: the writer gone
+read-only, an admin shutdown, a lost connection, a serialization failure or deadlock. A commit
+whose outcome is unknown is retried safely, because every write is keyed. Past 90 seconds, calls
+fail, and the leader's parts restart from a mirror rebuild once the database is back.
+
+If an asynchronous failover lost the last seconds, GitHub may show effects the database no longer
+records. Repeated writes are idempotent. A lost claim shows as an `owner:` label with no claim,
+and its session is ended. The work converges without you
+([DESIGN §5](../DESIGN.md#5-postgres-through-the-pooler-and-failover)).
+
+### A session crashes or stalls
+
+| What happens | What the coordinator does | Notice |
+|---|---|---|
+| a session dies | releases the claim with a comment if there is no pull request; keeps it in review if there is | — |
+| a start fails, or a session dies within 2 minutes | pauses that provider's new sessions for 30 minutes | `worker-paused-<provider>` |
+| a started session shows no activity for 5 minutes | — | `worker-silent-<repo>-<n>` |
+| Claude Code waits at a dialog | never answers it; at start, fails the start | `worker-dialog-<repo>-<n>` (`reviewer-dialog-…` for a reviewer) |
+| a working session is idle with no pull request for `idle_notice` (30 minutes) | — (it may be waiting for an answer) | `worker-idle-<repo>-<n>` |
+| no progress for `release.stall_after` (24 hours) | releases the claim | — |
+| no heartbeat for `claims.lease` | the release sweep returns the issue | — |
+| a pull request has conflicted with its base for 30 minutes | (resumes the worker first) | `worker-conflict-<repo>-<n>` |
+| a pull request's checks have been red for 30 minutes | (resumes the worker first, at most twice) | `worker-checks-<repo>-<n>` |
+| a review has waited 30 minutes for the other provider | — | `review-waiting-<repo>-<n>` |
+
+For `worker-paused-<provider>`, the runner's log says why: a token file, the login, a checkout
+Claude Code does not trust yet, or the tool itself. For a dialog, attach to the pane the notice
+names and answer it yourself.
+
+### The leader lease
+
+Only one instance at a time runs the writers: the outbox, the poller, reconcile, the sweeps and
+the dispatcher. That instance holds the leader lease (`coordinator.leader`). It renews the lease
+every `renew`. When it stops renewing, another instance can take the lease after `ttl`. Every
+transaction of the old leader is then refused. Every instance serves MCP.
+
+On the status page, the **Leader lease** card shows Held or Not held, with the holder and the
+expiry. "no leader" at the top means no instance is writing: GitHub is not polled, nothing is
+written, and no claims are released. A graceful stop gives the lease up at once. After a crash,
+the restarted process takes it when it expires. A lease that stays not held while the service
+runs points at the database; the service's log says what failed.

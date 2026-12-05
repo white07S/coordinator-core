@@ -1,0 +1,117 @@
+# Disagreements and loops
+
+What happens after a review asks for changes: how the worker answers, how a disagreement
+between the worker and the reviewer is settled, how the coordinator stops a review loop that is
+going nowhere, and what you do then. It follows [The review stage](review-stage.md); the
+mechanism is in [DESIGN.md, section 9](../DESIGN.md#9-the-dispatcher) ("Disputes (case 1)" and
+"Loops (case 2)").
+
+Commands here are the owner's (the login in `tracker.github.board.login`), written as a line of
+their own in a comment on the pull request or on its issue. On a pull request only these four are
+commands: `/uphold n`, `/drop n`, `/spec <text>` and `/review`.
+
+## How the worker answers
+
+After a review with changes, the same worker is started again in its worktree. It answers every
+open blocking finding with the MCP tool `answer_findings`, once per round (a later answer
+replaces the earlier one):
+
+| Answer | Must give |
+|---|---|
+| `fixed` | The commit that fixes it. |
+| `disputed` | The reason, and the evidence: a test, a command and its output, or the SPEC or RULE line that says otherwise. |
+
+Only the claim's current holder may answer, only open blocking findings, and a finding that has
+been decided cannot be disputed again: the worker must fix it. Notes are never answered; they
+never block.
+
+"Fixed" is a claim, not a decision: the next round's reviewer looks at the new head and either
+closes the finding (it does not list it again) or keeps it open.
+
+## How a dispute is settled
+
+Each disputed finding is settled once, before the next round, and the decision is final for the
+pull request. While a dispute is pending, no new round is queued.
+
+```
+disputed ──▶ has a reproducer? ── yes ──▶ run it in a sandbox on the head ──▶ a test fails:  upheld
+                 │                                    │                      tests pass:     dropped
+                 no                                   └── anything else ──┐
+                 ▼                                                         ▼
+           one arbiter of the reviewer's provider ──▶ upheld · dropped · spec_unclear (to the owner)
+```
+
+- **The reviewer's reproducer.** The runner runs the finding's test command on the pull
+  request's current head, in a fresh worktree, in a sandbox (no network, no shell). If a test
+  fails, the finding is **upheld**; if tests ran and none failed, it is **dropped**. A build
+  that breaks, a missing tool or no matching test decides nothing, and the arbiter takes the
+  finding.
+- **One arbiter.** A finding proved by a SPEC or RULE quote, or whose reproducer decided nothing,
+  goes to one fresh session of the reviewer's provider, at most one per finding. Its prompt is
+  [`prompts/arbiter.txt`](../../prompts/arbiter.txt); it sees only the SPEC, the diff, the RULES,
+  the finding and the dispute, and answers `upheld`, `dropped` or `spec_unclear`.
+- **The owner.** When the arbiter answers `spec_unclear`, its sessions end three times without
+  an answer, or the worker disputes a finding again after its one arbitration, you get one
+  comment on the pull request naming the finding and the commands to decide it.
+
+After a decision, if blocking findings are left, nothing waits for you and the loop is not
+stopped, the worker is started again to fix them. If none is left, `changes-requested` comes off the issue and `review:clean`
+goes on the pull request (only when the review stage itself had asked for the changes).
+
+## Settled findings are never raised again
+
+A finding that is fixed, dropped or decided is **settled**. From round 2 the reviewer gets the
+settled findings under "SETTLED (never raise again)", and the coordinator refuses a review that
+names a settled finding by its number or raises it again with the same file, proof and claim
+(compared as lower-case words, so case and punctuation do not matter). The reviewer's prompt also
+forbids asking to undo a change that an upheld finding required.
+
+## The loop and when it stops
+
+A pull request has at most 3 review rounds. Each time a round's review is posted, the
+coordinator checks four things; any one of them stops the loop:
+
+| Detector | Trips when |
+|---|---|
+| `repetition` | A finding the worker answered `fixed` is still open. |
+| `oscillation` | A new blocking finding is within 5 lines of one fixed in an earlier round, in the same file: a fix undone, or asked to be undone. |
+| `no progress` | A round from the second on closes none of the open findings. |
+| Rounds | The 3rd round still has blocking findings open ("the review loop reached its 3 rounds with findings still open"). |
+
+When the loop stops:
+
+- the posted review is headed **Stopped for the owner**, with the reason;
+- the pull request gets `review:stuck`;
+- the notice `review-stuck-<owner>-<repo>-<issue>` fires (for example
+  `review-stuck-acme-shop-12`);
+- one comment lists each open finding with its proof, the worker's answer and evidence, and any
+  decision with its reason;
+- no changes are requested and no further rounds run until you act.
+
+## Your commands
+
+| Command | Effect |
+|---|---|
+| `/uphold 3` | F3 stands until it is fixed. Final for this pull request. |
+| `/drop 3` | F3 is dropped and never raised again. Final, also over an earlier `upheld`. |
+| `/spec <text>` | Amends the issue for this pull request: every later SPEC, for the reviewer and the arbiter, carries the text, wherever you wrote it. Findings waiting for you are open again with their dispute ended: the worker fixes them, or disputes them against the amended spec. |
+| `/review` | Only on a stopped loop: lifts the stop, removes `review:stuck` and allows one more round. With blocking findings open, the worker is asked for a new head, which that round reviews. |
+
+`/uphold` and `/drop` take `3` or `F3`, and apply only to blocking findings that are not yet
+fixed or dropped. Your decision always wins: a reproducer or arbiter result that arrives later
+does not override it.
+
+## What to do
+
+| You see | Do |
+|---|---|
+| A comment that a finding needs your decision (`spec_unclear`, an arbiter that could not decide, a second dispute) | Read the finding and the worker's evidence. `/uphold n` if the code must change, `/drop n` if not, or `/spec <text>` when the issue was the problem and you want the work to follow the clarified spec. |
+| `review:stuck` with `repetition` | The worker says it fixed something the reviewer still sees. Check the finding's proof against the head; `/uphold n` (and `/review`) or `/drop n`. |
+| `review:stuck` with `oscillation` | Reviewer and worker are undoing each other. Decide which way the code should go: `/drop n` the finding you disagree with, or `/spec <text>` to say what is wanted; then `/review`. |
+| `review:stuck` with `no progress` | The worker could not close any finding. Decide each open one, or `/spec <text>` if the spec asks for something unclear; then `/review`. If the issue is too big, close the pull request and split the issue. |
+| `review:stuck` after 3 rounds | Decide what is left; `/review` grants one more round. |
+| Every open finding dropped by you | Run `coordinator review-gate`: it can pass on the current head without another round. |
+| You want the work done differently altogether | Put `changes-requested` on the issue and say what you want in a comment, or close the pull request (its claim is released and the issue goes back to Todo). |
+
+To have a head reviewed afresh rather than continue the loop (new rules, a stronger model), use
+`coordinator review-again <repo> <pull> [all]` ([The review stage](review-stage.md#reviewing-again)).

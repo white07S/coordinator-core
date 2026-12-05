@@ -58,6 +58,58 @@ repositories. The status page is then at
 `other`; printed once, only its hash is kept). `examples/coordinator.json` is the smallest file
 that runs; `examples/coordinator.full.json` has every section (budget, notices, the dispatcher).
 
+## How it works
+
+An issue's life, with the parts that move it:
+
+```
+ intake            board             dispatcher             worker session
+ Task form   ─▶  Backlog ─▶ Todo  ─▶  claim (fenced,    ─▶  in its own worktree,
+ submit_task     (ready, grace,       leased) for a         branch, pull request
+ duplicate check  blockers)           worker agent
+                                                                  │
+   Done  ◀─  maintainer merges  ◀─  merge gate  ◀─  review by the other provider
+             (an admin; never      (green checks,   (blocking findings with proof;
+              a worker)             clean review)    fix rounds, disputes, limits)
+```
+
+**The mirror and the outbox.** The coordinator reads the issues, pull requests and board of
+the repositories you name into Postgres, and writes to GitHub only through an outbox: each
+label, Status, comment or link once, retried, and never outside the write scope you configure.
+See [docs/DESIGN.md](docs/DESIGN.md) for how.
+
+**Picking up work.** Issues enter through the Task form or `submit_task` (with a duplicate
+check), wait in Backlog until a maintainer marks them ready, and are handed out from Todo after a
+grace period, never while blocked or meant for a human. → [Picking up work](docs/guides/picking-up-work.md)
+
+**Claims and sessions.** A claim is fenced and leased: one agent per issue, and a stalled one
+gives its issue back. With the dispatcher on, the runner starts a worker session per claim, in
+its own worktree, as a GitHub machine user that can push and open pull requests but cannot merge.
+→ [Logins and credentials](docs/guides/logins-and-credentials.md)
+
+**Budget.** Sessions start only within each provider's usage limits (routine and urgent work have
+their own), within places per repository and a machine cap, and a session that passes its token
+ceiling is wrapped up. → [Budget and sessions](docs/guides/budget-and-sessions.md)
+
+**Review.** Every worker pull request is reviewed by the other provider, read-only, from the
+issue's spec and the diff. Blocking findings need proof; the worker fixes or disputes them, and
+a dispute is settled by a reproducer or one arbiter. A maintainer merges only after the merge
+gate passes. → [The review stage](docs/guides/review-stage.md),
+[Disagreements and loops](docs/guides/disagreements-and-loops.md)
+
+**When a pull request needs the worker again.** Requested changes, a conflict with the base, or
+checks that fail after the worker ended bring the same worker back to its branch; a change to
+`.github/workflows` is handed to a maintainer. → [Hand-offs, conflicts and failed
+checks](docs/guides/handoffs-conflicts-checks.md)
+
+**Talking to it.** Maintainers steer with comments on issues and pull requests (`/ready`,
+`/assign`, `/release`, `/review`, …), and the coordinator sends notices for what needs a person.
+→ [Commands and notices](docs/guides/commands-and-notices.md)
+
+**Running it.** → [Operations](docs/guides/operations.md) (deploy, upgrade, back up, go live,
+turn off, recover) and [Security model](docs/guides/security-model.md) (what isolates sessions,
+and the known limits).
+
 ## Configuration
 
 The service reads one JSON file: `-config`, else the file `CONFIG_FILE` names, else
@@ -203,6 +255,11 @@ variable, and `WEB_DIR` to serve the status page from a folder instead of the on
 program.
 
 ## Deployment
+
+The service and the runner run on one machine (the service listens on loopback only, and the
+runner reaches it there). `coordinator go-live` and `coordinator dispatcher` read the service's
+settings file with `sudo -n`, and the go-live trial uses `gh` logged in as a maintainer: run them
+as the runner's user. [Operations](docs/guides/operations.md) has the details.
 
 - **Database:** Postgres 16 or later, with the database's owner role for the migrations, and an app
   role and a read-only role named `<database>_app` and `<database>_ro` (the migrations grant to

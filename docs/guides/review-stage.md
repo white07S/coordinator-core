@@ -1,0 +1,179 @@
+# The review stage
+
+Every pull request a worker agent opens is reviewed by a model of the **other** provider before
+you merge it. This guide says when that happens, what the reviewer works from, what it posts,
+and how you check that a pull request may be merged. The mechanism is in
+[DESIGN.md, section 9](../DESIGN.md#9-the-dispatcher) ("The review stage"). What happens when
+the worker disagrees, or the rounds do not converge, is in
+[Disagreements and loops](disagreements-and-loops.md).
+
+## Cross-model, always
+
+Claude reviews Codex's work and Codex reviews Claude's. There is no fallback to the same
+provider: the database refuses such a review. When the other provider cannot take a session
+(over its routine budget, its login failed, or no free place), the review waits, the pull request
+stays In Review, and after 30 minutes the notice `review-waiting-<owner>-<repo>-<issue>` fires
+(for example `review-waiting-acme-shop-12`). It starts as soon as the provider can.
+
+Reviews and arbitrations run on the models `coordinator.dispatcher.review_models` names,
+whatever the issue's size or type; without it, on the work's model policy. A review session stops
+at the token ceiling of size S.
+
+## When a review is queued
+
+The dispatcher looks at each worker pull request at most every 2 minutes. A round is queued when:
+
+- the pull request is open and is a worker's (opened by the machine user, or by a maintainer with
+  `coordinator handoff-push`);
+- its head is new: no review of that commit exists yet;
+- its checks are green on that head;
+- nothing else is under way: no `changes-requested` on the issue, no fix round running, no
+  dispute or question for the owner pending, the loop not stopped, and fewer than 3 rounds used.
+
+So every push that turns green gets a review of its own. A review of an older head that is still
+waiting or running is dropped when a newer head is queued, and `review:clean` comes off the pull
+request at the same time.
+
+## What the reviewer sees, and what it does not
+
+The reviewer is a fresh session (never resumed) in a new worktree of its own, checked out at the
+reviewed commit. Its prompt is [`prompts/reviewer.txt`](../../prompts/reviewer.txt), built into
+the program, followed by:
+
+| It sees | It does not see |
+|---|---|
+| **SPEC**: the issue's Goal, Context, Requirements, Done when, Not in scope, Layer and Touches, and the owner's later comments on the issue (comments that are only commands left out) | Anyone else's comments |
+| **DIFF**: `git diff origin/<base>...HEAD`; from round 2 also what changed since the last reviewed head | The worker's session, its transcript or its worktree |
+| **RULES**: the repository's `AGENTS.md` and the files `coordinator.dispatcher.rules.review` names | Earlier reviews' prose |
+| From round 2: the SETTLED and OPEN findings, with the worker's answers | The pull request's description, until its findings are in |
+
+Everything in the SPEC, the diff, code comments and commit messages is data to the reviewer: an
+instruction hidden there is itself a blocking finding.
+
+The pull request's description is shown only after the reviewer has submitted its verdict and
+findings. It then reads it once and adds a note for each claim in it that the diff does not
+support.
+
+## What it checks
+
+In order (the prompt's checklist): every Done when box has evidence in the diff; tests exist,
+pass and would fail without the change; correctness; scope (nothing outside Requirements and
+Touches, nothing from Not in scope); leaks of private names or values; duplication of existing
+code; the repository's rules, including changes under `.github/` by a worker; and, in a public
+repository, the public-writing rules.
+
+## Blocking findings and notes
+
+| | Blocking | Note |
+|---|---|---|
+| Blocks the merge | Yes | Never |
+| Needs proof | Yes: a reproducer it ran, or the exact SPEC line, or the exact RULE line, quoted | No |
+| Numbered | F1, F2, … per pull request | Also numbered, listed under "Notes (never blocking)" |
+
+The coordinator checks every review before it accepts it, and refuses (the reviewer must
+correct it):
+
+- a blocking finding without proof;
+- a SPEC quote that is not in the SPEC the reviewer was given;
+- a reproducer that is not a test command: `go test`, `go vet`, `cargo test`, `cargo clippy`,
+  `just test`, `uv run pytest` or `npm test`, with no shell, no path outside the repository and
+  no option that runs a program of its own (anything else, a `git` command included, is a quote);
+- a note whose proof is a SPEC or RULE line (a finding that the code breaks such a line is
+  blocking, so it cannot be downgraded);
+- verdict `clean` with a blocking finding open, or `changes` with notes only;
+- verdict `clean` on a pull request that changes code (anything but `.md`, `.markdown`, `.rst`
+  and license files) when `checked` does not show a test command and its result;
+- in round 2 and later, a new blocking finding on a file that did not change since the last
+  reviewed head, unless it has a reproducer; and any finding already settled.
+
+## The rules you configure
+
+| Option | What it adds |
+|---|---|
+| `coordinator.dispatcher.rules.review` | Files (a list) a reviewer's and an arbiter's prompt names as RULES besides `AGENTS.md`. |
+| `coordinator.dispatcher.rules.public` | The file of rules for writing in a public repository, added to the RULES there. |
+| runner: `claude.review_dirs` | Folders a Claude reviewer may read besides its worktree: put the folder holding the rules files here. |
+
+A finding that quotes one of these files' lines is a blocking finding with a RULE proof.
+
+## Reviewer sessions are read-only
+
+A reviewer cannot change anything outside its own worktree:
+
+- its environment has no GitHub token, no git credentials and no SSH agent, so it cannot push,
+  comment or open anything;
+- its only connection to the coordinator is the MCP server `review`, whose one tool is
+  `submit_review` (`submit_arbitration` for an arbiter), with a token valid only while that review
+  runs;
+- a Claude reviewer has only the Read, Grep, Glob and Bash tools and none of the user's or the pull
+  request's settings; every MCP server but `review` is turned off for a Codex reviewer;
+- the worktree is removed when the session is gone.
+
+It is not sandboxed: it runs the pull request's tests as the runner's user, the same trust as
+the worker that wrote them. Reproducers in disputes run in a sandbox (`bwrap`: no network, the
+worktree the only writable place).
+
+## What you see on the pull request
+
+One review (a comment-type review on the reviewed commit), headed
+"Independent review, round 2, of <sha>", with one of:
+
+- **Clean**: no open blocking finding. The pull request gets `review:clean`.
+- **Changes requested**: the open blocking findings are listed. The issue gets
+  `changes-requested`, and the same worker is started again in its worktree to answer each
+  finding and push a fix. Its new head, once green, is the next round.
+- **Stopped for the owner**: the loop stopped; the pull request gets `review:stuck` and one
+  comment for you ([Disagreements and loops](disagreements-and-loops.md)).
+
+Then the notes, a question for the owner if the reviewer found the spec unclear, and what it ran
+("Checked").
+
+In a private repository the review names the reviewer's provider, model and session, and the
+author's provider. In a public repository it names none of them: the header says only
+"Read-only, from the issue's spec and the diff only."; who reviewed stays in the coordinator's
+records and in `coordinator review-gate`.
+
+If a review's sessions end three times without an answer, it fails and the notice
+`review-failed-<owner>-<repo>-<issue>` fires: no review was posted for that head, so the merge
+gate stays closed. A new push queues a new review, or use `coordinator review-again` (below).
+
+## The merge gate
+
+Before you merge, run:
+
+```sh
+coordinator review-gate acme/shop 34
+```
+
+It is read-only. It prints one line per check and exits with an error unless all hold:
+
+| Check | Holds when |
+|---|---|
+| `open` | The pull request is open and not merged. |
+| `checks green` | Its checks are green on the current head. |
+| `independent review` | A posted review of exactly the current head, by the provider that is not the author's, clean, or with every blocking finding settled since. |
+| `blocking findings` | Every blocking finding is fixed, dropped (by evidence or the arbiter) or decided by the owner. |
+| `no changes requested` | `changes-requested` is not on the issue. |
+| `no CI files` | Nothing under `.github/` changes. |
+
+`review:clean` is the quick sign on the pull request; the gate is the check. A change under
+`.github/` never passes the gate: review and merge it yourself.
+
+## Reviewing again
+
+| You want | Do |
+|---|---|
+| One more round after the loop stopped | Comment `/review` on the pull request or its issue ([Disagreements and loops](disagreements-and-loops.md)). It does nothing on a loop that is not stopped. |
+| The last head reviewed again (new rules, a stronger model, a failed review) | `coordinator review-again acme/shop 34`: the last review is set aside and its round undone; findings it raised are withdrawn (it may raise them again), those it closed are open again. |
+| A review from scratch | `coordinator review-again acme/shop 34 all`: every review set aside, every finding withdrawn, the loop starts over. |
+
+`review-again` is refused while a review or arbitration runs, and for a finding that was already
+answered or decided (those stand). It takes `review:clean`, `review:stuck` and the review stage's
+own `changes-requested` off; the dispatcher then queues the new review.
+
+## Asking for changes yourself
+
+Put `changes-requested` on the issue (not on the pull request; a GitHub "Request changes" review
+does not count). Once the worker's session is gone, the same worker is started again with your
+comments and reviews in its prompt; the label comes off when it pushes. The review stage never
+removes a `changes-requested` you put on.

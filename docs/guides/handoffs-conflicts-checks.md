@@ -1,0 +1,215 @@
+# Hand-offs, conflicts and failed checks
+
+Once a worker opens its pull request, its claim is **in review** and its session ends after
+`coordinator.dispatcher.end_after` of idleness (5 minutes by default). The worktree and branch
+stay. Four things can still bring the same worker back to the claim, or need you:
+
+| Situation | What triggers it | What the coordinator does | Notice | Status page |
+|---|---|---|---|---|
+| Workflow hand-off | the worker's commit changes `.github/workflows/` | the worker calls `handoff_push`; you push it | `worker-handoff-<repo>-<issue>`, at once | `Push (maintainer)` |
+| Changes requested | the label `changes-requested` on the issue | a fix round: the same worker, with the owner's review | none of its own | `Fixing #<pull>` |
+| Conflict with the base | GitHub reports the pull request as conflicting | a conflict round | `worker-conflict-<repo>-<issue>`, after 30 minutes | `Conflict #<pull>`, `Resolving #<pull>` |
+| Failed checks | the checks on the branch's head fail | a checks round, at most 2 per claim | `worker-checks-<repo>-<issue>`, after 30 minutes | `Checks red #<pull>`, `Fixing checks #<pull>` |
+
+In an incident name, `<repo>` is `owner/name` with the `/` replaced by `-`, and `<issue>` is the
+issue's number, not the pull request's: `worker-conflict-acme-shop-12` is about issue
+`acme/shop#12`. Every notice is described in [Commands and notices](commands-and-notices.md).
+
+Rounds start only while the dispatcher starts sessions: `coordinator.dispatcher.enabled` is
+`true` **and** the run-time switch is on (`coordinator go-live on`; `coordinator dispatcher off`
+turns it off). With the dispatcher off, the coordinator still looks for conflicts and failed
+checks and still sends the notices, so a stopped dispatcher does not hide a broken pull request.
+
+A round is an ordinary worker session: it needs a free place in its repository
+(`tracker.github.workers`, `coordinator.dispatcher.max_sessions`) and its provider's routine
+budget, like any other work. The mechanism, with its tests, is in
+[DESIGN.md §9](../DESIGN.md#9-the-dispatcher).
+
+## The workflow-file hand-off
+
+The workers' GitHub token has no `workflow` scope, so GitHub refuses a push that changes a file
+under `.github/workflows/`. Instead of failing, the worker hands the commit to a maintainer.
+
+**What the worker does.** It commits, does not push, and calls the MCP tool `handoff_push` with
+its `claim_id`, `fence`, a `request_id`, the full 40-character `commit` sha of its branch's head,
+and the `files` its branch changes (`git diff --no-renames --name-only`). The call is refused:
+
+- when none of the files is under `.github/workflows/` (the worker pushes those itself);
+- on a stale fence, or for a claim handed off already;
+- while a pull request from the branch is open (yours would be a second one; the worker says in
+  its own pull request that its last commit waits for a push).
+
+**What the coordinator does.** The claim goes to review with no lease and no pull request, and
+keeps the commit. The issue gets a comment and Status In Review. The session ends like a review
+claim's; the worktree and the branch stay. The notice `worker-handoff-<repo>-<issue>` fires at
+once and lasts until the pull request is open.
+
+**What you do.** Read the commit first: a workflow runs in CI with the repository's secrets, and
+the command below checks where the commit is, not what it does. Then, on the runner's machine, in
+the directory where the runner's file is at `config/runner.json` (the command reads the checkout's
+path from it) and with the service's configuration (`-config`, or `CONFIG_FILE`):
+
+```sh
+coordinator handoff-push acme/shop 12
+```
+
+It checks in git that the local branch in the runner's checkout is at the handed-off commit,
+fetches `origin`, and checks that the commit changes something under `.github/workflows/` against
+the default branch (`origin/HEAD`). It then pushes exactly that commit to the branch, with your
+git credentials, and opens the pull request with `gh`: `Closes #12`, an `Agent: <worker>` line
+(left out in a public repository), a line saying that a maintainer pushed it, and the list of
+commits. It prints the pull request's URL.
+
+From there the claim goes on as usual: the pull request is paired with the claim by its branch,
+the review stage reviews it as a worker's, and the notice ends. `coordinator review-gate` always
+reports its check "no CI files" as failed for such a pull request, since it changes `.github/`:
+merging it is your decision.
+
+**When it fails.**
+
+| Message | Meaning |
+|---|---|
+| `has no commit waiting for a maintainer's push` | no open claim of that issue is handed off (or its pull request is open already) |
+| `the runner has no checkout of acme/shop` | the runner's `checkouts` does not name the repository |
+| `the branch … is at …, not at the handed-off commit …` | the branch moved after the hand-off: ask the worker, or push by hand |
+| `… changes nothing under .github/workflows/ …` | nothing to hand off: the worker can push it itself |
+
+To drop the work instead, `/release`, `/reject` or `/dup-of #n` on the issue end a handed-off
+claim as they end a working one (it has no pull request to close).
+
+**Not covered:** a fix, conflict or checks round whose commit touches `.github/workflows/`. Its
+push fails, and the round is abandoned like any other that does not push.
+
+## Changes requested
+
+A claim in review whose issue carries the label `changes-requested` gets the same worker agent
+again. The label is yours to put on; the review stage also puts it on when its review asks for
+changes ([The review stage](review-stage.md)). A pull request review with "Request changes" does
+not count: only the label does. A label already on the issue when the claim enters review counts;
+one put on a claim that has no pull request yet does nothing.
+
+A round starts when the claim is in the write scope, its pull request is known, its session is
+gone, no other round runs on it, and no removal of the label is still on its way to GitHub. The
+dispatcher then starts a new session of the same agent, moves the claim to it with a new fence,
+and starts it in the same worktree on the same branch. Its prompt holds the owner's review only:
+the owner's review summaries, comments on lines and in the conversation, the newest whole within
+12 kB, and the `gh` commands to read the rest. Anyone else's comments are left out, since anyone
+who can comment could otherwise write a worker's instructions. The worker answers the review
+stage's numbered findings with the MCP tool `answer_findings`.
+
+**How a round ends.**
+
+- **Pushed:** when a commit made after the session started is the branch's head, the coordinator
+  removes `changes-requested`. This happens with the dispatcher off too.
+- **Abandoned:** the session ended without that push (or its start failed). The label stays.
+  Another round starts only when GitHub's label events show the label put on again after the
+  round ended: take it off and put it on again.
+- **Ceiling:** with `coordinator.ceiling` set, a fix round has its own token ceiling for the
+  issue's size, counted from when it began. At it, the session is ended with a comment and the
+  claim stays in review.
+
+There is no notice for a waiting fix round; the review stage's notices (`review-stuck-…`) cover a
+review loop that stopped. The status page shows `Fixing #<pull>` while a round runs, and
+`Review #<pull>` otherwise.
+
+## Conflicts with the base
+
+When another merge puts a worker's pull request in conflict with its base, the worker is resumed
+to resolve it, with no label.
+
+**Detection.** For each open claim in review whose session is gone and that no round is fixing,
+the dispatcher asks GitHub at most every 5 minutes. A `mergeable_state` of `dirty` is a conflict;
+`unknown` (GitHub computes it lazily) waits for the next check. The coordinator records when the
+conflict was first seen.
+
+**The round.** The same agent, its worktree and branch, with a prompt to read the pull request's
+base branch (never assuming `main`), merge it in, resolve each conflict keeping both sides'
+intent, build and test, and push. It never rebases or force-pushes. A conflict round starts only:
+
+- when no changes are requested (that round goes first, and its prompt also says to merge the
+  base when the pull request conflicts);
+- when GitHub has said `dirty` since the last push of any round;
+- for a conflict first seen after the last conflict round ended, so a round that did not resolve
+  it does not loop;
+- while the pull request's independent review is not running.
+
+The round ends when the branch moves (GitHub is then asked again at once) or when its session
+ends without that (abandoned).
+
+**The notice.** `worker-conflict-<repo>-<issue>` fires when the conflict has lasted 30 minutes and
+no round's session is running: the dispatcher is off, there is no budget, or a round ended
+without resolving it. It ends when the conflict is gone or the pull request is closed or merged.
+Resolve it on the branch by hand (merge the base, push), or close the pull request.
+
+The status page shows `Conflict #<pull>` while it waits and `Resolving #<pull>` while a round
+runs.
+
+## Checks that fail after the worker ended
+
+The review stage waits for green checks, so a pull request whose checks fail after its session
+ended (a test that fails only on CI, a check added on the base) would otherwise never move.
+
+**Detection.** For each open claim in review whose session is gone and that no round is fixing,
+the dispatcher reads the checks of the branch's head at most every 5 minutes and records when it
+first saw red on that head. A new head is new evidence. A rerun on the same head (pending) keeps
+the record, so a flapping check neither earns another round nor restarts the notice's clock.
+Green clears it, and so does every push of any round.
+
+**The round.** The same agent, its worktree and branch, with the failed checks as GitHub reports
+them, given as data: at most 10, each name and title on one line, links only as https, a summary
+cut to 12 lines, about 8 kB in all. The worker reads the logs and finds the cause. If its change
+causes it, it fixes it (a test that depends on its environment is made independent of it, never
+weaker) and pushes; if not (a flaky job, a broken base), it changes nothing and says why.
+
+A checks round starts only when no changes are requested, no conflict is on record, the red was
+first seen after the last checks round ended, and the pull request's independent review is not
+running. Just before it starts, it reads again that the pull request is open and that its head
+is the red one and still failing. **A claim gets at most 2 checks rounds**; a round whose session
+never started gives its turn back. The round ends when the branch moves (the checks are read
+again at once, on the new head) or when its session ends without that.
+
+**The notice.** `worker-checks-<repo>-<issue>` fires when the checks have been red for 30
+minutes and no round's session is running; its text says how many rounds were used. It ends when
+the checks are green or the claim closes. Fix the checks on the branch by hand, rerun a flaky
+check, or close the pull request.
+
+The status page shows `Checks red #<pull>` while it waits and `Fixing checks #<pull>` while a
+round runs.
+
+## The order among them
+
+Every dispatcher round (every `coordinator.dispatcher.interval`, 30 seconds by default) goes
+through each provider in turn. When an urgent issue waits for a place, a routine session is
+paused first and the freed places go to new work. Otherwise:
+
+1. claims paused for urgent work resume;
+2. fix rounds, oldest activity first within each kind: **changes requested**, then
+   **conflicts**, then **failed checks**;
+3. independent reviews of the other provider's pull requests;
+4. new work.
+
+On one claim, only one round runs at a time, and the conditions above set the precedence:
+requested changes go before a conflict, and a conflict on record goes before failed checks.
+Conflict and checks rounds wait while the pull request's independent review runs; a review
+waits while a round runs or is due, and waits for green checks.
+
+A hand-off comes before all of these: it happens while the claim has no pull request, and every
+round needs one.
+
+## What the status page shows
+
+A claim's chip, in this order of precedence (the first that applies is shown):
+
+| Chip | Meaning |
+|---|---|
+| `Working` | the claim is being worked, no pull request yet (also while paused for urgent work) |
+| `Push (maintainer)` | a hand-off waits for `coordinator handoff-push` |
+| `Resolving #<pull>` | a conflict round runs |
+| `Fixing #<pull>` | a changes-requested round runs |
+| `Fixing checks #<pull>` | a checks round runs |
+| `Conflict #<pull>` | the pull request conflicts with its base; no round runs |
+| `Checks red #<pull>` | the checks failed on the head; no round runs |
+| `Review #<pull>` | in review, nothing of the above |
+
+Hovering over `Conflict` or `Checks red` shows since when. The page is read-only; see
+[DESIGN.md, Status page](../DESIGN.md#status-page).
