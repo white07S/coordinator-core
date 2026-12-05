@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
@@ -170,6 +171,24 @@ func TestResolveVersion(t *testing.T) {
 	} {
 		if got := resolveVersion(c.linked, c.read); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// The program prints the version linked at build time, and "dev" when none is: the startup call
+// to resolveVersion and the -X wiring are exercised on a real build.
+func TestVersionCommandOfBuiltBinary(t *testing.T) {
+	for _, c := range []struct{ name, flags, want string }{
+		{"linked", "-X main.version=v9.9.9", "v9.9.9"},
+		{"not linked", "", "dev"},
+	} {
+		bin := filepath.Join(t.TempDir(), "coordinator")
+		if out, err := exec.Command("go", "build", "-ldflags", c.flags, "-o", bin, ".").CombinedOutput(); err != nil {
+			t.Fatalf("%s: build: %v\n%s", c.name, err, out)
+		}
+		out, err := exec.Command(bin, "version").Output()
+		if err != nil || strings.TrimSpace(string(out)) != c.want {
+			t.Errorf("%s: got %q (%v), want %q", c.name, out, err, c.want)
 		}
 	}
 }
