@@ -1310,6 +1310,7 @@ func TestSyncCarriesSplitDrafts(t *testing.T) {
 // limit; then the notice, which clears once the checks pass.
 func TestResumeChecks(t *testing.T) {
 	w := newWorld(t)
+	w.pulls.pr.State = "open"
 	w.issue(24, "S", "")
 	sid, a := w.started()
 	cid, _, _ := w.claimOf(sid)
@@ -1385,6 +1386,7 @@ func TestResumeChecks(t *testing.T) {
 // the notice comes. Requested changes go before failed checks.
 func TestChecksAbandonedAndChangesFirst(t *testing.T) {
 	w := newWorld(t)
+	w.pulls.pr.State = "open"
 	w.issue(25, "S", "")
 	sid, a := w.started()
 	cid, _, _ := w.claimOf(sid)
@@ -1430,5 +1432,86 @@ func TestChecksAbandonedAndChangesFirst(t *testing.T) {
 	w.round()
 	if got := w.mine(); len(got) != 1 || !strings.Contains(got[0].Title, "failing checks") {
 		t.Fatalf("no notice after an abandoned round: %+v", got)
+	}
+}
+
+// A rerun on the red head (pending) keeps the evidence: no round while it runs, and green ends
+// it. A push while the round's session is still alive clears the old head's red at once: no
+// notice for it. A checks round whose start never ran gives its round back.
+func TestChecksRerunPushAndFailedStart(t *testing.T) {
+	w := newWorld(t)
+	w.pulls.pr.State = "open"
+	w.issue(26, "S", "")
+	sid, a := w.started()
+	cid, _, _ := w.claimOf(sid)
+	branch := a.Payload.Branch
+	w.exec(`update claims set state = 'review', lease_until = null, pull_number = 13 where id = $1::uuid`, cid)
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: sid, Alive: false}}})
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+	w.pulls.heads[branch] = "aaa"
+	again := func() {
+		w.exec(`update claims set checks_checked_at = now() - interval '6 minutes' where id = $1::uuid`, cid)
+	}
+	// Red was seen on aaa a minute ago; now a rerun of it runs (pending).
+	w.exec(`update claims set checks_red_at = now() - interval '1 minute', checks_red_head = 'aaa', checks_checked_at = now()
+		 where id = $1::uuid`, cid)
+	var first time.Time
+	w.one(`select checks_red_at from claims where id = $1::uuid`, []any{&first}, cid)
+	w.pulls.checks = github.ChecksPending
+	w.round() // the resume reads pending: it waits
+	again()
+	w.round() // the read keeps the red of the same head
+	var kept *time.Time
+	w.one(`select checks_red_at from claims where id = $1::uuid`, []any{&kept}, cid)
+	if kept == nil || !kept.Equal(first) {
+		t.Fatalf("a rerun lost the red: %v (was %v)", kept, first)
+	}
+	if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 0 {
+		t.Fatalf("a round while the rerun runs: %+v", starts)
+	}
+
+	// Red again: a round, which pushes while its session is still alive: the old red is gone at once.
+	w.pulls.checks = github.ChecksFailure
+	again()
+	w.round()
+	run := w.actions(w.sync(SyncRequest{}), "start")
+	if len(run) != 1 {
+		t.Fatalf("no round: %+v", run)
+	}
+	w.sync(SyncRequest{Done: []DoneReport{{ID: run[0].ID, OK: true}}})
+	w.exec(`update claims set checks_red_at = now() - interval '35 minutes' where id = $1::uuid`, cid)
+	w.pulls.checks = github.ChecksPending
+	w.pulls.heads[branch] = "bbb"
+	w.rec.sent = nil
+	w.round()
+	var red *time.Time
+	w.one(`select checks_red_at from claims where id = $1::uuid`, []any{&red}, cid)
+	for _, n := range w.mine() {
+		if strings.Contains(n.Incident, "checks") && n.Until.After(time.Now()) {
+			t.Fatalf("a notice for the old head after the push: %+v", n)
+		}
+	}
+	if red != nil {
+		t.Fatalf("the old red kept after the push: %v", red)
+	}
+
+	// Red on the new head: a second round, whose start never runs (the runner could not start
+	// it): that round is given back.
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: run[0].SessionID, Alive: false}}})
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+	w.pulls.checks = github.ChecksFailure
+	again()
+	w.round()
+	failed := w.actions(w.sync(SyncRequest{}), "start")
+	if len(failed) != 1 {
+		t.Fatalf("no round on the new head: %+v", failed)
+	}
+	w.sync(SyncRequest{Done: []DoneReport{{ID: failed[0].ID, OK: false, Error: "the runner could not start it"}}})
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: failed[0].SessionID, Alive: false}}})
+	w.round()
+	var rounds int
+	w.one(`select checks_rounds from claims where id = $1::uuid`, []any{&rounds}, cid)
+	if rounds != 1 {
+		t.Fatalf("rounds %d, want 1: the one that never ran was counted", rounds)
 	}
 }

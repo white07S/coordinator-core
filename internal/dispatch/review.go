@@ -61,7 +61,6 @@ func scanCandidate(row pgx.Row) (candidate, error) {
 func (d *Dispatcher) resumeOne(ctx context.Context, provider string, w Worker) (bool, error) {
 	var cands []candidate
 	err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
-		// Changes requested first; then conflicts.
 		// Changes requested first; then conflicts; then failed checks.
 		for _, q := range []struct{ sql, reason string }{{resumable, "changes"}, {conflicted, "conflict"}, {checksRed, "checks"}} {
 			rows, err := tx.Query(ctx, q.sql+` order by c.last_activity_at limit 20`, w.Agent, outbox.KindLabel)
@@ -129,6 +128,29 @@ func (d *Dispatcher) resume(ctx context.Context, provider string, w Worker, c ca
 	}
 	var failures *string // the failed checks as JSON, for a checks round's prompt; null otherwise
 	if c.reason == "checks" {
+		// The evidence may be minutes old: the pull request still open, and its head's checks
+		// still failing (a rerun may have passed meanwhile), or no round.
+		pr, err := d.GitHub.GetPull(ctx, github.Repo(c.repo), c.pull)
+		if err != nil {
+			return false, err
+		}
+		if pr.State != "open" || pr.MergedAt != nil {
+			return false, nil // the claim's end follows from the pull request's (prflow)
+		}
+		state, err := d.GitHub.CheckState(ctx, github.Repo(c.repo), head.SHA)
+		if err != nil {
+			return false, err
+		}
+		if state == github.ChecksPending {
+			return false, nil // a rerun: wait for its result
+		}
+		if state != github.ChecksFailure {
+			return false, d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `update claims set checks_red_at = null, checks_red_head = null, checks_checked_at = now()
+					 where id = $1::uuid and closed_at is null`, c.claim)
+				return err
+			})
+		}
 		found, err := d.GitHub.CheckFailures(ctx, github.Repo(c.repo), head.SHA)
 		if err != nil {
 			return false, err
@@ -152,6 +174,13 @@ func (d *Dispatcher) resume(ctx context.Context, provider string, w Worker, c ca
 			return nil
 		} else if err != nil {
 			return err
+		}
+		if c.reason == "checks" { // red on the head just read, not an older one
+			var same bool
+			if err := tx.QueryRow(ctx, `select coalesce(checks_red_head = $2, false) from claims where id = $1::uuid`,
+				c.claim, head.SHA).Scan(&same); err != nil || !same {
+				return err
+			}
 		}
 		if b := d.Claims.Budget; b != nil {
 			dec, err := b.Decide(ctx, tx, provider)
@@ -232,14 +261,15 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 		return err
 	}
 	var errs []error
-	abandon := func(f fix) error {
+	abandon := func(f fix) error { // started: its session ran (a checks round that never did gives its round back)
 		return d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var pull *int
 			err := tx.QueryRow(ctx, `update claims set fix_base_sha = null, fix_reason = null, fix_tokens_from = null,
 				fix_abandoned_at = case when $3 in ('conflict', 'checks') then fix_abandoned_at else now() end,
 				conflict_round_ended_at = case when $3 = 'conflict' then now() else conflict_round_ended_at end,
-				checks_round_ended_at = case when $3 = 'checks' then now() else checks_round_ended_at end
-				 where id = $1::uuid and fix_base_sha = $2 and closed_at is null returning pull_number`, f.claim, f.base, f.reason).Scan(&pull)
+				checks_round_ended_at = case when $3 = 'checks' then now() else checks_round_ended_at end,
+				checks_rounds = checks_rounds - case when $3 = 'checks' and $4 then 1 else 0 end
+				 where id = $1::uuid and fix_base_sha = $2 and closed_at is null returning pull_number`, f.claim, f.base, f.reason, f.since == nil).Scan(&pull)
 			if errors.Is(err, pgx.ErrNoRows) || pull == nil {
 				return nil
 			}
@@ -279,8 +309,8 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 				_, err := tx.Exec(ctx, `update claims set fix_base_sha = null, fix_reason = null,
 					conflict_round_ended_at = case when $3 = 'conflict' then now() else conflict_round_ended_at end,
 					checks_round_ended_at = case when $3 = 'checks' then now() else checks_round_ended_at end,
-					fix_tokens_from = null, conflict_checked_at = null, conflict_seen_at = null, checks_checked_at = null,
-					last_activity_at = now()
+					fix_tokens_from = null, conflict_checked_at = null, conflict_seen_at = null,
+					checks_checked_at = null, checks_red_at = null, checks_red_head = null, last_activity_at = now()
 					 where id = $1::uuid and fix_base_sha = $2 and closed_at is null`, f.claim, f.base, f.reason)
 				return err
 			}))
@@ -290,7 +320,7 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 			var issue int
 			// A push may have resolved a conflict too: its evidence is cleared and GitHub asked again.
 			err := tx.QueryRow(ctx, `update claims set fix_base_sha = null, fix_reason = null, fix_pushed_at = now(), changes_requested = false,
-				conflict_seen_at = null, conflict_checked_at = null, checks_checked_at = null,
+				conflict_seen_at = null, conflict_checked_at = null, checks_checked_at = null, checks_red_at = null, checks_red_head = null,
 				fix_tokens_from = null, last_activity_at = now()
 				 where id = $1::uuid and fix_base_sha = $2 and closed_at is null returning issue`,
 				f.claim, f.base).Scan(&issue)

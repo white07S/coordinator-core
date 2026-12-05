@@ -10,6 +10,7 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
   summary, link) in its prompt, at most twice per claim, after requested changes and conflicts;
   checks still failing after 30 minutes fire the notice `worker-checks-<repo>-<n>`. The status
   page shows "Checks red" and "Fixing checks". Migration 0040.
+
 ## v0.1.2
 
 - `coordinator` reports the main module's version (for example `v0.1.2`) in its start log and to MCP

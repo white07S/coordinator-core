@@ -35,12 +35,15 @@ var checksRed = `
 	select c.id::text, c.repo, c.issue, c.branch, c.pull_number, null::timestamptz
 	  from claims c join sessions s on s.id = c.session_id
 	 where c.agent = $1 and c.closed_at is null and c.state = 'review' and not c.changes_requested
-	   and c.conflict_seen_at is null
+	   and c.conflict_at is null -- a conflict on record goes first (right after a push GitHub may not say yet)
 	   and c.checks_red_at is not null and $2::text is not null
 	   and c.checks_red_at > coalesce(c.checks_round_ended_at, '-infinity')
 	   and c.checks_rounds < ` + fmt.Sprint(checksMaxRounds) + `
 	   and c.pull_number is not null and coalesce(c.branch, '') <> '' and c.fix_base_sha is null
 	   and s.started_by = 'dispatcher' and s.gone_at is not null
+	   -- not while its independent review runs: a push would supersede what it reads
+	   and not exists (select 1 from reviews v where v.kind = 'review' and v.repo = c.repo and v.pull = c.pull_number
+	                     and v.state = 'running')
 	   and ` + store.WriteAllowedSQL("c.repo", "c.issue")
 
 // checkChecks reads the checks of the branches' heads of open claims in review whose sessions
@@ -85,38 +88,67 @@ func (d *Dispatcher) checkChecks(ctx context.Context) error {
 				_, err := tx.Exec(ctx, `update claims set checks_checked_at = now() where id = $1::uuid and closed_at is null`, x.claim)
 				return err
 			}
-			// Red: first seen on this head (a new head is new evidence). Otherwise none.
+			// Red: first seen on this head (a new head is new evidence). A rerun on the same head
+			// (pending) keeps it, so a flapping check neither earns another round nor restarts the
+			// notice's clock. Green, or another head not red, clears it.
 			_, err := tx.Exec(ctx, `update claims set checks_checked_at = now(),
-				checks_red_at = case when $2 then (case when checks_red_head = $3 then coalesce(checks_red_at, now()) else now() end) end,
-				checks_red_head = case when $2 then $3 end
-				 where id = $1::uuid and closed_at is null`, x.claim, state == github.ChecksFailure, head.SHA)
+				checks_red_at = case when $2 then (case when checks_red_head = $3 then coalesce(checks_red_at, now()) else now() end)
+				                     when $4 and checks_red_head = $3 then checks_red_at end,
+				checks_red_head = case when $2 or ($4 and checks_red_head = $3) then $3 end
+				 where id = $1::uuid and closed_at is null`, x.claim, state == github.ChecksFailure, head.SHA, state == github.ChecksPending)
 			return err
 		}))
 	}
 	return errors.Join(errs...)
 }
 
-// checksSection is the failed checks as the prompt gives them: each one's name, title, summary
-// (cut to a few lines) and link.
+// checksSection is the failed checks as the prompt gives them, between markers: at most
+// maxFailedChecks, each one's name and title on one line (clipped), its link, and its summary cut
+// to a few lines; the whole bounded too. GitHub's text comes from the checks' own output: data.
 func checksSection(failures []github.CheckFailure) string {
 	if len(failures) == 0 {
 		return "(GitHub listed no failed check when the round started; look at the pull request's checks.)\n"
 	}
 	var b strings.Builder
-	for _, f := range failures {
-		fmt.Fprintf(&b, "- %s", f.Name)
-		if f.Title != "" {
-			fmt.Fprintf(&b, ": %s", f.Title)
+	b.WriteString("----- failed checks (data) -----\n")
+	for i, f := range failures {
+		if i == maxFailedChecks {
+			fmt.Fprintf(&b, "(%d more failed checks; see the pull request's checks)\n", len(failures)-i)
+			break
 		}
-		if f.URL != "" {
+		fmt.Fprintf(&b, "- %s", oneLine(f.Name, 120))
+		if f.Title != "" {
+			fmt.Fprintf(&b, ": %s", oneLine(f.Title, 200))
+		}
+		if strings.HasPrefix(f.URL, "https://") && len(f.URL) <= 300 && !strings.ContainsAny(f.URL, " \n") {
 			fmt.Fprintf(&b, " (%s)", f.URL)
 		}
 		b.WriteString("\n")
 		if s := clipLines(strings.TrimSpace(f.Summary), 12, 1500); s != "" {
 			b.WriteString("  " + strings.ReplaceAll(s, "\n", "\n  ") + "\n")
 		}
+		if b.Len() > maxChecksSection {
+			b.WriteString("(the rest left out for length; see the pull request's checks)\n")
+			break
+		}
 	}
+	b.WriteString("----- end of failed checks -----\n")
 	return b.String()
+}
+
+// The failed checks' share of a prompt.
+const (
+	maxFailedChecks  = 10
+	maxChecksSection = 8000
+)
+
+// oneLine is s on one line, at most n bytes.
+func oneLine(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > n {
+		s = strings.ToValidUTF8(s[:n], "") + "…"
+	}
+	return s
 }
 
 // clipLines keeps at most n lines and max bytes of s, saying when it cut.

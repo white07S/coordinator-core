@@ -1208,16 +1208,23 @@ only, a check added on the base) is handled the same way (`checks.go`): the revi
 green checks, so nothing else would move it. The dispatcher reads the checks of the branch's
 head of each open claim in review whose session is gone and that no round is fixing, at most
 every 5 minutes, and records when red was first seen on that head (`claims.checks_red_at`,
-`checks_red_head`, migration 0040; a new head is new evidence, and anything but red clears it).
+`checks_red_head`, migration 0040). A new head is new evidence; a rerun on the same head (pending)
+keeps it, so a flapping check neither earns another round nor restarts the notice's clock; green
+clears it, and so does every push of any round.
 Such a claim is resumed with `ChecksPrompt`: the failed check runs as GitHub reports them (name,
 title, summary cut to a few lines, link; data, not instructions, stored in `checks_failures` when
 the round starts), find the cause in the logs, fix it if the change causes it (a test that
 depends on its environment is made independent of it, never weaker), or, if it does not, change
-nothing and say why. `claims.fix_reason = 'checks'`; requested changes go first, then a conflict.
+nothing and say why. Before it starts, the round reads again that the pull request is open and
+its head is the red one and still failing (pending waits; green clears the evidence), and it
+never starts while the pull request's independent review runs. `claims.fix_reason = 'checks'`;
+requested changes go first, then a conflict on record (`conflict_at`).
 The round ends when the branch moves (the checks are read again at once, on the new head) or
 its session ends without that (abandoned), recorded in `checks_round_ended_at`. Red seen before the
 last checks round ended starts no other round, and a claim has at most 2 checks rounds
-(`checks_rounds`). Red that has lasted 30 minutes is the notice `worker-checks-<repo>-<n>`, unless
+(`checks_rounds`; a round whose session never started gives it back). The failed checks are
+bounded in the prompt: at most 10, each name and title on one line, links only as https, a
+summary cut to 12 lines, the whole section to about 8 kB, between markers. Red that has lasted 30 minutes is the notice `worker-checks-<repo>-<n>`, unless
 a round's session is running; green, or the claim closing, ends it. The status page shows
 "Checks red" or "Fixing checks". Likewise `owner-token-expiry` for the owner's
 token that manages the repositories, from the repositories file's `owner_token_expires`, which the deployment
