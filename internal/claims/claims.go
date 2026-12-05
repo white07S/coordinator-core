@@ -313,9 +313,13 @@ const handMadeSQL = `not exists (select 1 from intake n where n.repo = i.repo an
 // HumanOnlySQL says the issue i, made by hand, answers the form's "Who" with "human only" (in any
 // case): the answer under the last "### Who" heading at the start of a line (an example quoted
 // earlier does not count; an empty answer, "_No response_", is no restriction).
-const HumanOnlySQL = `(` + handMadeSQL + ` and coalesce((select lower(btrim(m[1], E' \t\r')) from regexp_matches(i.body,
-	'^### Who[ \t\r]*\n(?:[ \t\r]*\n)*((?!###)[^\n]*)', 'gn')
+const HumanOnlySQL = `(` + handMadeSQL + ` and coalesce((select lower(btrim(substring(m[1] from '[^ \t\r\n][^\n]*'), E' \t\r'))
+	from regexp_matches(i.body, '^### Who[ \t\r]*(?:\n|$)(` + sectionLines + `)', 'gn')
 	with ordinality r(m, k) order by k desc limit 1), '') = 'human only')`
+
+// sectionLines is a form section's text after its heading: every line up to the next "###"
+// heading (none, for an empty section); its answer is its first line that is not blank.
+const sectionLines = `(?:(?!###)[^\n]*(?:\n|$))*`
 
 // OpenBodyBlockersSQL is the rows (repo, number) of the issues that the body of the issue i, made
 // by hand, names
@@ -326,7 +330,8 @@ const HumanOnlySQL = `(` + handMadeSQL + ` and coalesce((select lower(btrim(m[1]
 // most nine digits; a repository is matched as written.
 const OpenBodyBlockersSQL = `select r.brepo, r.bnum from (
 	select coalesce(ref[1], ref[3], i.repo) as brepo, coalesce(ref[2], ref[4])::int as bnum
-	  from (select m[1] as line from regexp_matches(i.body, '^### Blocked by[ \t\r]*\n(?:[ \t\r]*\n)*((?!###)[^\n]*)', 'gn')
+	  from (select substring(m[1] from '[^ \t\r\n][^\n]*') as line
+	          from regexp_matches(i.body, '^### Blocked by[ \t\r]*(?:\n|$)(` + sectionLines + `)', 'gn')
 	          with ordinality x(m, k) order by k desc limit 1) s,
 	       regexp_matches(s.line,
 	         '(?:^|[^A-Za-z0-9_./[-])(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#([0-9]{1,9})(?![0-9])' ||

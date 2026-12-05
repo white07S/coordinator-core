@@ -1021,6 +1021,8 @@ func TestHandMadeIssuesFollowTheForm(t *testing.T) {
 		w.exec(`delete from intake where repo = $1`, w.repo)
 		w.exec(`delete from dependencies where repo = $1`, w.repo)
 	})
+	w.issue(16, "Todo", old, 16)
+	body(16, "### Who\n\nhuman only\n\n### Blocked by\n\n#20\n\n### Who\n### Blocked by\n### Goal\n\nx\n") // the last, empty sections count
 	w.issue(7, "Todo", old, 7)
 	body(7, "An example: ### Who human only\n\n### Who\n\nagents may take it\n\n### Blocked by\n\nnone\n")
 	var got []int
@@ -1029,7 +1031,7 @@ func TestHandMadeIssuesFollowTheForm(t *testing.T) {
 			got = append(got, c.Issue)
 		}
 	}
-	if fmt.Sprint(got) != "[6 7 10 11 12 13]" {
-		t.Fatalf("claimed %v, want [6 7 10 11 12 13]", got)
+	if fmt.Sprint(got) != "[6 7 10 11 12 13 16]" {
+		t.Fatalf("claimed %v, want [6 7 10 11 12 13 16]", got)
 	}
 }
