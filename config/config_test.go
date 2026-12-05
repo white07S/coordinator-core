@@ -514,3 +514,24 @@ func TestPublicRepositoriesInline(t *testing.T) {
 		t.Errorf("a file and inline public: %v", err)
 	}
 }
+
+// public_owner_label must be an owner label.
+func TestPublicOwnerLabel(t *testing.T) {
+	base, err := os.ReadFile("testdata/coordinator.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(base, &doc); err != nil {
+		t.Fatal(err)
+	}
+	gh := doc["tracker"].(map[string]any)["github"].(map[string]any)
+	for label, ok := range map[string]bool{"owner:bot": true, "bot": false, "owner:": false, "owner:a,b": false} {
+		gh["public_owner_label"] = label
+		b, _ := json.Marshal(doc)
+		_, err := Load(write(t, string(b)))
+		if ok != (err == nil) || (!ok && !strings.Contains(err.Error(), "public_owner_label")) {
+			t.Errorf("%q: %v", label, err)
+		}
+	}
+}

@@ -27,8 +27,10 @@ type Service struct {
 	Store *store.Store
 	Board board.IDs
 	// Public says whether a repository is public (nil: none is). The coordinator's comments
-	// there name no agent and show no error detail or configured number (IsPublic).
-	Public func(repo string) bool
+	// there name no agent and show no error detail or configured number (IsPublic), and a claim's
+	// owner label is PublicOwnerLabel ("owner:agent" when empty).
+	Public           func(repo string) bool
+	PublicOwnerLabel string
 	// Lease is how long a claim lives without a heartbeat (default 15 min; sessions beat every 5).
 	Lease time.Duration
 	// Grace is how long an unassigned issue in Todo waits for the owner to assign it before any
@@ -478,22 +480,41 @@ func (s *Service) enqueueClaimed(ctx context.Context, tx pgx.Tx, agent string, c
 	if err != nil {
 		return err
 	}
-	return outbox.Enqueue(ctx, tx,
+	writes := []outbox.Write{
 		// Only the agent's own label: another owner label (the owner's) is not this write's to
 		// remove; two owners are reconcile's case (DESIGN §1).
-		outbox.Write{Repo: c.Repo, Issue: c.Issue, Payload: outbox.Label{Name: "owner:" + agent, Present: true}},
+		outbox.Write{Repo: c.Repo, Issue: c.Issue, Payload: outbox.Label{Name: s.OwnerLabel(c.Repo, agent), Present: true}},
 		status,
 		outbox.Write{Repo: c.Repo, Issue: c.Issue, Key: "claim:" + c.ID + ":claimed",
 			Payload: outbox.Comment{Body: s.claimedComment(c.Repo, agent)}},
 		outbox.Write{Repo: c.Repo, Issue: c.Issue, Key: "claim:" + c.ID + ":branch",
 			Payload: outbox.LinkedBranch{IssueNodeID: nodeID, Name: c.Branch}},
-	)
+	}
+	if own := "owner:" + agent; s.OwnerLabel(c.Repo, agent) != own {
+		// In a public repository the neutral label takes the place of the agent's own, which the
+		// owner's /assign may have put on: an issue keeps one owner label.
+		writes = append(writes, outbox.Write{Repo: c.Repo, Issue: c.Issue, Payload: outbox.Label{Name: own, Present: false}})
+	}
+	return outbox.Enqueue(ctx, tx, writes...)
 }
 
 // IsPublic says whether repo is public: what the coordinator posts there is for everyone, so it
 // names no agent, error detail or configured number. Every module that comments asks this.
 func (s *Service) IsPublic(repo string) bool {
 	return s != nil && s.Public != nil && s.Public(repo)
+}
+
+// OwnerLabel is the label a claim of agent puts on its issue: `owner:<agent>`, or in a public
+// repository the neutral PublicOwnerLabel. Everything that writes or checks a claim's label asks
+// this.
+func (s *Service) OwnerLabel(repo, agent string) string {
+	if !s.IsPublic(repo) {
+		return "owner:" + agent
+	}
+	if s.PublicOwnerLabel != "" {
+		return s.PublicOwnerLabel
+	}
+	return "owner:agent"
 }
 
 // Who names an agent in a comment: by name, or "the agent" in a public repository.
@@ -681,7 +702,7 @@ func (s *Service) close(ctx context.Context, tx pgx.Tx, claimID, reason, comment
 		return err
 	}
 	return outbox.Enqueue(ctx, tx,
-		outbox.Write{Repo: repo, Issue: issue, Payload: outbox.Label{Name: "owner:" + agent, Present: false}},
+		outbox.Write{Repo: repo, Issue: issue, Payload: outbox.Label{Name: s.OwnerLabel(repo, agent), Present: false}},
 		status,
 		outbox.Write{Repo: repo, Issue: issue, Key: "claim:" + claimID + ":" + reason, Payload: outbox.Comment{Body: comment}},
 	)

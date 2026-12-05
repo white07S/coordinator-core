@@ -65,6 +65,11 @@ mirrored field from its own state and compares it with the *observed* value in t
 | `changes-requested` | set only by the owner; removed by the coordinator when the fix session it started has pushed (a commit made after it started is the branch's head, §9), or when the review round ends: the claim's PR is merged or closed (whatever the claim's state looked like locally), or a claim in review ends by any path, the owner's edit included. A working claim that ends without a PR leaves it: then it is the owner's, waiting for a review | The owner wins; PR reviews do not set it |
 | `who:human-only`, `type:*`, `urgent`, `possible-duplicate`, `needs-template` | the owner (and intake at creation) | The owner wins; the coordinator only reads them, except the two sweep labels it adds once |
 
+In a public repository (`tracker.github.public`) a claim's label is a neutral one instead
+(`owner:agent`, or `tracker.github.public_owner_label`), so the issue does not name the agent;
+`claims.Service.OwnerLabel` decides, and everything above holds for it. A claim there takes off the
+agent's own label, which `/assign` may have put on, so the issue keeps one owner label.
+
 **Writes to these fields converge; they do not replay.** An outbox row for a label or Status
 means "make field F of issue I equal this value", and only the newest row of a field is sent:
 just before sending, the worker finishes without a write any row that a newer row of the same

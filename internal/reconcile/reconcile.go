@@ -295,7 +295,7 @@ func (r *Reconciler) release(ctx context.Context, f *field, what string) error {
 			return err
 		}
 		return outbox.Enqueue(ctx, tx, outbox.Write{Repo: f.repo, Issue: f.issue,
-			Payload: outbox.Label{Name: "owner:" + f.claim.agent, Present: false}})
+			Payload: outbox.Label{Name: r.Claims.OwnerLabel(f.repo, f.claim.agent), Present: false}})
 	})
 }
 
@@ -462,7 +462,7 @@ func (r *Reconciler) snapshot(ctx context.Context) ([]field, error) {
 			return err
 		}
 		for _, x := range got {
-			label := "owner:" + x.agent
+			label := r.Claims.OwnerLabel(x.repo, x.agent)
 			var c *openClaim
 			wantLabel, wantStatus := "", "Todo"
 			if x.open {

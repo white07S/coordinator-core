@@ -171,8 +171,11 @@ type GitHub struct {
 	// GitHub noreply address); required with Public. From the repositories file's
 	// `public_identity` (or given here with no file).
 	PublicIdentity *Identity `json:"public_identity,omitempty"`
-	PollInterval   Duration  `json:"poll_interval"`
-	Board          board.IDs `json:"board"`
+	// PublicOwnerLabel is the owner label a claim puts on its issue in a public repository, in
+	// place of `owner:<agent>`, which would name the agent; default "owner:agent".
+	PublicOwnerLabel string    `json:"public_owner_label,omitempty"`
+	PollInterval     Duration  `json:"poll_interval"`
+	Board            board.IDs `json:"board"`
 }
 
 // Identity is a git author: a name and an email address.
@@ -539,6 +542,10 @@ func (c Config) check() error {
 	}
 	need(c.Tracker.GitHub.TokenFile != "" || c.Tracker.GitHub.TokenEnv != "", "tracker.github.token_env or token_file")
 	need(len(c.Tracker.GitHub.Repositories) > 0, "tracker.github.repositories")
+	if l := c.Tracker.GitHub.PublicOwnerLabel; l != "" {
+		need(strings.HasPrefix(l, "owner:") && len(l) > len("owner:") && len(l) <= 50 && !strings.ContainsAny(l, ",\n"),
+			"tracker.github.public_owner_label (a label starting with \"owner:\", at most 50 characters)")
+	}
 	if g := c.Tracker.GitHub; len(g.Public) > 0 {
 		need(g.PublicIdentity != nil && validIdentity(*g.PublicIdentity),
 			"tracker.github.public_identity (a name and an email address, for the public repositories' commits)")

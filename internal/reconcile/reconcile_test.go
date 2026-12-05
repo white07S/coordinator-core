@@ -900,3 +900,32 @@ func TestReconcileRecordsAHeldWriteOnce(t *testing.T) {
 		t.Fatalf("%d rows for one held decision over three rounds, want 1", n)
 	}
 }
+
+// In a public repository a claim's label is the neutral one: in step it is left alone, and the
+// owner taking it off releases the claim, as with the agent's own label elsewhere.
+func TestPublicOwnerLabel(t *testing.T) {
+	w := newWorld(t)
+	w.claims.Public = func(string) bool { return true }
+	a := w.agent()
+	n := w.issue("x")
+	c := w.claimDelivered(a)
+	writes := len(w.f.Effects())
+	for range 2 {
+		w.round()
+		w.deliver()
+	}
+	if !w.open(c.ID) || len(w.f.Effects()) != writes || !slices.Contains(w.labels(n), "owner:agent") ||
+		slices.Contains(w.labels(n), "owner:"+a) {
+		t.Fatalf("open %v, %d new writes, labels %v", w.open(c.ID), len(w.f.Effects())-writes, w.labels(n))
+	}
+	laterSecond()
+	if _, err := w.owner.RemoveLabel(context.Background(), github.Repo(w.repo), n, "owner:agent"); err != nil {
+		t.Fatal(err)
+	}
+	w.poll()
+	w.round()
+	w.deliver()
+	if w.open(c.ID) || slices.Contains(w.labels(n), "owner:agent") {
+		t.Fatalf("open %v after the owner took the label off; labels %v", w.open(c.ID), w.labels(n))
+	}
+}

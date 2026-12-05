@@ -68,7 +68,7 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 		repos[i] = github.Repo(r)
 	}
 	lease := leader.New(s, co.Leader.Name, or(co.Leader.TTL.Duration, 30*time.Second))
-	claimSvc := &claims.Service{Store: s, Board: gh.Board, Public: gh.IsPublic, Lease: co.Claims.Lease.Duration, Grace: co.Claims.Grace.Duration,
+	claimSvc := &claims.Service{Store: s, Board: gh.Board, Public: gh.IsPublic, PublicOwnerLabel: gh.PublicOwnerLabel, Lease: co.Claims.Lease.Duration, Grace: co.Claims.Grace.Duration,
 		// Work is handed out only from a mirror polled within two intervals (DESIGN §6).
 		Fresh: 2 * or(gh.PollInterval.Duration, poller.DefaultInterval)}
 	var watch *budget.Watch

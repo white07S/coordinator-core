@@ -912,3 +912,38 @@ func TestOneSweepRefactorAtATime(t *testing.T) {
 		t.Fatalf("a second refactor beside the first, or nothing: %+v", c)
 	}
 }
+
+// In a public repository a claim's label is the neutral one, which takes the place of an
+// assigned agent's own; the release takes it off. Comments name no agent.
+func TestClaimAndReleaseInAPublicRepository(t *testing.T) {
+	w := newWorld(t)
+	w.svc.Public = func(repo string) bool { return repo == w.repo }
+	a := w.agent("claude")
+	w.issue(7, "Todo", old, 1, "owner:"+a) // assigned to a by the owner
+	c := w.claim(a).Claim
+	if err := w.svc.Release(context.Background(), a, c.ID, c.Fence, uuid(), "too big"); err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select kind || ':' || coalesce(payload->'args'->>'value', payload->'args'->>'option_name',
+			payload->'args'->>'body', payload->'args'->>'name', '') || ':' || coalesce(payload->'args'->>'present', '')
+			  from outbox where order_key = $1 || '#7' and kind in ('label', 'comment') order by id`, w.repo)
+		if err != nil {
+			return err
+		}
+		kinds, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprint([]string{"label:owner:agent:true", "comment:Claimed: work on this issue has started.:",
+		"label:owner:" + a + ":false", "label:owner:agent:false", "comment:Released by the agent: too big:"})
+	if fmt.Sprint(kinds) != want {
+		t.Fatalf("outbox\n got %v\nwant %v", kinds, want)
+	}
+	if w.svc.PublicOwnerLabel = "owner:bot"; w.svc.OwnerLabel(w.repo, a) != "owner:bot" || w.svc.OwnerLabel("acme/other", a) != "owner:"+a {
+		t.Fatal("OwnerLabel")
+	}
+}

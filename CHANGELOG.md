@@ -5,6 +5,10 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- public repositories: a claim's owner label there is a neutral one (`owner:agent`, or
+  `tracker.github.public_owner_label`) instead of `owner:<agent>`; it takes the place of an
+  `/assign` label when the assigned agent claims the issue, and reconcile treats it as the
+  claim's own.
 ## v0.1.3
 
 - dispatcher: a worker's pull request whose checks fail after its session ended is no longer

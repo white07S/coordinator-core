@@ -124,7 +124,7 @@ func (s *Service) MergePull(ctx context.Context, tx pgx.Tx, p Pull) error {
 	// open, and it must not stay assigned to a claim that has ended.
 	if err := outbox.Enqueue(ctx, tx,
 		outbox.Write{Repo: p.Repo, Issue: p.Issue, Payload: outbox.Label{Name: "changes-requested", Present: false}},
-		outbox.Write{Repo: p.Repo, Issue: p.Issue, Payload: outbox.Label{Name: "owner:" + agent, Present: false}}); err != nil {
+		outbox.Write{Repo: p.Repo, Issue: p.Issue, Payload: outbox.Label{Name: s.OwnerLabel(p.Repo, agent), Present: false}}); err != nil {
 		return err
 	}
 	return s.pullStatus(ctx, tx, p, "Done")
