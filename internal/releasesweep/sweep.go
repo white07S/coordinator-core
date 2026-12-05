@@ -215,6 +215,9 @@ func (s *Sweep) decide(ctx context.Context, c candidate, tip github.BranchTip, p
 			reason, comment = "dead", "The session died; released"
 		case stalled && progressKnown && pollFresh:
 			reason, comment = "stalled", fmt.Sprintf("Stalled for %g h, released", s.stallAfter().Hours())
+			if s.Claims.IsPublic(c.repo) {
+				comment = "Stalled, released" // the limit is the deployment's
+			}
 		default:
 			return nil
 		}

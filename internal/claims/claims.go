@@ -26,6 +26,9 @@ import (
 type Service struct {
 	Store *store.Store
 	Board board.IDs
+	// Public says whether a repository is public (nil: none is). The coordinator's comments
+	// there name no agent and show no error detail or configured number (IsPublic).
+	Public func(repo string) bool
 	// Lease is how long a claim lives without a heartbeat (default 15 min; sessions beat every 5).
 	Lease time.Duration
 	// Grace is how long an unassigned issue in Todo waits for the owner to assign it before any
@@ -481,10 +484,39 @@ func (s *Service) enqueueClaimed(ctx context.Context, tx pgx.Tx, agent string, c
 		outbox.Write{Repo: c.Repo, Issue: c.Issue, Payload: outbox.Label{Name: "owner:" + agent, Present: true}},
 		status,
 		outbox.Write{Repo: c.Repo, Issue: c.Issue, Key: "claim:" + c.ID + ":claimed",
-			Payload: outbox.Comment{Body: "Claimed by " + agent}},
+			Payload: outbox.Comment{Body: s.claimedComment(c.Repo, agent)}},
 		outbox.Write{Repo: c.Repo, Issue: c.Issue, Key: "claim:" + c.ID + ":branch",
 			Payload: outbox.LinkedBranch{IssueNodeID: nodeID, Name: c.Branch}},
 	)
+}
+
+// IsPublic says whether repo is public: what the coordinator posts there is for everyone, so it
+// names no agent, error detail or configured number. Every module that comments asks this.
+func (s *Service) IsPublic(repo string) bool {
+	return s != nil && s.Public != nil && s.Public(repo)
+}
+
+// who names an agent in a comment: by name, or "the agent" in a public repository.
+func (s *Service) who(repo, agent string) string {
+	if s.IsPublic(repo) {
+		return "the agent"
+	}
+	return agent
+}
+
+// claimedComment is the comment a claim posts.
+func (s *Service) claimedComment(repo, agent string) string {
+	if s.IsPublic(repo) {
+		return "Claimed: work on this issue has started."
+	}
+	return "Claimed by " + agent
+}
+
+// repoOf is a claim's repository.
+func repoOf(ctx context.Context, tx pgx.Tx, claimID string) (string, error) {
+	var repo string
+	err := tx.QueryRow(ctx, `select repo from claims where id = $1::uuid`, claimID).Scan(&repo)
+	return repo, err
 }
 
 // StatusWrite is the outbox write that sets the issue's Status on the board (the owner's
@@ -594,7 +626,11 @@ func (s *Service) Release(ctx context.Context, agent, claimID string, fence int6
 			if _, err := s.fenced(ctx, tx, agent, claimID, fence); err != nil {
 				return err
 			}
-			return s.close(ctx, tx, claimID, "released", "Released by "+agent+reasonSuffix(why))
+			repo, err := repoOf(ctx, tx, claimID)
+			if err != nil {
+				return err
+			}
+			return s.close(ctx, tx, claimID, "released", "Released by "+s.who(repo, agent)+reasonSuffix(why))
 		})
 	})
 }
@@ -747,7 +783,11 @@ func (s *Service) EndSession(ctx context.Context, agent, sessionID, claimID stri
 			case current.id != claimID || current.fence != fence:
 				return ErrReleased
 			case current.live:
-				if err := s.close(ctx, tx, current.id, "session-ended", "The session of "+agent+" ended; released"); err != nil {
+				repo, err := repoOf(ctx, tx, current.id)
+				if err != nil {
+					return err
+				}
+				if err := s.close(ctx, tx, current.id, "session-ended", "The session of "+s.who(repo, agent)+" ended; released"); err != nil {
 					return err
 				}
 			}

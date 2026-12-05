@@ -359,7 +359,7 @@ func serve(path string) error {
 	srv := &http.Server{Addr: cfg.Server.Listen, ReadHeaderTimeout: 10 * time.Second,
 		Handler: rootHandler(cfg.Server.Listen, mcpserver.Handler(s, logger, version, cfg.Server.Listen,
 			mcpserver.ClaimTools(a.claims, logger), mcpserver.IntakeTools(a.intake, logger)),
-			mcpserver.ReviewHandler(s, logger, version, cfg.Server.Listen), a.runnerAPI)}
+			mcpserver.ReviewHandler(s, logger, version, cfg.Server.Listen, cfg.Tracker.GitHub.IsPublic), a.runnerAPI)}
 	statusSrv, err := statusServer(cfg, s, os.Getenv("WEB_DIR"), logger)
 	if err != nil {
 		return err

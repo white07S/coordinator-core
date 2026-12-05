@@ -79,7 +79,7 @@ func (s *Service) Handoff(ctx context.Context, agent, claimID string, fence int6
 			}
 			writes := []outbox.Write{{Repo: repo, Issue: issue, Key: "claim:" + claimID + ":handoff",
 				Payload: outbox.Comment{Body: fmt.Sprintf("%s committed %s on the branch `%s`. It changes %s, which the "+
-					"worker token may not push: a maintainer pushes it and opens the pull request.", agent, sha[:12], branch,
+					"worker token may not push: a maintainer pushes it and opens the pull request.", s.who(repo, agent), sha[:12], branch,
 					strings.TrimSuffix(Workflows, "/"))}}}
 			if node != "" {
 				w, err := s.statusWrite(repo, issue, node, "In Review")

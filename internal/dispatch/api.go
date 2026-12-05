@@ -365,14 +365,18 @@ func (a *API) done(ctx context.Context, tx pgx.Tx, d DoneReport) error {
 	}
 	// A session that could not start: its claim goes back (no work was done), then the session
 	// fails, gone (nothing runs). The claim first: the lock order is claim, then session.
-	var claim string
-	err = tx.QueryRow(ctx, `select id::text from claims where session_id = $1::uuid and closed_at is null and state = 'working'`, sid).Scan(&claim)
+	var claim, repo string
+	err = tx.QueryRow(ctx, `select id::text, repo from claims where session_id = $1::uuid and closed_at is null and state = 'working'`, sid).Scan(&claim, &repo)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	if claim != "" {
+		detail := " (" + clip(d.Error) + ")"
+		if a.Claims.IsPublic(repo) {
+			detail = "" // the runner's error names its machine; it stays in the coordinator's log
+		}
 		if err := a.Claims.CloseForEvent(ctx, tx, claim, "released",
-			"The coordinator could not start a worker session for this issue ("+clip(d.Error)+"). The issue is back in Todo.", false); err != nil {
+			"The coordinator could not start a worker session for this issue"+detail+". The issue is back in Todo.", false); err != nil {
 			return err
 		}
 	}

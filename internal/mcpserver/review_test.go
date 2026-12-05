@@ -36,7 +36,7 @@ func TestReviewEndpoint(t *testing.T) {
 		(select id from sessions where agent = $4 limit 1))`, repo, claim, h[:], agent)
 
 	srv := httptest.NewUnstartedServer(nil)
-	srv.Config.Handler = ReviewHandler(s, slog.New(slog.NewTextHandler(&logSink{}, nil)), "test", srv.Listener.Addr().String())
+	srv.Config.Handler = ReviewHandler(s, slog.New(slog.NewTextHandler(&logSink{}, nil)), "test", srv.Listener.Addr().String(), nil)
 	srv.Start()
 	t.Cleanup(srv.Close)
 	dial := func(token string) (*mcp.ClientSession, error) {

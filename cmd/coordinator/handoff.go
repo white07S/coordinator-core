@@ -109,13 +109,14 @@ func pushHandoff(ctx context.Context, run runner.Run, checkout string, h handoff
 		return "", err
 	}
 	title := fmt.Sprintf("#%d: %s", h.issue, h.title)
-	agent := "Agent: " + h.agent + "\n\n"
-	if h.public {
-		agent = ""
-	}
-	body := fmt.Sprintf("Closes #%d\n\n%sA maintainer pushed this branch for the worker: it changes %s, which the "+
-		"worker token may not push.\n\nCommits:\n%s\n", h.issue, agent,
+	body := fmt.Sprintf("Closes #%d\n\nAgent: %s\n\nA maintainer pushed this branch for the worker: it changes %s, which the "+
+		"worker token may not push.\n\nCommits:\n%s\n", h.issue, h.agent,
 		strings.TrimSuffix(claims.Workflows, "/"), commits)
+	if h.public {
+		// The pull request template's sections, naming no agent or token.
+		body = fmt.Sprintf("Closes #%d\n\n## Summary\nThe change for #%d. It changes %s, so a maintainer pushed this "+
+			"branch.\n\n## Commits\n%s\n", h.issue, h.issue, strings.TrimSuffix(claims.Workflows, "/"), commits)
+	}
 	out, err := run(ctx, nil, "gh", "pr", "create", "--repo", h.repo, "--head", h.branch,
 		"--base", strings.TrimPrefix(base, "origin/"), "--title", title, "--body", body)
 	if err != nil {

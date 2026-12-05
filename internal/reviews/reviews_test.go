@@ -91,10 +91,10 @@ func nullable(s string) *string {
 func (w *world) review(id string, in Submission) {
 	w.t.Helper()
 	ctx := context.Background()
-	if _, err := Submit(ctx, w.s, id, in); err != nil {
+	if _, err := Submit(ctx, w.s, id, in, nil); err != nil {
 		w.t.Fatalf("review: %v", err)
 	}
-	if _, err := Submit(ctx, w.s, id, Submission{Stage: "notes"}); err != nil {
+	if _, err := Submit(ctx, w.s, id, Submission{Stage: "notes"}, nil); err != nil {
 		w.t.Fatalf("notes: %v", err)
 	}
 }
@@ -156,32 +156,32 @@ func TestSubmitShape(t *testing.T) {
 	}
 	noProof := leak
 	noProof.Proof = nil
-	_, err := Submit(ctx, w.s, id, Submission{Verdict: "changes", Findings: []Finding{noProof}})
+	_, err := Submit(ctx, w.s, id, Submission{Verdict: "changes", Findings: []Finding{noProof}}, nil)
 	refused(t, err, "blocking without proof")
 	misquoted := leak
 	misquoted.Proof = &Proof{Kind: "spec", Quote: "Never mention customers."}
-	_, err = Submit(ctx, w.s, id, Submission{Verdict: "changes", Findings: []Finding{misquoted}})
+	_, err = Submit(ctx, w.s, id, Submission{Verdict: "changes", Findings: []Finding{misquoted}}, nil)
 	refused(t, err, "a spec quote not in the SPEC")
 	shell := leak
 	shell.Proof = &Proof{Kind: "reproducer", Quote: "fails", Command: "cargo test; rm -rf ~"}
-	_, err = Submit(ctx, w.s, id, Submission{Verdict: "changes", Findings: []Finding{shell}})
+	_, err = Submit(ctx, w.s, id, Submission{Verdict: "changes", Findings: []Finding{shell}}, nil)
 	refused(t, err, "a reproducer with a shell")
-	_, err = Submit(ctx, w.s, id, Submission{Verdict: "clean", Findings: []Finding{leak}})
+	_, err = Submit(ctx, w.s, id, Submission{Verdict: "clean", Findings: []Finding{leak}}, nil)
 	refused(t, err, "clean with a blocking finding")
-	_, err = Submit(ctx, w.s, id, Submission{Verdict: "changes", Findings: []Finding{{Severity: "note", Claim: "naming"}}})
+	_, err = Submit(ctx, w.s, id, Submission{Verdict: "changes", Findings: []Finding{{Severity: "note", Claim: "naming"}}}, nil)
 	refused(t, err, "changes with notes only")
-	_, err = Submit(ctx, w.s, id, Submission{Stage: "notes"})
+	_, err = Submit(ctx, w.s, id, Submission{Stage: "notes"}, nil)
 	refused(t, err, "notes before the review")
 
 	ans, err := Submit(ctx, w.s, id, Submission{Verdict: "changes", Checked: "cargo test: 9 passed",
-		Findings: []Finding{leak, {Severity: "note", Claim: "A clearer name."}}})
+		Findings: []Finding{leak, {Severity: "note", Claim: "A clearer name."}}}, nil)
 	if err != nil || ans.Description != "The description: everything is tested." {
 		t.Fatalf("review: %+v %v", ans, err)
 	}
 	if got := w.outbox(); len(got) != 0 {
 		t.Fatalf("posted before the notes: %q", got)
 	}
-	if _, err := Submit(ctx, w.s, id, Submission{Stage: "notes", Notes: []string{"It says every edge case is tested; none for zero."}}); err != nil {
+	if _, err := Submit(ctx, w.s, id, Submission{Stage: "notes", Notes: []string{"It says every edge case is tested; none for zero."}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	got := w.outbox()
@@ -305,7 +305,7 @@ func TestDisputes(t *testing.T) {
 	}
 	// A dropped finding is never raised again.
 	id := w.running("bbb222", "t2", 2, `["internal/pricing/rates.go"]`)
-	_, err = Submit(ctx, w.s, id, Submission{Verdict: "changes", Findings: []Finding{leak}})
+	_, err = Submit(ctx, w.s, id, Submission{Verdict: "changes", Findings: []Finding{leak}}, nil)
 	refused(t, err, "a SETTLED finding raised again")
 }
 
@@ -356,7 +356,7 @@ func TestLoop(t *testing.T) {
 		id := w.running("bbb222", "t2", 2, `["internal/pricing/rates.go", "b.rs"]`)
 		unchanged := Finding{Severity: "blocking", File: "internal/pricing/round.go", Claim: "Overflow unchecked.",
 			Proof: &Proof{Kind: "rule", Quote: "no panics"}}
-		_, err := Submit(context.Background(), w.s, id, Submission{Verdict: "changes", Findings: []Finding{unchanged}})
+		_, err := Submit(context.Background(), w.s, id, Submission{Verdict: "changes", Findings: []Finding{unchanged}}, nil)
 		refused(t, err, "a new blocking finding on unchanged code without a reproducer")
 		other := Finding{Severity: "blocking", File: "b.rs", Line: 9, Claim: "Unchecked index.", Proof: &Proof{Kind: "rule", Quote: "no panics"}}
 		w.review(id, Submission{Verdict: "changes", Findings: []Finding{other}}) // F1 not listed: fixed; progress
@@ -521,7 +521,7 @@ func TestLifecycleEdges(t *testing.T) {
 	t.Run("claim closed", func(t *testing.T) {
 		w := newWorld(t)
 		id := w.running("aaa111", "t1", 1, "")
-		if _, err := Submit(ctx, w.s, id, Submission{Verdict: "changes", Findings: []Finding{leak}}); err != nil {
+		if _, err := Submit(ctx, w.s, id, Submission{Verdict: "changes", Findings: []Finding{leak}}, nil); err != nil {
 			t.Fatal(err)
 		}
 		var n int
@@ -530,7 +530,7 @@ func TestLifecycleEdges(t *testing.T) {
 			t.Fatal("findings stored before the review is posted")
 		}
 		w.exec(`update claims set closed_at = now(), close_reason = 'merged' where id = $1::uuid`, w.claim)
-		if _, err := Submit(ctx, w.s, id, Submission{Stage: "notes"}); err != nil {
+		if _, err := Submit(ctx, w.s, id, Submission{Stage: "notes"}, nil); err != nil {
 			t.Fatal(err)
 		}
 		var state string
@@ -643,14 +643,14 @@ func TestFallbackKeepsAnUpheldFinding(t *testing.T) {
 	w := newWorld(t)
 	w.review(w.running("aaa111", "t1", 1, ""), Submission{Verdict: "changes", Findings: []Finding{leak}})
 	id := w.running("bbb222", "t2", 2, `["internal/pricing/rates.go"]`)
-	if _, err := Submit(ctx, w.s, id, Submission{Verdict: "changes", Findings: []Finding{leak}}); err != nil {
+	if _, err := Submit(ctx, w.s, id, Submission{Verdict: "changes", Findings: []Finding{leak}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	inTx(t, w.s, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := Owner(ctx, tx, w.repo, 8, "uphold", "1")
 		return err
 	})
-	if _, err := Submit(ctx, w.s, id, Submission{Stage: "notes"}); err != nil {
+	if _, err := Submit(ctx, w.s, id, Submission{Stage: "notes"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if st, d, _ := w.finding(1); st != "open" || d != "upheld" {
@@ -672,12 +672,12 @@ func TestNoteWithASpecLineIsRefused(t *testing.T) {
 	id := w.running("aaa111", "t1", 1, "")
 	downgraded := leak
 	downgraded.Severity = "note"
-	_, err := Submit(context.Background(), w.s, id, Submission{Verdict: "clean", Findings: []Finding{downgraded}})
+	_, err := Submit(context.Background(), w.s, id, Submission{Verdict: "clean", Findings: []Finding{downgraded}}, nil)
 	refused(t, err, "a note with a SPEC line as its proof")
 	rule := Finding{Severity: "note", Claim: "x", Proof: &Proof{Kind: "rule", Quote: "core/ never uses site/"}}
-	_, err = Submit(context.Background(), w.s, id, Submission{Verdict: "clean", Findings: []Finding{rule}})
+	_, err = Submit(context.Background(), w.s, id, Submission{Verdict: "clean", Findings: []Finding{rule}}, nil)
 	refused(t, err, "a note with a RULE line as its proof")
-	if _, err := Submit(context.Background(), w.s, id, Submission{Verdict: "changes", Findings: []Finding{leak}}); err != nil {
+	if _, err := Submit(context.Background(), w.s, id, Submission{Verdict: "changes", Findings: []Finding{leak}}, nil); err != nil {
 		t.Fatalf("the same finding, blocking: %v", err)
 	}
 	if !strings.Contains(prompts.Reviewer, "A finding that the code breaks a SPEC line or a RULE line is BLOCKING") {
@@ -831,11 +831,11 @@ func TestCleanNeedsTests(t *testing.T) {
 	w.exec(`update reviews set changes_code = true where id = $1::uuid`, id)
 	for _, checked := range []string{"", "I read the code.", "I could not run anything. The Bash tool was denied in this environment.",
 		"cargo test: could not run, sccache failed"} {
-		_, err := Submit(ctx, w.s, id, Submission{Verdict: "clean", Checked: checked})
+		_, err := Submit(ctx, w.s, id, Submission{Verdict: "clean", Checked: checked}, nil)
 		refused(t, err, "clean without tests: "+checked)
 	}
 	if _, err := Submit(ctx, w.s, id, Submission{Verdict: "clean",
-		Checked: "cargo test --manifest-path engine/Cargo.toml: test result: ok. 9 passed; 0 failed"}); err != nil {
+		Checked: "cargo test --manifest-path engine/Cargo.toml: test result: ok. 9 passed; 0 failed"}, nil); err != nil {
 		t.Fatalf("clean with tests: %v", err)
 	}
 	for files, want := range map[string]bool{"README.md engine/src/lib.rs": true, "README.md docs/a.md core/LICENSE": false,

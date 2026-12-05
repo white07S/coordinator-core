@@ -72,6 +72,9 @@ func (d *Dispatcher) publicIdentity(repo string) *Identity {
 	return d.PublicIdentity
 }
 
+// isPublic says whether repo is public.
+func (d *Dispatcher) isPublic(repo string) bool { return d.publicIdentity(repo) != nil }
+
 // rules are the rules named in a worker's prompt for repo.
 func (d *Dispatcher) rules(repo string) Rules {
 	r := Rules{Work: d.WorkRules}
@@ -237,7 +240,7 @@ func (d *Dispatcher) releaseEnded(ctx context.Context) error {
 		}
 		err := d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			comment := "The worker session ended without a pull request"
-			if e.reason != "" {
+			if e.reason != "" && !d.Claims.IsPublic(e.repo) {
 				comment += " (" + e.reason + ")"
 			}
 			comment += ". The issue is back in Todo"

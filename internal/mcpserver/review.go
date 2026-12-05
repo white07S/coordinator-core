@@ -19,7 +19,7 @@ import (
 // running review's or arbitration's own (made for that session, only its hash kept, void once it
 // answered or its session ended). A reviewer's token reaches one tool, submit_review; an
 // arbiter's one tool, submit_arbitration: no issue, claim or board, no other review.
-func ReviewHandler(s *store.Store, log *slog.Logger, version, listen string) http.Handler {
+func ReviewHandler(s *store.Store, log *slog.Logger, version, listen string, public func(repo string) bool) http.Handler {
 	reviewer := mcp.NewServer(&mcp.Implementation{Name: "review", Version: version}, nil)
 	reviewer.AddReceivingMiddleware(logCalls(log))
 	// Honest hints: it records an answer of this review only (not destructive, nothing outside).
@@ -34,7 +34,7 @@ func ReviewHandler(s *store.Store, log *slog.Logger, version, listen string) htt
 		if id == "" {
 			return nil, reviews.Answer{}, errNoAgent
 		}
-		ans, err := reviews.Submit(ctx, s, id, in)
+		ans, err := reviews.Submit(ctx, s, id, in, public)
 		return toolResult(log, "submit_review", id, ans, err)
 	})
 	arbiter := mcp.NewServer(&mcp.Implementation{Name: "review", Version: version}, nil)

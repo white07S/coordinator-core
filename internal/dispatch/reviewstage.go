@@ -520,7 +520,7 @@ func (d *Dispatcher) reviewsEnded(ctx context.Context) error {
 	for _, g := range gone {
 		errs = append(errs, d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			if g.answered {
-				return reviews.PostAnswered(ctx, tx, g.id)
+				return reviews.PostAnswered(ctx, tx, g.id, d.isPublic)
 			}
 			if g.attempts < reviewAttempts {
 				_, err := tx.Exec(ctx, `update reviews set state = 'waiting', session_id = null, token_hash = null

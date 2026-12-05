@@ -191,7 +191,7 @@ func findingNumber(id string) int {
 // answered with the pull request's description. Stage notes (after it): the description's
 // unsupported claims; the review is then posted. A reviewer that never sends notes has its review
 // posted when its session ends (PostAnswered).
-func Submit(ctx context.Context, s *store.Store, reviewID string, in Submission) (Answer, error) {
+func Submit(ctx context.Context, s *store.Store, reviewID string, in Submission, public func(repo string) bool) (Answer, error) {
 	var ans Answer
 	err := s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		r, err := loadReview(ctx, tx, reviewID)
@@ -225,7 +225,7 @@ func Submit(ctx context.Context, s *store.Store, reviewID string, in Submission)
 				return err
 			}
 			ans = Answer{Message: "Recorded; the coordinator posts the review. Stop now: this session is ended."}
-			return post(ctx, tx, reviewID)
+			return post(ctx, tx, reviewID, public)
 		}
 		return fmt.Errorf("%w: stage must be review or notes", ErrRefused)
 	})
@@ -233,8 +233,9 @@ func Submit(ctx context.Context, s *store.Store, reviewID string, in Submission)
 }
 
 // PostAnswered posts the review of a session that ended after its review but before its notes.
-func PostAnswered(ctx context.Context, tx pgx.Tx, reviewID string) error {
-	return post(ctx, tx, reviewID)
+// public says whether a repository is public (nil: none is).
+func PostAnswered(ctx context.Context, tx pgx.Tx, reviewID string, public func(repo string) bool) error {
+	return post(ctx, tx, reviewID, public)
 }
 
 // record checks a review against the prompt's rules and the findings as they stand, and keeps it
@@ -509,7 +510,7 @@ func ReproducerArgs(command string) ([]string, error) {
 // on the pull request with what follows from it: review:clean (clean), changes-requested on the
 // issue (changes: the same worker is resumed), or, when the loop stops, review:stuck and one
 // comment for the owner instead of another round.
-func post(ctx context.Context, tx pgx.Tx, reviewID string) error {
+func post(ctx context.Context, tx pgx.Tx, reviewID string, public func(repo string) bool) error {
 	r, err := loadReview(ctx, tx, reviewID)
 	if err != nil {
 		return err
@@ -578,7 +579,8 @@ func post(ctx context.Context, tx pgx.Tx, reviewID string) error {
 		return err
 	}
 	writes := []outbox.Write{{Repo: r.repo, Issue: r.pull, Key: "review:" + reviewID,
-		Payload: outbox.PullReview{Commit: r.head, Body: reviewBody(r, verdict, checked, unclear, noteList, all, trips)}}}
+		Payload: outbox.PullReview{Commit: r.head, Body: reviewBody(r, verdict, checked, unclear, noteList, all, trips,
+			public != nil && public(r.repo))}}}
 	switch {
 	case trips != "":
 		if _, err := tx.Exec(ctx, `update review_loops set stuck_at = now(), stuck_reason = $3 where repo = $1 and pull = $2`,
@@ -618,7 +620,7 @@ func resumeWorker(ctx context.Context, tx pgx.Tx, repo string, pull int) error {
 // reviewBody is the review as posted: who reviewed which head in which round, the verdict, the
 // findings still open (numbered for the worker's answers and the owner's commands), the notes,
 // what it ran, and the description's unsupported claims.
-func reviewBody(r review, verdict, checked, unclear string, notes []string, all []stored, trips string) string {
+func reviewBody(r review, verdict, checked, unclear string, notes []string, all []stored, trips string, public bool) string {
 	var b strings.Builder
 	head := "**Clean**: no open blocking finding."
 	if verdict == "changes" {
@@ -628,8 +630,13 @@ func reviewBody(r review, verdict, checked, unclear string, notes []string, all 
 		head = "**Stopped for the owner**: " + trips + ". No further automatic rounds."
 	}
 	fmt.Fprintf(&b, "## Independent review, round %d, of %s\n\n%s\n\n", r.round, r.head, head)
-	fmt.Fprintf(&b, "Reviewer: %s (%s), session %s; the author's provider: %s. Read-only, from the issue's spec and the diff only.\n\n",
-		r.reviewer, r.model, r.session, r.author)
+	if public {
+		// Who reviewed (provider, model, session) stays in the coordinator's records.
+		b.WriteString("Read-only, from the issue's spec and the diff only.\n\n")
+	} else {
+		fmt.Fprintf(&b, "Reviewer: %s (%s), session %s; the author's provider: %s. Read-only, from the issue's spec and the diff only.\n\n",
+			r.reviewer, r.model, r.session, r.author)
+	}
 	var open, newNotes []stored
 	for _, f := range all {
 		switch {
