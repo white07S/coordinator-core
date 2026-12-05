@@ -1,6 +1,7 @@
 """Tests of leakscan.py: python3 -B -m unittest discover -s scripts -p 'test_*.py'."""
 
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -109,6 +110,40 @@ class LeakScan(unittest.TestCase):
         self.assertTrue(found)
         self.assertFalse(any("example-private" in p or "ops@" in p for p in found), found)
 
+
+class Range(unittest.TestCase):
+    """The commits checked: base..head, or the whole branch when the base is unknown or not an
+    ancestor (a force-push, a new branch)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cwd = os.getcwd()
+        os.chdir(self.tmp.name)
+        env = {**os.environ, "GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@example.com",
+               "GIT_COMMITTER_NAME": "a", "GIT_COMMITTER_EMAIL": "a@example.com"}
+        run = lambda *a: subprocess.run(["git", *a], check=True, capture_output=True, text=True, env=env).stdout.strip()
+        run("init", "-q", "-b", "main")
+        run("commit", "-q", "--allow-empty", "-m", "one")
+        self.one = run("rev-parse", "HEAD")
+        run("commit", "-q", "--allow-empty", "-m", "two")
+        self.two = run("rev-parse", "HEAD")
+        run("checkout", "-q", "--orphan", "other")
+        run("commit", "-q", "--allow-empty", "-m", "elsewhere")
+        self.other = run("rev-parse", "HEAD")
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+        self.tmp.cleanup()
+
+    def test_ranges(self):
+        self.assertEqual(leakscan.commit_range(self.one, self.two), [self.two])
+        self.assertEqual(sorted(leakscan.commit_range("-", self.two)), sorted([self.one, self.two]))
+        self.assertEqual(sorted(leakscan.commit_range("0" * 40, self.two)), sorted([self.one, self.two]))  # unknown here
+        self.assertEqual(sorted(leakscan.commit_range(self.other, self.two)), sorted([self.one, self.two]))  # not an ancestor
+
+    def test_a_git_failure_is_named(self):
+        with self.assertRaises(leakscan.ScanError):
+            leakscan.commit_range("-", "0" * 40)
 
 if __name__ == "__main__":
     unittest.main()

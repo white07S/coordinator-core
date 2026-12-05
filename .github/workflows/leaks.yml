@@ -43,6 +43,15 @@ jobs:
           if [ "$EVENT" = pull_request ]; then range="$PR_BASE..$PR_HEAD"
           elif [ "$EVENT" = push ] && [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then range="$BEFORE..$AFTER"
           else range="HEAD"; fi   # a first push, or a release: everything reachable
+          # A base this clone does not have, or that is not an ancestor of the head (a force-push,
+          # a new branch): everything reachable from the head.
+          if [[ "$range" == *..* ]]; then
+            base="${range%%..*}" head="${range##*..}"
+            if ! git cat-file -e "$base^{commit}" 2>/dev/null || ! git merge-base --is-ancestor "$base" "$head"; then
+              echo "::notice::$base is not an ancestor of $head here: checking every commit reachable from it"
+              range="$head"
+            fi
+          fi
           echo "RANGE=$range" >> "$GITHUB_ENV"
       - name: No secret in the code or in the commits added
         run: |

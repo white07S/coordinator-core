@@ -132,7 +132,22 @@ def check_ident(who, ident, entries):
 
 
 def git(*args):
-    return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+    out = subprocess.run(["git", *args], capture_output=True, text=True)
+    if out.returncode != 0:
+        raise ScanError(f"git {args[0]} failed: {out.stderr.strip().splitlines()[-1] if out.stderr.strip() else out.returncode}")
+    return out.stdout
+
+
+def commit_range(base, head):
+    """The commits to check: base..head, or every commit reachable from head when base is "-", is
+    unknown here, or is not an ancestor of head (a force-push, a new branch)."""
+    if base != "-":
+        known = subprocess.run(["git", "cat-file", "-e", base + "^{commit}"], capture_output=True).returncode == 0
+        if known and subprocess.run(["git", "merge-base", "--is-ancestor", base, head], capture_output=True).returncode == 0:
+            return git("rev-list", f"{base}..{head}").split()
+        print(f"leakscan: {base[:12]} is not an ancestor of {head[:12]} here (a force-push or a new branch): "
+              "checking every commit reachable from the head", file=sys.stderr)
+    return git("rev-list", head).split()
 
 
 def main():
@@ -145,25 +160,29 @@ def main():
         print(f"leakscan: {e}", file=sys.stderr)
         return 2
     problems = []
-    if sys.argv[1] == "commit-msg":
-        with open(sys.argv[2], encoding="utf-8") as f:
-            problems = check_message(editor_text(f.read()), entries)
-        for who, var in (("author", "GIT_AUTHOR_IDENT"), ("committer", "GIT_COMMITTER_IDENT")):
-            ident = git("var", var).rsplit(">", 1)[0] + ">"
-            problems += check_ident(who, ident, entries)
-    elif sys.argv[1] == "commits":
-        base, head = sys.argv[2], sys.argv[3]
-        for sha in git("rev-list", head if base == "-" else f"{base}..{head}").split():
-            msg = git("log", "-1", "--format=%B", sha)
-            ids = git("log", "-1", "--format=%an <%ae>%n%cn <%ce>", sha).splitlines()
-            found = check_message(msg, entries) + check_ident("author", ids[0], entries) + check_ident("committer", ids[1], entries)
-            problems += [f"{sha[:12]}: {p}" for p in found]
-    else:
-        with open(sys.argv[2], encoding="utf-8", errors="replace") as f:
-            text = f.read()
-        problems = denied(text, entries)
-        if sys.argv[1] == "text" and WORKERS.search(text):
-            problems.append("names an automated worker or tool credit")
+    try:
+        if sys.argv[1] == "commit-msg":
+            with open(sys.argv[2], encoding="utf-8") as f:
+                problems = check_message(editor_text(f.read()), entries)
+            for who, var in (("author", "GIT_AUTHOR_IDENT"), ("committer", "GIT_COMMITTER_IDENT")):
+                ident = git("var", var).rsplit(">", 1)[0] + ">"
+                problems += check_ident(who, ident, entries)
+        elif sys.argv[1] == "commits":
+            base, head = sys.argv[2], sys.argv[3]
+            for sha in commit_range(base, head):
+                msg = git("log", "-1", "--format=%B", sha)
+                ids = git("log", "-1", "--format=%an <%ae>%n%cn <%ce>", sha).splitlines()
+                found = check_message(msg, entries) + check_ident("author", ids[0], entries) + check_ident("committer", ids[1], entries)
+                problems += [f"{sha[:12]}: {p}" for p in found]
+        else:
+            with open(sys.argv[2], encoding="utf-8", errors="replace") as f:
+                text = f.read()
+            problems = denied(text, entries)
+            if sys.argv[1] == "text" and WORKERS.search(text):
+                problems.append("names an automated worker or tool credit")
+    except ScanError as e:
+        print(f"leakscan: {e}", file=sys.stderr)
+        return 2
     if entries is None:
         print("leakscan: no deny-list here; only the trailer and author checks ran", file=sys.stderr)
     for p in problems:
