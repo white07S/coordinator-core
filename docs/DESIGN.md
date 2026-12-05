@@ -1184,8 +1184,9 @@ sessions, the next claim of the issue), `TestCeilingHardDefaultAndLeftAlone`,
 
 ## 9. The dispatcher
 
-**Going live (the go-live kit).** New sessions start only while the
-configuration allows it (`dispatcher.enabled`) **and** the owner's run-time switch is on
+**Going live (the go-live kit).** New worker sessions start only while the
+configuration allows it (`dispatcher.enabled`) **and** the owner's run-time switch is on (reviews
+need only the configuration)
 (`switches`, migration 0023; no row is off). `coordinator go-live on` throws it after every precondition
 and a trial of the worker's GitHub token on throwaway branches pass (`internal/golive`; the trial
 runs in the written repositories that are not public, or those `-trial-in` names, each a written
@@ -1195,7 +1196,7 @@ nothing left to try in, `go-live on` refuses; the
 rulesets on `main` and on the trial's bases, and the worker's access, are managed outside the
 coordinator, which the kit only checks: active, pull requests only, merge commits only, no
 force pushes, only Admin bypassing; the kit reads the service's own settings, over any `.env`, and refuses a
-database of another deployment; a start queued before a pause is not handed out while off);
+database of another deployment; a worker start queued before a pause is not handed out while off, a review's is);
 `coordinator dispatcher off` undoes it at once, with no deploy. Off, the dispatcher still watches, ends
 and cleans up the sessions already running, and still starts the review stage's reviews (the
 switch holds work; a review only reads). The runner reads the workers' GitHub token's expiry

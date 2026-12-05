@@ -176,8 +176,8 @@ To stop more:
 
 ## Going live
 
-New sessions start only when the configuration allows it (`coordinator.dispatcher.enabled`) and
-the owner's switch is on. `go-live` throws the switch, but only after checking every
+New worker sessions start only when the configuration allows it (`coordinator.dispatcher.enabled`)
+and the owner's switch is on; reviews need only the configuration. `go-live` throws the switch, but only after checking every
 precondition.
 
 Run it on the runner's machine:
