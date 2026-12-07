@@ -27,6 +27,7 @@ const (
 	KindLinkedBranch = "linked_branch" // a branch created and linked to the issue
 	KindIssueState   = "issue_state"   // the issue opened or closed
 	KindPullReview   = "pull_review"   // a review of a pull request's commit, with a marker
+	KindLand         = "land"          // a pull request's head put on its base branch
 )
 
 // LabelGroup makes Value the one label of the issue that starts with Prefix ("owner:"), or none
@@ -74,6 +75,16 @@ type Comment struct {
 type PullReview struct {
 	Commit string `json:"commit"`
 	Body   string `json:"body"`
+}
+
+// Land puts Head, a pull request's reviewed commit, on its base branch Base by Method; the row's
+// issue is the pull request. Evidence is why it may land, for the record. The worker's Land does
+// it.
+type Land struct {
+	Method   string   `json:"method"`
+	Head     string   `json:"head"`
+	Base     string   `json:"base"`
+	Evidence []string `json:"evidence"`
 }
 
 // CreateIssue opens an issue; the worker appends the row's marker to Body.
@@ -144,6 +155,8 @@ func (w Write) kind() string {
 		return KindIssueState
 	case PullReview:
 		return KindPullReview
+	case Land:
+		return KindLand
 	}
 	return ""
 }

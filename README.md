@@ -69,7 +69,8 @@ In `github.json`: `watch` lists the repositories to mirror; `write_scope` where 
 may write (a repository, optionally only its issues carrying `only_label` and the ones it created);
 `worker` is the GitHub login the worker sessions act as (a machine user with Write, never an
 admin); `repositories` gives each one's board Project value and, optionally, `workers` and
-`reviewers` per provider. `owner_token_expires` (optional) warns ahead of the expiry of the token that manages the
+`reviewers` per provider, and `land` (`off`, the default, `merge` or `fast-forward`, with its
+`identity`: see [Landing](docs/guides/review-stage.md#landing)). `owner_token_expires` (optional) warns ahead of the expiry of the token that manages the
 repositories. The status page is then at
 `http://127.0.0.1:8538/` (its data, as JSON: `/api/status` there). The guides write
 `coordinator`: the binary you built, on your `PATH` or by its path. Agents reach `/mcp` with a token made by
@@ -159,7 +160,7 @@ is refused. `<provider>` is `claude` or `codex`; `[]` is an entry of a list.
 | `tracker.github.api_url` | URL | `https://api.github.com` | GitHub's REST and GraphQL API | `"https://api.github.com"` |
 | `tracker.github.token_env` | variable name | one of these two | the variable holding the coordinator's GitHub token, read first | `"COORDINATOR_GITHUB_TOKEN"` |
 | `tracker.github.token_file` | path | one of these two | the file holding the token, when the variable is unset | `"~/.config/coordinator/github-token"` |
-| `tracker.github.repositories_file` | path | this, or the two lists below | the repositories file: `watch`, `write_scope`, `worker`, each repository's Project, `workers` and `reviewers` (shape: `examples/github.json`) | `"/etc/coordinator/github.json"` |
+| `tracker.github.repositories_file` | path | this, or the two lists below | the repositories file: `watch`, `write_scope`, `worker`, each repository's Project, `workers`, `reviewers`, `land` (`off` by default, `merge`, `fast-forward`) and `identity` (shape: `examples/github.json`) | `"/etc/coordinator/github.json"` |
 | `tracker.github.repositories` | list of `owner/name` | without a repositories file: required | the repositories to mirror | `["acme/shop"]` |
 | `tracker.github.write_scope[].repository` | `owner/name` | without a repositories file: required (may be empty) | a watched repository the coordinator may write to | `"acme/shop"` |
 | `tracker.github.write_scope[].only_label` | label | none | write only to issues with this label, those it created, and their claims' pull requests | `"automation"` |

@@ -1413,7 +1413,8 @@ stage's own, `review_loops.requested_by`). A set-aside review no longer reserves
 (migration 0030), so the dispatcher reviews that head afresh; it re-reads the loop under its lock
 when it queues, so a round is never queued on the state from before an undo.
 
-*The merge gate* (`coordinator review-gate <repo> <pull>`, read-only, for a maintainer):
+*The merge gate* (`coordinator review-gate <repo> <pull>`, read-only, for a maintainer; also
+what landing asks, below):
 checks green on the current head; a posted review of exactly that head by the other provider,
 clean or with every blocking finding settled since; every blocking finding fixed, dropped (by
 evidence or the arbiter) or decided by the owner; no changes requested; no change under
@@ -1425,6 +1426,36 @@ provider and waiting without it, budget, the notice; only green worker pull requ
 supersedes; retries; a review session has no claim; disputes routed to a reproducer or an
 arbiter), `internal/runner` (the fresh worktree; the Claude and Codex reviewer launches;
 reproducers), `internal/mcpserver` (the endpoint's tokens and its one tool per kind).
+
+**Landing.** The repositories file says per repository what the leader does with a worker's pull
+request once the merge gate passes: `land` is `off` (the default), `merge` or `fast-forward`; any
+other value is refused when the file is read. `fast-forward` also needs the `identity` (name and
+email) every commit must carry; a public repository without one uses `public_identity`.
+`internal/prflow` (`Lander`, a leader part, a round a minute) looks at each claim in review whose
+open pull request the worker login opened from a branch of the repository itself, outside a fix
+round. It asks `reviews.Gate`, the function `review-gate` prints, and further leaves for a human a
+pull request whose review loop is stopped, or that targets another base than its review's.
+
+*Through the outbox.* A pass records the intent, a `land` row on the pull request keyed by head
+and method; nothing is written to GitHub before it commits. Delivering it looks at the base
+first: a base that already has the head is never landed again, and after an unknown outcome that
+is how the landing is recognised. It then asks the gate again and re-reads the head and base.
+`merge` merges the pull request with a merge commit, only while its head is the reviewed one.
+`fast-forward` moves the base branch to the head, never by force, only when the head contains the
+base and the author and committer of every commit between them are exactly the identity. A
+landing is recorded in a comment on the pull request with the gate's lines (in a public
+repository only the conditions' names) and the landed commit. The write scope applies as to every
+write; the dispatcher's switch does not (turn landing off with `land`).
+
+*Left for a human.* What is not landed (the gate failing, the identity or the base refusing,
+GitHub refusing) fires the notice `land-<owner>-<repo>-<pull>` with why, on the `dispatch` route,
+once two rounds in a row found it; not while its checks are pending or the head's review waits or
+runs. A refusal at delivery is the row's result, not a dead row. A gate or head that changed
+between intent and delivery is judged again by a later round; the other refusals stand for that
+head.
+
+*Tested:* `internal/prflow` (each policy, a lost reply, each refusal, a head moved after the
+review and after the intent), `internal/reviews` (each gate condition alone), `config`.
 
 **The model policy.** `coordinator.dispatcher.models` is a table, read top to bottom:
 provider, and optionally the issue's type and size, to a model and an effort (`default` leaves

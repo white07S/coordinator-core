@@ -1,0 +1,86 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+// Signature is a commit's author or committer, as git records it.
+type Signature struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+// Commit is a commit's id and who made it.
+type Commit struct {
+	SHA               string
+	Author, Committer Signature
+}
+
+// Comparison is head against base: Status is "ahead", "behind", "identical" or "diverged", and
+// Commits are those of head that base has not, all of them (Total says how many there are).
+type Comparison struct {
+	Status  string
+	Total   int
+	Commits []Commit
+}
+
+// escapeRef escapes a branch name or commit id for a path, keeping its slashes.
+func escapeRef(ref string) string {
+	parts := strings.Split(ref, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
+}
+
+// Compare compares two refs (base...head), with every page of commits.
+func (c *Client) Compare(ctx context.Context, repo Repo, base, head string) (Comparison, error) {
+	var out Comparison
+	path := fmt.Sprintf("%s/compare/%s...%s?per_page=100", repo.path(), escapeRef(base), escapeRef(head))
+	err := c.pages(ctx, path, func(b []byte) (bool, error) {
+		var page struct {
+			Status  string `json:"status"`
+			Total   int    `json:"total_commits"`
+			Commits []struct {
+				SHA    string `json:"sha"`
+				Commit struct {
+					Author    Signature `json:"author"`
+					Committer Signature `json:"committer"`
+				} `json:"commit"`
+			} `json:"commits"`
+		}
+		if err := json.Unmarshal(b, &page); err != nil {
+			return false, err
+		}
+		out.Status, out.Total = page.Status, page.Total
+		for _, x := range page.Commits {
+			out.Commits = append(out.Commits, Commit{SHA: x.SHA, Author: x.Commit.Author, Committer: x.Commit.Committer})
+		}
+		return true, nil
+	})
+	return out, err
+}
+
+// MergePull merges a pull request with a merge commit, only while its head is sha (GitHub
+// refuses otherwise), and returns the merge commit.
+func (c *Client) MergePull(ctx context.Context, repo Repo, number int, sha string) (string, error) {
+	var out struct {
+		SHA string `json:"sha"`
+	}
+	_, err := c.rest(ctx, http.MethodPut, fmt.Sprintf("%s/pulls/%d/merge", repo.path(), number),
+		map[string]any{"sha": sha, "merge_method": "merge"}, &out)
+	return out.SHA, err
+}
+
+// FastForward moves a branch to sha, never by force: GitHub refuses a commit that does not
+// contain the branch's head.
+func (c *Client) FastForward(ctx context.Context, repo Repo, branch, sha string) error {
+	_, err := c.rest(ctx, http.MethodPatch, repo.path()+"/git/refs/heads/"+escapeRef(branch),
+		map[string]any{"sha": sha, "force": false}, nil)
+	return err
+}

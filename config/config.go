@@ -28,6 +28,7 @@ import (
 	"github.com/white07S/coordinator-core/internal/ceiling"
 	"github.com/white07S/coordinator-core/internal/intake"
 	"github.com/white07S/coordinator-core/internal/models"
+	"github.com/white07S/coordinator-core/internal/prflow"
 	"github.com/white07S/coordinator-core/internal/store"
 )
 
@@ -176,6 +177,9 @@ type GitHub struct {
 	// GitHub noreply address); required with Public. From the repositories file's
 	// `public_identity` (or given here with no file).
 	PublicIdentity *Identity `json:"public_identity,omitempty"`
+	// Land is how each repository's worker pull requests are landed once the merge gate passes:
+	// the repositories file's `land` and `identity` per repository (none without a file).
+	Land map[string]prflow.Rule `json:"-"`
 	// PublicOwnerLabel is the owner label a claim puts on its issue in a public repository, in
 	// place of `owner:<agent>`, which would name the agent; default "owner:agent".
 	PublicOwnerLabel string    `json:"public_owner_label,omitempty"`
@@ -464,6 +468,8 @@ func (g *GitHub) loadRepositories() error {
 			Workers   map[string]int `json:"workers"`
 			Reviewers map[string]int `json:"reviewers"`
 			Public    bool           `json:"public"`
+			Land      string         `json:"land"`
+			Identity  *Identity      `json:"identity"`
 		} `json:"repositories"`
 	}
 	if err := json.Unmarshal(b, &f); err != nil {
@@ -511,6 +517,40 @@ func (g *GitHub) loadRepositories() error {
 	slices.Sort(g.Public)
 	if f.Identity != nil && f.Identity.Name != "" {
 		g.PublicIdentity = f.Identity
+	}
+	for key, r := range f.Repos {
+		bad := func(why string) error {
+			return fmt.Errorf("tracker.github.repositories_file %s: repositories.%s: %s", path, key, why)
+		}
+		switch r.Land {
+		case "", prflow.LandOff:
+			continue
+		case prflow.LandMerge, prflow.LandFastForward:
+		default:
+			return bad(fmt.Sprintf("land %q is not off, merge or fast-forward", r.Land))
+		}
+		if !slices.ContainsFunc(f.Watch, func(w string) bool { return strings.EqualFold(w, r.FullName) }) {
+			return bad("land needs the full_name of a watched repository")
+		}
+		name := strings.ToLower(r.FullName)
+		if _, twice := g.Land[name]; twice {
+			return bad("land is set twice for " + r.FullName)
+		}
+		rule := prflow.Rule{Method: r.Land}
+		if r.Land == prflow.LandFastForward {
+			id := r.Identity
+			if id == nil && r.Public {
+				id = g.PublicIdentity
+			}
+			if id == nil || !validIdentity(*id) {
+				return bad("land fast-forward needs an identity (a name and an email address; a public repository may use public_identity)")
+			}
+			rule.Name, rule.Email = id.Name, id.Email
+		}
+		if g.Land == nil {
+			g.Land = map[string]prflow.Rule{}
+		}
+		g.Land[name] = rule
 	}
 	g.Repositories, g.WriteScope, g.Worker = f.Watch, &scope, f.Worker
 	return nil

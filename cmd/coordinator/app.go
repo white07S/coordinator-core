@@ -52,6 +52,7 @@ type app struct {
 	digest    *digest.Digest       // nil without coordinator.digest
 	splits    *splits.Creator      // split proposals of size L issues
 	dispatch  *dispatch.Dispatcher // nil unless coordinator.dispatcher.enabled
+	lander    *prflow.Lander       // nil unless a repository sets land
 	runnerAPI *dispatch.API        // the runner's API; refuses every token when no runner is named
 
 	epochStarted func(fence int64) // tests: after the rebuild, before the writers start
@@ -146,7 +147,18 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 		dig = &digest.Digest{Store: s, Lease: lease, Notifier: notifier, Route: cfg.Notifier.Alertmanager.Routes["digest"],
 			At: at, Board: claimSvc.BoardKey(), Log: log}
 	}
+	deliveries := &outbox.Worker{Store: s, GitHub: client, Leader: lease, Log: log}
+	var lander *prflow.Lander
+	if len(gh.Land) > 0 {
+		lander = &prflow.Lander{Store: s, Lease: lease, GitHub: client, Rules: gh.Land, WorkerLogin: gh.Worker,
+			Public: gh.IsPublic, Log: log}
+		if notifier != nil && cfg.Notifier.Alertmanager != nil {
+			lander.Incidents, lander.Route = &notify.Incidents{Notifier: notifier}, cfg.Notifier.Alertmanager.Routes["dispatch"]
+		}
+		deliveries.Land = lander.Deliver
+	}
 	return &app{
+		lander: lander,
 		splits: &splits.Creator{Store: s, Lease: lease, Intake: in, Board: claimSvc.BoardKey(), Public: gh.IsPublic, Log: log,
 			SubIssues: func(ctx context.Context, repo string, issue int) (int, error) {
 				subs, err := client.SubIssues(ctx, github.Repo(repo), issue)
@@ -155,7 +167,7 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 		digest: dig,
 		usage:  rec, budget: watch, auth: logins, ceiling: ceil, dispatch: disp, runnerAPI: api,
 		cfg: cfg, store: s, log: log, lease: lease, claims: claimSvc, intake: in, poller: p,
-		outbox: &outbox.Worker{Store: s, GitHub: client, Leader: lease, Log: log},
+		outbox: deliveries,
 		sweeps: &sweeps.Sweeper{Store: s, Leader: lease, Repositories: repos},
 		release: &releasesweep.Sweep{Claims: claimSvc, GitHub: client, Leader: lease, Repositories: repos, Log: log,
 			StallAfter: co.Release.StallAfter.Duration, Interval: co.Release.Interval.Duration,
@@ -263,6 +275,9 @@ func (a *app) epoch(ctx context.Context, renew time.Duration) {
 		part("digest", a.digest.Run)
 	}
 	part("splits", a.splits.Run)
+	if a.lander != nil {
+		part("land", a.lander.Run)
+	}
 	if a.dispatch != nil {
 		part("dispatch", a.dispatch.Run)
 	}

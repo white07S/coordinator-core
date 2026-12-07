@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/white07S/coordinator-core/internal/prflow"
 )
 
 // The example file loads, and every value comes from it.
@@ -582,5 +584,36 @@ func TestPublicOwnerLabelIsNoAgents(t *testing.T) {
 	b, _ = json.Marshal(doc)
 	if _, err := Load(write(t, string(b))); err == nil || !strings.Contains(err.Error(), `is the own label of claude's agent "claude"`) {
 		t.Fatalf("the label of /assign claude: %v", err)
+	}
+}
+
+// A repository's land policy: off by default, an unknown value refused, and a fast-forward needs
+// the identity its commits must carry.
+func TestLandPolicy(t *testing.T) {
+	const identity = `{"name": "acme", "email": "1+acme@users.noreply.github.com"}`
+	for entry, want := range map[string]struct {
+		rule prflow.Rule
+		err  string
+	}{
+		``:                  {},
+		`, "land": "off"`:   {},
+		`, "land": "merge"`: {rule: prflow.Rule{Method: "merge"}},
+		`, "land": "fast-forward", "identity": ` + identity: {rule: prflow.Rule{Method: "fast-forward", Name: "acme", Email: "1+acme@users.noreply.github.com"}},
+		`, "land": "fast-forward", "public": true`:          {rule: prflow.Rule{Method: "fast-forward", Name: "pub", Email: "pub@example.com"}},
+		`, "land": "fast-forward"`:                          {err: "needs an identity"},
+		`, "land": "squash"`:                                {err: `land "squash" is not off, merge or fast-forward`},
+		`, "land": true`:                                    {err: "cannot unmarshal"},
+	} {
+		t.Setenv(GitHubFileEnv, write(t, `{"watch": ["acme/shop"], "write_scope": [], "worker": "acme-bot",
+			"public_identity": {"name": "pub", "email": "pub@example.com"},
+			"repositories": {"shop": {"full_name": "acme/shop"`+entry+`}}}`))
+		c, err := Load("testdata/coordinator.json")
+		if want.err != "" {
+			if err == nil || !strings.Contains(err.Error(), want.err) {
+				t.Errorf("%s: want %q, got %v", entry, want.err, err)
+			}
+		} else if err != nil || c.Tracker.GitHub.Land["acme/shop"] != want.rule {
+			t.Errorf("%s: %v %+v", entry, err, c.Tracker.GitHub.Land)
+		}
 	}
 }

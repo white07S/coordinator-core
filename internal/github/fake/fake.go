@@ -104,6 +104,7 @@ type Repo struct {
 	BranchSHAs  map[string]string
 	// CheckRuns by commit: each run's status and conclusion ("completed"/"success", "in_progress"/"").
 	CheckRuns map[string][][2]string
+	Commits   map[string]Commit
 }
 
 // Issue is an issue or pull request of the fake.
@@ -125,6 +126,7 @@ type Issue struct {
 	Author         string // a pull request's author (login)
 	Files          []string
 	MergedAt       *time.Time
+	MergeCommit    string
 	Reviews        []Review
 	Comments       []Comment
 	BlockedBy      []int64
@@ -548,6 +550,10 @@ func (g *GitHub) route(r *http.Request, body []byte, write bool) (int, any) {
 	now := time.Now()
 	q := r.URL.Query()
 	switch {
+	case r.Method == http.MethodGet && len(rest) >= 2 && rest[0] == "compare":
+		return compare(repo, strings.Join(rest[1:], "/"))
+	case (r.Method == http.MethodPut && rest[0] == "pulls") || (r.Method == http.MethodPatch && rest[0] == "git"):
+		return g.land(r, repo, rest, body)
 	case r.Method == http.MethodGet && len(rest) >= 2 && rest[0] == "branches":
 		at, ok := repo.BranchDates[strings.Join(rest[1:], "/")]
 		if !ok {
