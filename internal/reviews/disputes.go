@@ -376,6 +376,22 @@ func Owner(ctx context.Context, tx pgx.Tx, repo string, pull int, command, arg, 
 		}
 		return fmt.Sprintf("`/spec`: the SPEC of this pull request is amended; every later review reads it. %d finding(s) waiting for it are open again.", tag.RowsAffected()), nil
 	case "review":
+		// A loop stopped before its round was posted: the head is reviewed again, no round added.
+		again, err := tx.Exec(ctx, `update reviews set state = 'superseded', failed_reason = 'set aside'
+			 where kind = 'review' and repo = $1 and pull = $2 and state = 'failed' and failed_reason = $3
+			   and exists (select 1 from review_loops where repo = $1 and pull = $2 and stuck_at is not null)`, repo, pull, UnprovenTests)
+		if err != nil {
+			return "", err
+		}
+		if again.RowsAffected() > 0 {
+			if err := undoLoop(ctx, tx, repo, pull, `rounds = rounds`, false); err != nil {
+				return "", err
+			}
+			if err := outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: pull, Payload: outbox.Label{Name: StuckLabel, Present: false}}); err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("`/review`: the review loop of #%d resumes: its head is reviewed again.", pull), nil
+		}
 		tag, err := tx.Exec(ctx, `update review_loops set stuck_at = null, stuck_reason = null, max_rounds = rounds + 1
 			 where repo = $1 and pull = $2 and stuck_at is not null`, repo, pull)
 		if err != nil {

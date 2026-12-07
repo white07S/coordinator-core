@@ -5,9 +5,14 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+Upgrading: run `coordinator migrate` before starting this version (migrations 0046 and 0047).
+
 - claims: a Status or owner label changed by a bot, an app or a board workflow no longer
   releases a claim, and neither does a change whose author the timeline does not show; a claim
   released that way whose pull request is still open is reopened.
+- review: a clean verdict refused for missing test output now says what was missing and lists
+  the accepted commands and outcome lines; when every session of a review ends on that refusal,
+  the review loop stops for the owner (`review:stuck`), and `/review` reviews the head again.
 - landing: update clean pull requests behind their base through a merge and an independent
   delta review before fast-forward landing; merge-only reviews preserve the review-round budget.
 
