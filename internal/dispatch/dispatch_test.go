@@ -69,6 +69,16 @@ func (p *pulls) CheckState(context.Context, github.Repo, string) (github.Checks,
 	return p.checks, nil
 }
 
+func (p *pulls) CheckRuns(context.Context, github.Repo, string) ([]github.CheckRun, error) {
+	switch p.checks {
+	case "", github.ChecksSuccess:
+		return []github.CheckRun{{Name: "test", Status: "completed", Conclusion: "success"}}, nil
+	case github.ChecksFailure:
+		return []github.CheckRun{{Name: "test", Status: "completed", Conclusion: "failure"}}, nil
+	}
+	return []github.CheckRun{{Name: "test", Status: "in_progress"}}, nil
+}
+
 func (p *pulls) CheckFailures(context.Context, github.Repo, string) ([]github.CheckFailure, error) {
 	return p.failures, nil
 }

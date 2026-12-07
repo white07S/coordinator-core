@@ -1328,8 +1328,10 @@ repository and cannot know what its tests need (a server, roles, a pooler), and 
 would hand an unsandboxed session that runs the pull request's code the rights to do so. CI already
 runs those tests, and a review is queued only once the head's checks are green. So the prompt tells
 the reviewer to name every skipped test in `skipped`, and the posted review lists them as not
-passed, with CI's result on the reviewed head. Neither the coordinator nor the review checks that
-CI ran those very tests, and the list is the reviewer's own report.
+passed, with each CI check run on the reviewed head and its conclusion, as read when the review was
+queued (`reviews.check_runs`). Green includes skipped and neutral runs, so the runs are quoted, not
+summed up as a success. Neither the coordinator nor the review checks which run, if any, ran those
+very tests, and the list is the reviewer's own report.
 
 A finding's evidence: only a blocking finding has a proof of its own (`review_findings_check`); a
 note that comes with evidence keeps it in its text, so one refused record never loses a

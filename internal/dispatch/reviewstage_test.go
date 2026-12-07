@@ -96,6 +96,11 @@ func TestReviewByTheOtherProvider(t *testing.T) {
 			t.Errorf("prompt has %q", never)
 		}
 	}
+	var runs string
+	w.one(`select check_runs->0->>'name' || ': ' || (check_runs->0->>'conclusion') from reviews where repo = $1`, []any{&runs}, w.repo)
+	if runs != "test: success" {
+		t.Errorf("the head's check runs kept with the review: %q", runs)
+	}
 	var hashed, kept int
 	w.one(`select count(*) filter (where token_hash is not null), count(*) filter (where session_id = $2::uuid)
 		from reviews where repo = $1`, []any{&hashed, &kept}, w.repo, a.SessionID)

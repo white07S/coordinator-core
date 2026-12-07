@@ -101,39 +101,56 @@ const (
 	ChecksFailure Checks = "failure"
 )
 
-// CheckState reads the check runs of a commit (every app's, every page).
-func (c *Client) CheckState(ctx context.Context, repo Repo, sha string) (Checks, error) {
-	total, failed, running := 0, 0, 0
+// CheckRun is one check run of a commit. Conclusion is empty until Status is "completed".
+type CheckRun struct {
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+}
+
+// CheckRuns reads the check runs of a commit (every app's, every page).
+func (c *Client) CheckRuns(ctx context.Context, repo Repo, sha string) ([]CheckRun, error) {
+	var out []CheckRun
 	err := c.pages(ctx, fmt.Sprintf("%s/commits/%s/check-runs?per_page=100", repo.path(), sha), func(b []byte) (bool, error) {
 		var page struct {
-			CheckRuns []struct {
-				Status     string `json:"status"`
-				Conclusion string `json:"conclusion"`
-			} `json:"check_runs"`
+			CheckRuns []CheckRun `json:"check_runs"`
 		}
 		if err := json.Unmarshal(b, &page); err != nil {
 			return false, err
 		}
-		for _, r := range page.CheckRuns {
-			total++
-			switch {
-			case r.Status != "completed":
-				running++
-			case r.Conclusion != "success" && r.Conclusion != "neutral" && r.Conclusion != "skipped":
-				failed++
-			}
-		}
+		out = append(out, page.CheckRuns...)
 		return true, nil
 	})
-	switch {
-	case err != nil:
-		return "", err
-	case failed > 0:
-		return ChecksFailure, nil
-	case total == 0 || running > 0:
-		return ChecksPending, nil
+	return out, err
+}
+
+// StateOf is the state of a commit with these check runs.
+func StateOf(runs []CheckRun) Checks {
+	failed, running := 0, 0
+	for _, r := range runs {
+		switch {
+		case r.Status != "completed":
+			running++
+		case r.Conclusion != "success" && r.Conclusion != "neutral" && r.Conclusion != "skipped":
+			failed++
+		}
 	}
-	return ChecksSuccess, nil
+	switch {
+	case failed > 0:
+		return ChecksFailure
+	case len(runs) == 0 || running > 0:
+		return ChecksPending
+	}
+	return ChecksSuccess
+}
+
+// CheckState reads the state of a commit's check runs.
+func (c *Client) CheckState(ctx context.Context, repo Repo, sha string) (Checks, error) {
+	runs, err := c.CheckRuns(ctx, repo, sha)
+	if err != nil {
+		return "", err
+	}
+	return StateOf(runs), nil
 }
 
 // CheckFailure is a completed check run that failed: its name, its output's title and summary

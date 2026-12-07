@@ -865,14 +865,16 @@ func TestCleanNeedsTests(t *testing.T) {
 func TestSkippedTestsArePosted(t *testing.T) {
 	w := newWorld(t)
 	id := w.running("aaa111", "t1", 1, "")
-	w.exec(`update reviews set changes_code = true where id = $1::uuid`, id)
+	w.exec(`update reviews set changes_code = true, check_runs = '[{"name":"lint","status":"completed","conclusion":"success"},
+		{"name":"test","status":"completed","conclusion":"skipped"}]' where id = $1::uuid`, id)
 	w.review(id, Submission{Verdict: "clean", Checked: "go test ./...: ok  \texample.com/shop/store\t0.1s",
 		Skipped: []string{"TestOrderIsStored: no test database", "TestOrderIsListed: no test database"}})
 	var body string
 	w.one(`select payload->'args'->>'body' from outbox where payload->>'repo' = $1 and payload->'args'->>'commit' = 'aaa111'`,
 		[]any{&body}, w.repo)
 	for _, want := range []string{"### Skipped in this review (not passed)", "- TestOrderIsStored: no test database",
-		"- TestOrderIsListed: no test database", "CI on aaa111: **success**"} {
+		"- TestOrderIsListed: no test database", "CI on aaa111, each check run", "- lint: success", "- test: skipped",
+		"A skipped or neutral run is not a pass"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the posted review lacks %q:\n%s", want, body)
 		}

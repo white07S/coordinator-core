@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/white07S/coordinator-core/internal/github"
 	"github.com/white07S/coordinator-core/internal/outbox"
 	"github.com/white07S/coordinator-core/internal/store"
 )
@@ -119,19 +120,23 @@ type review struct {
 	pull, issue, round                                                            int
 	answered, code                                                                bool
 	delta                                                                         []string
+	checks                                                                        []github.CheckRun // the head's, when queued
 }
 
 func loadReview(ctx context.Context, tx pgx.Tx, id string) (review, error) {
 	var r review
-	var delta []byte
+	var delta, checks []byte
 	err := tx.QueryRow(ctx, `select id::text, repo, pull, issue, head_sha, author_provider, reviewer_provider, coalesce(model, ''),
 		       coalesce(session_id::text, ''), state, spec, pr_body, round, coalesce(last_head, ''), delta_files, answered_at is not null,
-		       changes_code
+		       changes_code, check_runs
 		  from reviews where id = $1::uuid and kind = 'review' for update`, id).
 		Scan(&r.id, &r.repo, &r.pull, &r.issue, &r.head, &r.author, &r.reviewer, &r.model, &r.session, &r.state, &r.spec, &r.body,
-			&r.round, &r.lastHead, &delta, &r.answered, &r.code)
+			&r.round, &r.lastHead, &delta, &r.answered, &r.code, &checks)
 	if err == nil && delta != nil {
 		err = json.Unmarshal(delta, &r.delta)
+	}
+	if err == nil && checks != nil {
+		err = json.Unmarshal(checks, &r.checks)
 	}
 	return r, err
 }
@@ -677,12 +682,29 @@ func reviewBody(r review, verdict, checked, unclear string, skipped, notes []str
 		for _, s := range skipped {
 			fmt.Fprintf(&b, "- %s\n", oneLine(s))
 		}
-		// A review is queued only for a head whose checks are green (dispatch.queueReviews).
-		fmt.Fprintf(&b, "\nCI on %s: **success** when this review was queued. The review did not check that CI ran "+
-			"these tests.\n\n", r.head)
+		b.WriteString("\n")
+		writeCI(&b, r)
 	}
 	fmt.Fprintf(&b, "### Checked\n\n%s\n", strings.TrimSpace(checked))
 	return b.String()
+}
+
+// writeCI quotes the head's check runs one by one: a green head says nothing about which ran.
+func writeCI(b *strings.Builder, r review) {
+	if len(r.checks) == 0 { // queued before check runs were kept
+		fmt.Fprintf(b, "CI on %s: no result was recorded for this review.\n\n", r.head)
+		return
+	}
+	fmt.Fprintf(b, "CI on %s, each check run when this review was queued:\n\n", r.head)
+	for _, c := range r.checks {
+		result := c.Conclusion
+		if result == "" {
+			result = c.Status
+		}
+		fmt.Fprintf(b, "- %s: %s\n", oneLine(c.Name), result)
+	}
+	b.WriteString("\nA skipped or neutral run is not a pass. The review did not check which of these runs, if any, " +
+		"ran the skipped tests.\n\n")
 }
 
 func where(file string, line int) string {

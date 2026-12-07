@@ -73,9 +73,10 @@ repository, the public-writing rules.
 
 A reviewer is given no test database or other service your CI may provide, so tests that need one
 are skipped in the review even though the test command succeeds. The reviewer names them, and the
-posted review lists them under "Skipped in this review (not passed)" with CI's result on the
-reviewed commit (success: a review waits for green checks). The list is the reviewer's report, and
-nothing checks that CI ran those tests: see its log if it matters.
+posted review lists them under "Skipped in this review (not passed)", followed by each CI check run
+on the reviewed commit with its conclusion, as read when the review was queued (green checks include
+skipped and neutral runs). The list is the reviewer's report, and nothing checks which run, if any,
+ran those tests: see its log if it matters.
 
 ## Blocking findings and notes
 

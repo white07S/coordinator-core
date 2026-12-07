@@ -149,13 +149,18 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 		if known {
 			continue
 		}
-		checks, err := d.GitHub.CheckState(ctx, github.Repo(c.repo), pr.Head.SHA)
+		runs, err := d.GitHub.CheckRuns(ctx, github.Repo(c.repo), pr.Head.SHA)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s#%d: reading its checks: %w", c.repo, c.pull, err))
 			continue
 		}
-		if checks != github.ChecksSuccess {
+		if github.StateOf(runs) != github.ChecksSuccess {
 			continue // reviewed once its checks are green
+		}
+		// Kept for the posted review: green also covers runs that were skipped or neutral.
+		ci, err := json.Marshal(runs)
+		if err != nil {
+			return err
 		}
 		files, err := d.GitHub.PullFiles(ctx, github.Repo(c.repo), c.pull)
 		if err != nil {
@@ -188,10 +193,10 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 				return nil
 			}
 			tag, err := tx.Exec(ctx, `insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider,
-				reviewer_provider, pr_body, round, last_head, delta_files, changes_code)
-				values ($1, $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10, nullif($11, ''), $12::jsonb, $13)
+				reviewer_provider, pr_body, round, last_head, delta_files, changes_code, check_runs)
+				values ($1, $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10, nullif($11, ''), $12::jsonb, $13, $14::jsonb)
 				on conflict do nothing`,
-				c.repo, c.pull, c.issue, c.claim, pr.Head.SHA, pr.Base.Ref, c.author, reviewer, pr.Body, c.rounds+1, c.lastHead, nullJSON(delta), code)
+				c.repo, c.pull, c.issue, c.claim, pr.Head.SHA, pr.Base.Ref, c.author, reviewer, pr.Body, c.rounds+1, c.lastHead, nullJSON(delta), code, string(ci))
 			if err != nil || tag.RowsAffected() == 0 {
 				return err
 			}

@@ -93,6 +93,7 @@ type GitHubReads interface {
 	CompareFiles(ctx context.Context, repo github.Repo, base, head string) ([]string, error)
 	PullFiles(ctx context.Context, repo github.Repo, pr int) ([]string, error)
 	CheckState(ctx context.Context, repo github.Repo, sha string) (github.Checks, error)
+	CheckRuns(ctx context.Context, repo github.Repo, sha string) ([]github.CheckRun, error)
 	CheckFailures(ctx context.Context, repo github.Repo, sha string) ([]github.CheckFailure, error)
 	ListIssueComments(ctx context.Context, repo github.Repo, number int, since time.Time) ([]github.Comment, error)
 	OpenPullsFromBranch(ctx context.Context, repo github.Repo, branch string) ([]github.Pull, error)
