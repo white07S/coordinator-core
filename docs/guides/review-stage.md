@@ -35,11 +35,31 @@ The dispatcher looks at each worker pull request at most every 2 minutes. A roun
 - its head is new: no review of that commit exists yet;
 - its checks are green on that head;
 - nothing else is under way: no `changes-requested` on the issue, no fix round running, no
-  dispute or question for the owner pending, the loop not stopped, and fewer than 3 rounds used.
+  dispute or question for the owner pending, the loop not stopped, and fewer than 3 rounds used
+  (except for a merge-only review after a clean verdict).
 
 So every push that turns green gets a review of its own. A review of an older head that is still
 waiting or running is dropped when a newer head is queued, and `review:clean` comes off the pull
 request at the same time.
+
+## When the reviewed branch is behind its base
+
+With `land: fast-forward`, a passing gate on a head that is behind its base requests a
+merge-of-base round. The existing fix-session workflow merges the base into the branch,
+resolves textual conflicts through the conflict round, and pushes without rebasing or
+force-pushing. Each reviewed head gets at most one automatic merge attempt; a failed attempt
+is left for the owner.
+
+After CI passes, a new head consisting of a two-parent merge directly on the last clean
+reviewed head gets a **merge-only review**. The second parent must belong to the same base
+branch's history. The reviewer examines `git diff <reviewed-head>..HEAD`, including interactions
+between the two changes. The request and review outcome are recorded on the pull request.
+A clean verdict permits the usual landing gate; a blocking finding prevents landing.
+
+Merge-only reviews spend no review round, including after a clean verdict at the round limit.
+`/review` on a clean loop asks the dispatcher to check for such a new head without resetting
+reviews or increasing the limit. Additional topic commits and rebases use ordinary review
+rounds. Findings from a merge-only review follow the usual fix and round-limit rules.
 
 ## What the reviewer sees, and what it does not
 

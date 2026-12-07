@@ -123,8 +123,8 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 		}
 		d.reviewChecked[c.claim] = now
 		reviewer := otherProvider(c.author)
-		if reviewer == "" || c.rounds >= c.maxRounds {
-			continue // the loop's rounds are used up: post stopped it for the owner
+		if reviewer == "" {
+			continue // no independent provider for this author
 		}
 		pr, err := d.GitHub.GetPull(ctx, github.Repo(c.repo), c.pull)
 		if err != nil {
@@ -137,8 +137,13 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 		if pr.State != "open" || !worker || pr.Head.SHA == "" || pr.Head.SHA == c.lastHead {
 			continue // not a worker's, no longer open, or its head was reviewed
 		}
-		var known bool
+		var known, clean bool
 		if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			clean, err = reviews.CleanHead(ctx, tx, c.repo, c.pull, c.lastHead, pr.Base.Ref)
+			if err != nil {
+				return err
+			}
 			return tx.QueryRow(ctx, `select exists (select 1 from reviews where kind = 'review' and repo = $1 and pull = $2 and head_sha = $3
 				and state <> 'superseded')`,
 				c.repo, c.pull, pr.Head.SHA).Scan(&known)
@@ -148,6 +153,21 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 		}
 		if known {
 			continue
+		}
+		mergeOnly := false
+		if clean {
+			mergeOnly, err = reviews.BaseMerge(ctx, d.GitHub, github.Repo(c.repo), c.lastHead, pr.Head.SHA, pr.Base.Ref)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+		}
+		if c.rounds >= c.maxRounds && !mergeOnly {
+			continue
+		}
+		round := c.rounds + 1
+		if mergeOnly {
+			round = c.rounds
 		}
 		runs, err := d.GitHub.CheckRuns(ctx, github.Repo(c.repo), pr.Head.SHA)
 		if err != nil {
@@ -175,6 +195,9 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 				errs = append(errs, fmt.Errorf("%s#%d: comparing with the last reviewed head: %w", c.repo, c.pull, err))
 				continue
 			}
+			if mergeOnly {
+				code = reviews.ChangesCode(files)
+			}
 			if delta, err = json.Marshal(files); err != nil {
 				return err
 			}
@@ -192,11 +215,17 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 			if rounds != c.rounds || last != c.lastHead {
 				return nil
 			}
+			if mergeOnly {
+				clean, err := reviews.CleanHead(ctx, tx, c.repo, c.pull, c.lastHead, pr.Base.Ref)
+				if err != nil || !clean {
+					return err
+				}
+			}
 			tag, err := tx.Exec(ctx, `insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider,
-				reviewer_provider, pr_body, round, last_head, delta_files, changes_code, check_runs)
-				values ($1, $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10, nullif($11, ''), $12::jsonb, $13, $14::jsonb)
+				reviewer_provider, pr_body, round, last_head, delta_files, changes_code, check_runs, merge_only)
+				values ($1, $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10, nullif($11, ''), $12::jsonb, $13, $14::jsonb, $15)
 				on conflict do nothing`,
-				c.repo, c.pull, c.issue, c.claim, pr.Head.SHA, pr.Base.Ref, c.author, reviewer, pr.Body, c.rounds+1, c.lastHead, nullJSON(delta), code, string(ci))
+				c.repo, c.pull, c.issue, c.claim, pr.Head.SHA, pr.Base.Ref, c.author, reviewer, pr.Body, round, c.lastHead, nullJSON(delta), code, string(ci), mergeOnly)
 			if err != nil || tag.RowsAffected() == 0 {
 				return err
 			}
@@ -311,6 +340,7 @@ func (d *Dispatcher) settleDisputes(ctx context.Context) error {
 type waitingReview struct {
 	id, kind, repo, head, base, finding, lastHead, settledFor string
 	issue, pull, round                                        int
+	mergeOnly                                                 bool
 }
 
 // startReview starts one waiting review or arbitration of this provider, if it has budget and a
@@ -326,14 +356,14 @@ func (d *Dispatcher) startReview(ctx context.Context, provider string, w Worker,
 			return err
 		}
 		return tx.QueryRow(ctx, `select r.id::text, r.kind, r.repo, r.head_sha, r.base_ref, r.issue, r.pull, r.round,
-			       coalesce(r.finding_id::text, ''), coalesce(r.last_head, '')
+			       coalesce(r.finding_id::text, ''), coalesce(r.last_head, ''), r.merge_only
 			  from reviews r join claims c on c.id = r.claim_id
 			 where r.state = 'waiting' and r.reviewer_provider = $1 and lower(r.repo) = any($2)
 			   and not (c.closed_at is null and r.kind = 'review' and (c.changes_requested or c.fix_base_sha is not null or c.conflict_seen_at is not null or exists (
 			         select 1 from review_findings f where f.repo = r.repo and f.pull = r.pull and f.severity = 'blocking'
 			            and (f.state = 'spec_unclear' or (f.state = 'open' and f.answer = 'disputed' and f.decision is null)))))
 			 order by r.kind = 'review', r.waiting_since, r.id limit 1`, provider, lower(rooms)).
-			Scan(&r.id, &r.kind, &r.repo, &r.head, &r.base, &r.issue, &r.pull, &r.round, &r.finding, &r.lastHead)
+			Scan(&r.id, &r.kind, &r.repo, &r.head, &r.base, &r.issue, &r.pull, &r.round, &r.finding, &r.lastHead, &r.mergeOnly)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -410,7 +440,7 @@ func (d *Dispatcher) startReview(ctx context.Context, provider string, w Worker,
 				return err
 			}
 			prompt = reviews.Prompt(reviews.Input{Repo: r.repo, Pull: r.pull, Round: r.round, Head: r.head, Base: r.base,
-				LastHead: r.lastHead, Spec: spec, Settled: settled, Open: open, Rules: d.ReviewRules,
+				LastHead: r.lastHead, MergeOnly: r.mergeOnly, Spec: spec, Settled: settled, Open: open, Rules: d.ReviewRules,
 				Public: d.Claims.IsPublic(r.repo), PublicRules: d.PublicRules})
 		}
 		token, hash := reviewToken()

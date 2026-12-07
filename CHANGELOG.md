@@ -5,6 +5,9 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- landing: update clean pull requests behind their base through a merge and an independent
+  delta review before fast-forward landing; merge-only reviews preserve the review-round budget.
+
 ## v0.2.0
 
 Upgrading: run `coordinator migrate` before starting this version (migrations 0041 to 0045).

@@ -48,9 +48,10 @@ func Again(ctx context.Context, s *store.Store, repo string, pull int, all bool)
 		// The review to set aside: the newest live one (all: every live one).
 		var id, head, state string
 		var round, issue int
-		err = tx.QueryRow(ctx, `select id::text, head_sha, state, round, issue from reviews
+		var mergeOnly bool
+		err = tx.QueryRow(ctx, `select id::text, head_sha, state, round, issue, merge_only from reviews
 			 where kind = 'review' and repo = $1 and pull = $2 and state in ('posted', 'failed')
-			 order by created_at desc limit 1 for update`, repo, pull).Scan(&id, &head, &state, &round, &issue)
+			 order by created_at desc limit 1 for update`, repo, pull).Scan(&id, &head, &state, &round, &issue, &mergeOnly)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("%s#%d has no review to do again", repo, pull)
 		}
@@ -113,11 +114,15 @@ func Again(ctx context.Context, s *store.Store, repo string, pull int, all bool)
 				return err
 			}
 			if _, err := tx.Exec(ctx, `update review_findings set state = 'open', closed_round = null
-				 where repo = $1 and pull = $2 and state = 'fixed' and closed_round = $3`, repo, pull, round); err != nil {
+				 where repo = $1 and pull = $2 and state = 'fixed' and closed_round = $3 and not $4`, repo, pull, round, mergeOnly); err != nil {
 				return err
 			}
 			ours = requestedBy != nil && *requestedBy == id
-			if err := undoLoop(ctx, tx, repo, pull, `rounds = greatest(rounds - 1, 0),
+			decrement := "1"
+			if mergeOnly {
+				decrement = "0"
+			}
+			if err := undoLoop(ctx, tx, repo, pull, `rounds = greatest(rounds - `+decrement+`, 0),
 				last_head = (select head_sha from reviews where kind = 'review' and repo = $1 and pull = $2 and state = 'posted'
 				             order by created_at desc limit 1)`, ours); err != nil {
 				return err

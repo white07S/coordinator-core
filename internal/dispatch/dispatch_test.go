@@ -39,12 +39,13 @@ type pulls struct {
 	asked  int               // how often it was asked
 	// The review stage's reads: the pull request (author, head, base, description), its head's
 	// checks ("" is success) and the issue's comments.
-	pr       github.Pull
-	checks   github.Checks
-	failures []github.CheckFailure // the failed checks (with checks: failure)
-	comments []github.Comment
-	prReads  int
-	delta    []string // files changed between two heads
+	pr          github.Pull
+	checks      github.Checks
+	failures    []github.CheckFailure // the failed checks (with checks: failure)
+	comments    []github.Comment
+	prReads     int
+	comparisons map[string]github.Comparison
+	delta       []string // files changed between two heads
 }
 
 func (p *pulls) GetPull(_ context.Context, _ github.Repo, n int) (github.Pull, error) {
@@ -52,6 +53,10 @@ func (p *pulls) GetPull(_ context.Context, _ github.Repo, n int) (github.Pull, e
 	pr := p.pr
 	pr.Number = n
 	return pr, nil
+}
+
+func (p *pulls) Compare(_ context.Context, _ github.Repo, base, head string) (github.Comparison, error) {
+	return p.comparisons[base+"..."+head], nil
 }
 
 func (p *pulls) CompareFiles(context.Context, github.Repo, string, string) ([]string, error) {

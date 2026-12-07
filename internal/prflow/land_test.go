@@ -189,7 +189,7 @@ func TestLandRefusals(t *testing.T) {
 		"base not contained": {func(w *landing) {
 			w.f.AddCommit(w.repo, "other", fake.Commit{})
 			w.f.SetBranchTip(w.repo, "main", "other", time.Now())
-		}, "does not contain main"},
+		}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newLanding(t, LandFastForward)
@@ -250,5 +250,27 @@ func TestLandHeadMovedAfterIntent(t *testing.T) {
 			w.settle()
 			w.notLanded("no review of the current head")
 		})
+	}
+}
+
+// A base that moves between intent and delivery is reconsidered as a merge round.
+func TestLandBaseMovedAfterIntent(t *testing.T) {
+	w := newLanding(t, LandFastForward)
+	w.round()
+	w.f.AddCommit(w.repo, "base2", fake.Commit{Parents: []string{"base1"}})
+	w.f.SetBranchTip(w.repo, "main", "base2", time.Now())
+	w.deliver()
+	w.settle()
+	var requested string
+	if err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select merge_requested_head from claims where id=$1::uuid`, w.claim).Scan(&requested)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if requested != "head1" || len(w.effects("ref")) != 0 {
+		t.Fatalf("request %s, ref writes %v", requested, w.effects("ref"))
+	}
+	if got := w.effects("comment"); len(got) != 1 || !strings.Contains(got[0], "merge-of-base") {
+		t.Fatalf("request record: %v", got)
 	}
 }

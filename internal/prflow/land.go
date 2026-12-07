@@ -190,7 +190,16 @@ func (l *Lander) consider(ctx context.Context, c candidate) (unlanded, error) {
 	}
 
 	method := l.rule(c.repo).Method
+	behind := false
+	if method == LandFastForward {
+		comparison, err := l.GitHub.Compare(ctx, repo, pr.Base.Ref, head)
+		if err != nil {
+			return none, err
+		}
+		behind = comparison.Status == "diverged"
+	}
 	var why string
+	waiting := false
 	err = l.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		why = ""
 		if err := l.Lease.Guard(ctx, tx); err != nil {
@@ -199,6 +208,23 @@ func (l *Lander) consider(ctx context.Context, c candidate) (unlanded, error) {
 		var err error
 		if why, err = retargeted(ctx, tx, c.repo, c.pull, head, pr.Base.Ref); err != nil || why != "" {
 			return err
+		}
+		if behind {
+			var attempted bool
+			err := tx.QueryRow(ctx, `update claims set merge_requested_head = $3
+				where repo = $1 and pull_number = $2 and closed_at is null and state = 'review'
+				returning coalesce(merge_attempted_head = $3, false)`, c.repo, c.pull, head).Scan(&attempted)
+			if err != nil {
+				return err
+			}
+			why = "the head does not contain " + pr.Base.Ref + ": waiting for a merge-of-base round"
+			waiting = !attempted
+			if attempted {
+				why = "the merge-of-base round ended without an updated head"
+			}
+			return outbox.Enqueue(ctx, tx, outbox.Write{Repo: c.repo, Issue: c.pull,
+				Key:     fmt.Sprintf("merge-base:%s#%d:%s", c.repo, c.pull, head),
+				Payload: outbox.Comment{Body: fmt.Sprintf("The reviewed head `%s` is behind `%s`. A merge-of-base round is requested: merge the base into the branch without rebasing or force-pushing. Once CI passes, the merge delta receives an independent review before landing.", head, pr.Base.Ref)}})
 		}
 		// The intents recorded for this head so far; the latest decides.
 		prefix := fmt.Sprintf("land:%s#%d:%s:%s:", c.repo, c.pull, head, method)
@@ -231,7 +257,7 @@ func (l *Lander) consider(ctx context.Context, c candidate) (unlanded, error) {
 		return outbox.Enqueue(ctx, tx, outbox.Write{Repo: c.repo, Issue: c.pull, Key: fmt.Sprintf("%s%d", prefix, n),
 			Payload: outbox.Land{Method: method, Head: head, Base: pr.Base.Ref, Evidence: l.evidence(c.repo, checks)}})
 	})
-	return unlanded{why: why}, err
+	return unlanded{why: why, waiting: waiting}, err
 }
 
 // retargeted is why a pull request that passes the gate is still not the coordinator's to land:
@@ -362,7 +388,7 @@ func (l *Lander) deliver(ctx context.Context, repo github.Repo, pull int, a outb
 		return outcome{Landed: err == nil, Commit: commit}, err
 	}
 	if onBase.Status != "ahead" {
-		return outcome{Reason: fmt.Sprintf("the head does not contain %s: it cannot be fast-forwarded", a.Base)}, nil
+		return outcome{Reason: fmt.Sprintf("the head does not contain %s: it cannot be fast-forwarded", a.Base), Again: true}, nil
 	}
 	if len(onBase.Commits) != onBase.Total {
 		return outcome{Reason: fmt.Sprintf("only %d of its %d commits could be read", len(onBase.Commits), onBase.Total)}, nil

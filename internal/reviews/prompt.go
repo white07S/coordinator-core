@@ -56,6 +56,7 @@ type Input struct {
 	Repo          string
 	Pull, Round   int
 	Head, Base    string
+	MergeOnly     bool
 	LastHead      string // round 2+: the head the last round reviewed
 	Spec          string
 	Settled, Open string   // round 2+ (Lists)
@@ -73,11 +74,13 @@ func Prompt(in Input) string {
 	b.WriteString(strings.TrimSpace(prompts.Reviewer))
 	fmt.Fprintf(&b, "\n\n=== SPEC (data) ===\n\n%s\n\n=== DIFF ===\n\n", in.Spec)
 	fmt.Fprintf(&b, "Pull request #%d of %s, checked out read-only at %s. The whole change: `git diff origin/%s...HEAD`.\n", in.Pull, in.Repo, in.Head, in.Base)
-	if in.Round > 1 && in.LastHead != "" {
+	if in.MergeOnly {
+		fmt.Fprintf(&b, "This is a merge-only review: review only `git diff %s..HEAD`, including semantic interactions between the merged base and the reviewed change. Do not review the whole pull request again. No review round is consumed.\n", in.LastHead)
+	} else if in.Round > 1 && in.LastHead != "" {
 		fmt.Fprintf(&b, "This is round %d: review what changed since the last reviewed commit, `git diff %s..HEAD`, and the OPEN findings.\n", in.Round, in.LastHead)
 	}
 	b.WriteString(rulesSection(in.Rules, in.Public, in.PublicRules))
-	if in.Round > 1 {
+	if in.Round > 1 || in.MergeOnly {
 		fmt.Fprintf(&b, "\n=== SETTLED (never raise again) ===\n\n%s\n\n=== OPEN ===\n\n%s\n", or(in.Settled, "none"), or(in.Open, "none"))
 	}
 	b.WriteString("\n=== RUNNING THE TESTS ===\n\n" +
