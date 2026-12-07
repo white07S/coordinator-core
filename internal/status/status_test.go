@@ -176,7 +176,7 @@ func TestEndpoint(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"at", "dispatcher", "leader", "providers", "claims", "sessions", "outbox", "mirror", "runners", "events"} {
+	for _, k := range []string{"at", "dispatcher", "leader", "providers", "machine", "lanes", "claims", "sessions", "outbox", "mirror", "runners", "events"} {
 		if _, ok := got[k]; !ok {
 			t.Errorf("no %q in %s", k, rec.Body)
 		}

@@ -2,8 +2,9 @@ package status
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -59,13 +60,16 @@ func TestLanes(t *testing.T) {
 
 	// Two pull requests in review in acme/web: one passes its gate, one does not; one landed.
 	for n, gate := range map[int]string{
-		11: `[{"name":"checks green","ok":true,"detail":"success on abc1234"}]`,
-		12: `[{"name":"checks green","ok":false,"detail":"failure on def5678"}]`,
+		11: `[{"name":"checks green","ok":true,"detail":"success on abc1234","head":"abc1234"}]`,
+		12: `[{"name":"checks green","ok":false,"detail":"failure on def5678","head":"def5678"}]`,
 	} {
 		todo(t, s, b, n, n, "S", "", old)
 		exec(t, s, `insert into claims (repo, issue, agent, state, pull_number, gate_checks, gate_checked_at, conflict_at)
 			values ($1, $2::int, 'w-claude', 'review', $2::int + 100, $3::jsonb, now(), case when $2::int = 12 then now() end)`, b, n, gate)
 	}
+	exec(t, s, `insert into pull_requests (repo, number, state, head_ref, head_sha, body, updated_at) values
+		($1, 111, 'open', 'p', 'abc1234', '', now()), ($1, 112, 'open', 'q', 'def5678', '', now())`, b)
+	exec(t, s, `insert into cursors (repo, stream, updated_at) values ($1, 'pulls', now())`, b)
 	exec(t, s, `insert into pull_requests (repo, number, state, merged_at, head_ref, body, updated_at) values
 		($1, 90, 'closed', now(), 'x', '', now()), ($1, 80, 'closed', now() - interval '2 days', 'y', '', now())`, b)
 
@@ -121,15 +125,37 @@ func TestLanes(t *testing.T) {
 	if snap.Machine != (Machine{Sessions: 1, Max: 5}) {
 		t.Errorf("machine: %+v", snap.Machine)
 	}
-	body, err := json.Marshal(snap)
-	if err != nil {
-		t.Fatal(err)
-	}
+	rec := httptest.NewRecorder()
+	Handler(func(r *http.Request) (Snapshot, error) { return Read(r.Context(), s, in) }, nil, nil, quiet).
+		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
 	for _, key := range []string{`"lanes":[`, `"machine":{"sessions":1,"max_sessions":5}`, `"workers_max":2`, `"wait":"size L"`, `"dispatcher":{`, `"providers":[`} {
-		if !strings.Contains(string(body), key) {
+		if !strings.Contains(rec.Body.String(), key) {
 			t.Errorf("/api/status lacks %s", key)
 		}
 	}
+
+	// A push after the gate was read: the old result does not make the new head ready.
+	exec(t, s, `update pull_requests set head_sha = 'fff0000' where number = 111`)
+	if web := read().Lanes[1]; len(web.Ready) != 0 || len(web.Review) != 2 {
+		t.Errorf("after a push: ready %+v, review %+v", web.Ready, web.Review)
+	}
+	exec(t, s, `update pull_requests set head_sha = 'abc1234' where number = 111`)
+	// Nor while the pulls are not polled: the head may have moved unseen.
+	exec(t, s, `update cursors set updated_at = now() - interval '1 hour' where repo = $1`, b)
+	if web := read().Lanes[1]; len(web.Ready) != 0 {
+		t.Errorf("stale mirror: ready %+v", web.Ready)
+	}
+
+	// The queue is not cut short, in this lane or a later one.
+	exec(t, s, `insert into issues (repo, number, database_id, node_id, title, body, state, labels, is_pr, created_at, updated_at)
+		select $1, n, n, 'many' || n, 'many', '', 'open', '{}', false, now(), now() from generate_series(1000, 1599) n`, a)
+	exec(t, s, `insert into board_items (board, item_id, repo, number, fields, position, updated_at)
+		select 'acme/1', 'many' || n, $1, n, '{"Status":{"Name":"Todo"}}'::jsonb, 0, now() from generate_series(1000, 1599) n`, a)
+	snap = read()
+	if len(snap.Lanes[0].Queue) != 607 || len(snap.Lanes[1].Queue) != 2 {
+		t.Errorf("long queue: %d and %d", len(snap.Lanes[0].Queue), len(snap.Lanes[1].Queue))
+	}
+	exec(t, s, `delete from board_items where item_id like 'many%'`)
 
 	// At the routine limit only urgent work may start.
 	usage(80)

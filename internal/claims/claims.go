@@ -424,6 +424,8 @@ const (
 	HoldPrefers   Hold = "prefers the other provider"
 	HoldGrace     Hold = "grace period"
 	HoldBudget    Hold = "budget"
+	// HoldAgent is Queue's alone: an agent the store does not know cannot claim.
+	HoldAgent Hold = "worker agent not registered"
 )
 
 // ownersSQL is the issue's owner labels. The neutral label of public claims, $13, is nobody's: a
@@ -495,7 +497,7 @@ func todoSQL(columns, filter, order string) string {
 }
 
 // todoArgs are todoSQL's parameters.
-func (s *Service) todoArgs(agent string, offset, limit int, only *candidate, g gate) []any {
+func (s *Service) todoArgs(agent string, offset int, limit *int, only *candidate, g gate) []any {
 	var onlyRepo *string
 	var onlyNumber int
 	var repos []string // nil: every repository
@@ -524,7 +526,7 @@ func (s *Service) candidates(ctx context.Context, tx pgx.Tx, agent string, offse
 		filter.WriteString("\n and (" + c.sql + ")")
 	}
 	rows, err := tx.Query(ctx, todoSQL(`i.repo, i.number, i.node_id, i.title, coalesce(i.body, '')`, filter.String(),
-		`(('owner:' || $2) = any(i.labels)) desc, `), s.todoArgs(agent, offset, limit, only, g)...)
+		`(('owner:' || $2) = any(i.labels)) desc, `), s.todoArgs(agent, offset, &limit, only, g)...)
 	if err != nil {
 		return nil, err
 	}
@@ -550,16 +552,21 @@ type Queued struct {
 // it may run in a read-only transaction. An agent of "" is judged by no budget.
 func (s *Service) Queue(ctx context.Context, tx pgx.Tx, agent string) ([]Queued, error) {
 	g := open
-	if s.Budget != nil && agent != "" {
+	unknown := false
+	if agent != "" {
 		var provider string
-		if err := tx.QueryRow(ctx, `select provider from agents where name = $1`, agent).Scan(&provider); err != nil {
+		switch err := tx.QueryRow(ctx, `select provider from agents where name = $1`, agent).Scan(&provider); {
+		case errors.Is(err, pgx.ErrNoRows):
+			unknown = true
+		case err != nil:
 			return nil, err
+		case s.Budget != nil:
+			d, err := s.Budget.Peek(ctx, tx, provider)
+			if err != nil {
+				return nil, err
+			}
+			g = gateOf(d)
 		}
-		d, err := s.Budget.Peek(ctx, tx, provider)
-		if err != nil {
-			return nil, err
-		}
-		g = gateOf(d)
 	}
 	var hold strings.Builder
 	hold.WriteString("case")
@@ -567,16 +574,18 @@ func (s *Service) Queue(ctx context.Context, tx pgx.Tx, agent string) ([]Queued,
 		fmt.Fprintf(&hold, "\n when (%s) is not true then '%s'", c.sql, c.hold)
 	}
 	hold.WriteString("\n else '' end")
-	// Far more than a page shows; it bounds the answer.
-	const most = 500
 	rows, err := tx.Query(ctx, todoSQL(`i.repo, i.number, i.title, coalesce(i.body, ''), 'urgent' = any(i.labels), `+hold.String(), "", ""),
-		s.todoArgs(agent, 0, most, nil, g)...)
+		s.todoArgs(agent, 0, nil, nil, g)...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Queued, error) {
 		var q Queued
-		return q, r.Scan(&q.Repo, &q.Issue, &q.Title, &q.Body, &q.Urgent, &q.Hold)
+		err := r.Scan(&q.Repo, &q.Issue, &q.Title, &q.Body, &q.Urgent, &q.Hold)
+		if unknown && q.Hold == "" {
+			q.Hold = HoldAgent
+		}
+		return q, err
 	})
 }
 

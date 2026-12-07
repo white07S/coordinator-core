@@ -63,12 +63,13 @@ func (p *Poller) mirrorPull(ctx context.Context, repo github.Repo, pr github.Pul
 	var accepted bool
 	err := p.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		accepted = false
-		tag, err := tx.Exec(ctx, `insert into pull_requests(repo,number,state,merged_at,head_ref,head_repo,body,updated_at)
-            values($1,$2,$3,$4,$5,$8,$6,$7)
+		tag, err := tx.Exec(ctx, `insert into pull_requests(repo,number,state,merged_at,head_ref,head_repo,body,updated_at,head_sha)
+            values($1,$2,$3,$4,$5,$8,$6,$7,$9)
             on conflict(repo,number) do update set state=excluded.state,merged_at=excluded.merged_at,
-                head_ref=excluded.head_ref,head_repo=excluded.head_repo,body=excluded.body,updated_at=excluded.updated_at
+                head_ref=excluded.head_ref,head_repo=excluded.head_repo,body=excluded.body,updated_at=excluded.updated_at,
+                head_sha=excluded.head_sha
             where pull_requests.updated_at <= excluded.updated_at`,
-			string(repo), pr.Number, pr.State, pr.MergedAt, pr.Head.Ref, pr.Body, pr.UpdatedAt, pr.Head.Repo.FullName)
+			string(repo), pr.Number, pr.State, pr.MergedAt, pr.Head.Ref, pr.Body, pr.UpdatedAt, pr.Head.Repo.FullName, pr.Head.SHA)
 		accepted = tag.RowsAffected() > 0
 		if err == nil && accepted && p.PullMirrored != nil {
 			return p.PullMirrored(ctx, tx, repo, pr)

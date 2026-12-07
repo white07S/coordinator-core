@@ -108,13 +108,13 @@ func readLanes(ctx context.Context, tx pgx.Tx, in Inputs, snap *Snapshot) error 
 			l.Queue = append(l.Queue, Waiting{Issue: q.Issue, Title: q.Title, Urgent: q.Urgent, Wait: string(q.Hold)})
 		}
 	}
-	if err := readLaneClaims(ctx, tx, lanes); err != nil {
+	if err := readLaneClaims(ctx, tx, in, lanes); err != nil {
 		return err
 	}
 	return readLanded(ctx, tx, lanes)
 }
 
-func readLaneClaims(ctx context.Context, tx pgx.Tx, lanes map[string]*Lane) error {
+func readLaneClaims(ctx context.Context, tx pgx.Tx, in Inputs, lanes map[string]*Lane) error {
 	rows, err := tx.Query(ctx, `
 		select c.repo, c.issue, coalesce(i.title, ''), c.agent, s.model, c.opened_at, c.pull_number,
 		       c.state = 'working' or c.fix_base_sha is not null, c.paused_at is not null,
@@ -122,7 +122,11 @@ func readLaneClaims(ctx context.Context, tx pgx.Tx, lanes map[string]*Lane) erro
 		       (select count(*) from review_findings f where f.repo = c.repo and f.pull = c.pull_number
 		           and f.severity = 'blocking' and f.state in ('open', 'spec_unclear')),
 		       c.conflict_at is not null, c.changes_requested,
-		       case when c.gate_checked_at > now() - make_interval(secs => $1) then c.gate_checks end
+		       case when c.gate_checked_at > now() - make_interval(secs => $1) then c.gate_checks end,
+		       -- the head as the mirror has it, only while its pulls are polled
+		       coalesce((select p.head_sha from pull_requests p join cursors k on k.repo = p.repo and k.stream = 'pulls'
+		         where p.repo = c.repo and p.number = c.pull_number
+		           and k.updated_at >= now() - make_interval(secs => $2)), '')
 		  from claims c
 		  left join issues i on i.repo = c.repo and i.number = c.issue
 		  left join sessions s on s.id = c.session_id
@@ -130,19 +134,19 @@ func readLaneClaims(ctx context.Context, tx pgx.Tx, lanes map[string]*Lane) erro
 		  left join lateral (select round, reviewer_provider, model from reviews r
 		        where r.kind = 'review' and r.repo = c.repo and r.pull = c.pull_number and r.state <> 'superseded'
 		        order by r.created_at desc limit 1) v on true
-		 where c.closed_at is null order by c.opened_at`, gateStale.Seconds())
+		 where c.closed_at is null order by c.opened_at`, gateStale.Seconds(), (2 * in.PollInterval).Seconds())
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var repo, agent string
+		var repo, agent, head string
 		var w Work
 		var p Pull
 		var working, requested bool
 		var gate []reviews.Check
 		if err := rows.Scan(&repo, &w.Issue, &w.Title, &agent, &w.Model, &w.OpenedAt, &w.Pull, &working, &w.Paused,
-			&p.Round, &p.Rounds, &p.Reviewer, &p.Model, &p.Findings, &p.Conflict, &requested, &gate); err != nil {
+			&p.Round, &p.Rounds, &p.Reviewer, &p.Model, &p.Findings, &p.Conflict, &requested, &gate, &head); err != nil {
 			return err
 		}
 		l := lanes[strings.ToLower(repo)]
@@ -155,13 +159,15 @@ func readLaneClaims(ctx context.Context, tx pgx.Tx, lanes map[string]*Lane) erro
 			continue
 		}
 		p.Issue, p.Title, p.Pull = w.Issue, w.Title, w.Pull
+		// A gate read on another head says nothing about this one.
+		current := false
 		for _, c := range gate {
-			if c.Name == reviews.CheckGreen {
-				p.Checks = c.Detail
+			if c.Name == reviews.CheckGreen && head != "" && c.Head == head {
+				p.Checks, current = c.Detail, true
 			}
 		}
 		// What the store knows to be newer than the recorded gate keeps it in review.
-		if reviews.Passed(gate) && !p.Conflict && !requested && p.Findings == 0 {
+		if current && reviews.Passed(gate) && !p.Conflict && !requested && p.Findings == 0 {
 			l.Ready = append(l.Ready, p)
 		} else {
 			l.Review = append(l.Review, p)

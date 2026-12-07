@@ -89,7 +89,7 @@ func (d *Dispatcher) Queue(ctx context.Context, tx pgx.Tx) ([]claims.Queued, err
 // nearness orders holds by how little stands between the issue and a session: a hold of one
 // provider's (its assignment, budget, places) says less than another provider's later one.
 func nearness(h claims.Hold) int {
-	return slices.Index([]claims.Hold{claims.HoldAssigned, claims.HoldPrefers, claims.HoldGrace, HoldTouches,
+	return slices.Index([]claims.Hold{claims.HoldAgent, claims.HoldAssigned, claims.HoldPrefers, claims.HoldGrace, HoldTouches,
 		claims.HoldBudget, HoldPaused, HoldPlace, ""}, h)
 }
 

@@ -24,6 +24,7 @@ type Check struct {
 	Name   string `json:"name"`
 	OK     bool   `json:"ok"`
 	Detail string `json:"detail"`
+	Head   string `json:"head,omitempty"` // CheckGreen: the commit the gate was read on
 }
 
 // CheckGreen names the gate's condition on the head's checks.
@@ -46,7 +47,7 @@ func Gate(ctx context.Context, s *store.Store, gh GateReads, repo string, pull i
 	if err != nil {
 		return nil, err
 	}
-	out = append(out, Check{Name: CheckGreen, OK: checks == github.ChecksSuccess, Detail: fmt.Sprintf("%s on %s", checks, short(head))})
+	out = append(out, Check{Name: CheckGreen, Head: head, OK: checks == github.ChecksSuccess, Detail: fmt.Sprintf("%s on %s", checks, short(head))})
 
 	var verdict, author, reviewer, model, session, state string
 	err = s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {

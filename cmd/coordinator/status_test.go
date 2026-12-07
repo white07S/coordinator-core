@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/white07S/coordinator-core/config"
+	"github.com/white07S/coordinator-core/internal/status"
+	"github.com/white07S/coordinator-core/internal/store/storetest"
 )
 
 // The status listener answers loopback on its own port and its front-door names, serves the
@@ -136,5 +139,27 @@ func TestStatusEmbeddedPageAndTheme(t *testing.T) {
 	rec = get()
 	if !strings.Contains(rec.Body.String(), `data-theme="midnight"`) || !strings.Contains(rec.Body.String(), `href="/theme.css"`) {
 		t.Fatalf("themed page: %.300s", rec.Body)
+	}
+}
+
+// The production wiring: /api/status as the listener serves it has a lane per written repository,
+// with its places, and the machine's cap, from the configuration.
+func TestStatusLanesFromConfig(t *testing.T) {
+	cfg, err := config.Load("../../config/testdata/coordinator.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Tracker.GitHub.WriteScope = &[]config.ScopeRule{{Repository: "acme/api"}, {Repository: "acme/web"}}
+	s := storetest.OpenSchema(t, "test_status_wiring") // no agent registered in it
+	rec := httptest.NewRecorder()
+	statusHandler(cfg, s, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil))).
+		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	var got status.Snapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("%d %v %s", rec.Code, err, rec.Body)
+	}
+	if len(got.Lanes) != 2 || got.Lanes[0].Repo != "acme/api" || got.Lanes[1].Repo != "acme/web" ||
+		len(got.Lanes[0].Places) != 2 || got.Lanes[0].Places[0].WorkersMax == 0 || got.Machine.Max != 4 {
+		t.Errorf("lanes %+v, machine %+v", got.Lanes, got.Machine)
 	}
 }
