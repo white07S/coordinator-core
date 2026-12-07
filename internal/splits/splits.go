@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"time"
 
@@ -298,22 +297,11 @@ type Inherit struct {
 func inheritOf(ctx context.Context, tx pgx.Tx, repo string, issue int) (Inherit, error) {
 	in := Inherit{BlockedBy: "none"}
 	var body string
-	var blockers, fromBody []string
+	var blockers []string
 	if err := tx.QueryRow(ctx, `select coalesce(i.body, ''),
-		       coalesce((select array_agg(x.blocker_repo || '#' || x.blocker_issue order by x.blocker_repo, x.blocker_issue)
-		                   from dependencies x left join issues bi on bi.repo = x.blocker_repo and bi.number = x.blocker_issue
-		                  where x.repo = i.repo and x.issue = i.number
-		                    -- open, or not known closed (a blocker the mirror does not hold)
-		                    and coalesce(bi.state, case when x.blocker_state = 'closed' then 'closed' else 'open' end) = 'open'), '{}'),
-		       -- and those its own text names (an issue made by hand has no links for them)
-		       coalesce((select array_agg(o.brepo || '#' || o.bnum order by o.brepo, o.bnum) from (`+claims.OpenBodyBlockersSQL+`) o), '{}')
-		  from issues i where i.repo = $1 and i.number = $2`, repo, issue).Scan(&body, &blockers, &fromBody); err != nil {
+		       coalesce((select array_agg(o.brepo || '#' || o.bnum order by o.brepo, o.bnum) from (`+claims.OpenBlockersSQL+`) o), '{}')
+		  from issues i where i.repo = $1 and i.number = $2`, repo, issue).Scan(&body, &blockers); err != nil {
 		return in, err
-	}
-	for _, b := range fromBody {
-		if !slices.Contains(blockers, b) {
-			blockers = append(blockers, b)
-		}
 	}
 	if len(blockers) > 0 {
 		in.BlockedBy = strings.Join(blockers, ", ")

@@ -719,7 +719,7 @@ type blockedIssue struct {
 	issue        int
 	labelled     bool     // the mirror shows `blocked`
 	openBlockers []string // "owner/repo#n" of each blocker not known to be closed
-	anyLink      bool
+	anyBlocker   bool     // by link or by text, open or closed (claims.IssueBlockersSQL)
 	written      *confirmed
 	pending      bool
 }
@@ -729,8 +729,8 @@ type blockedIssue struct {
 // "Unblocked by" comment; reconcile takes the two cases it leaves:
 //   - an open (or unknown) blocker and no label: the label is added; if someone removed it, one
 //     comment per set of open blockers says why it came back;
-//   - no link at all and the label ours (the coordinator wrote it, intake included, and nobody put
-//     it on again since): removed. A `blocked` the owner put on by hand without a link stays.
+//   - no blocker at all, by link or text, and the label ours (the coordinator wrote it, intake included, and nobody put
+//     it on again since): removed. A `blocked` the owner put on by hand without a blocker stays.
 func (r *Reconciler) blockedRound(ctx context.Context) error {
 	var issues []blockedIssue
 	err := r.Store.InTx(ctx, pgx.RepeatableRead, func(ctx context.Context, tx pgx.Tx) error {
@@ -770,9 +770,10 @@ func (r *Reconciler) blockedRound(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// blockedQuery selects open issues with their `blocked` label, open (or unknown) blockers and
-// whether any link exists, keeping those whose label differs from what the links say, except
-// issues whose links are all to closed blockers: those are the sweep's.
+// blockedQuery selects open issues with their `blocked` label, open (or unknown) linked blockers
+// and whether they have any blocker, keeping those with an open link and no label, or the label and
+// no blocker. Issues whose blockers are all closed are the sweep's; one that only the text names
+// holds the label but does not add it.
 const blockedQuery = `
 	select * from (
 	  select i.repo, i.number, 'blocked' = any(i.labels) as labelled,
@@ -782,16 +783,16 @@ const blockedQuery = `
 	                where d.repo = i.repo and d.issue = i.number
 	                  and coalesce(b.state, d.blocker_state) <> 'closed'
 	                order by 1) as open_blockers,
-	         exists (select 1 from dependencies d where d.repo = i.repo and d.issue = i.number) as any_link
+	         exists (` + claims.IssueBlockersSQL + `) as any_blocker
 	    from issues i
 	   where i.state = 'open' and not i.is_pr
 	) x
 	 where ((cardinality(open_blockers) > 0 and not labelled)
-	    or (not any_link and labelled))`
+	    or (not any_blocker and labelled))`
 
 func scanBlocked(cr pgx.CollectableRow) (blockedIssue, error) {
 	var b blockedIssue
-	return b, cr.Scan(&b.repo, &b.issue, &b.labelled, &b.openBlockers, &b.anyLink)
+	return b, cr.Scan(&b.repo, &b.issue, &b.labelled, &b.openBlockers, &b.anyBlocker)
 }
 
 func readFieldState(ctx context.Context, tx pgx.Tx, repo string, issue int, settle time.Duration, b *blockedIssue) error {
@@ -813,14 +814,14 @@ func readFieldState(ctx context.Context, tx pgx.Tx, repo string, issue int, sett
 func (r *Reconciler) blocked(ctx context.Context, b blockedIssue) error {
 	want := len(b.openBlockers) > 0
 	if !want && (b.written == nil || b.written.value != "blocked") {
-		return nil // no link, and the label is not ours: the owner's
+		return nil // no blocker, and the label is not ours: the owner's
 	}
 	last, err := r.GitHub.LastLabelEdit(ctx, github.Repo(b.repo), b.issue, "blocked")
 	if err != nil {
 		return err
 	}
 	if !want && last.At.After(b.written.at) {
-		return nil // put on again after our write: the owner's now, even without a link
+		return nil // put on again after our write: the owner's now, even without a blocker
 	}
 	// Lag: the mirror does not show our last write yet. (A label that is exactly ours, but no
 	// longer wanted because the links changed, is not lag: it is simply to be changed.)

@@ -312,8 +312,8 @@ func (s *Service) claimNext(ctx context.Context, tx pgx.Tx, agent, sessionID str
 }
 
 // handMadeSQL says the issue i was not made through intake (submit_task). For such an issue the
-// form's text is all there is; intake turns Who and Blocked by into the label and the links, which
-// the owner may then change, so its text is not read for them.
+// form's text is all there is; intake turns Who into the label, which the owner may then change,
+// so its text is not read for it. (Blockers are read from every issue's text: IssueBlockersSQL.)
 const handMadeSQL = `not exists (select 1 from intake n where n.repo = i.repo and n.issue_number = i.number)`
 
 // HumanOnlySQL says the issue i, made by hand, answers the form's "Who" with "human only" (in any
@@ -327,38 +327,14 @@ const HumanOnlySQL = `(` + handMadeSQL + ` and coalesce((select lower(btrim(subs
 // heading (none, for an empty section); its answer is its first line that is not blank.
 const sectionLines = `(?:(?!###)[^\n]*(?:\n|$))*`
 
-// OpenBodyBlockersSQL is the rows (repo, number) of the issues that the body of the issue i, made
-// by hand, names
-// on the line under its form's last "### Blocked by" heading (#12, owner/name#12, or a GitHub
-// issue or pull request link) and that are not known to be closed: by the mirror when it holds
-// the issue, else by what the blocker sweep last saw of it (dependencies.blocker_state); one known
-// to neither counts as open, so a blocker that cannot be seen holds the issue. Numbers have at
-// most nine digits; a repository is matched as written.
-const OpenBodyBlockersSQL = `select r.brepo, r.bnum from (
-	select coalesce(ref[1], ref[3], i.repo) as brepo, coalesce(ref[2], ref[4])::int as bnum
-	  from (select substring(m[1] from '[^ \t\r\n][^\n]*') as line
-	          from regexp_matches(i.body, '^### Blocked by[ \t\r]*(?:\n|$)(` + sectionLines + `)', 'gn')
-	          with ordinality x(m, k) order by k desc limit 1) s,
-	       regexp_matches(s.line,
-	         '(?:^|[^A-Za-z0-9_./[-])(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#([0-9]{1,9})(?![0-9])' ||
-	         '|github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:issues|pull)/([0-9]{1,9})(?![0-9])', 'g') ref) r
-	 where ` + handMadeSQL + `
-	   and not (r.brepo = i.repo and r.bnum = i.number) -- itself: no blocker
-	   and coalesce((select bi.state from issues bi where bi.repo = r.brepo and bi.number = r.bnum),
-	                -- the freshest of what the blocker sweep saw of it, by any dependent
-	                (select nullif(d.blocker_state, 'unknown') from dependencies d
-	                  where d.blocker_repo = r.brepo and d.blocker_issue = r.bnum and d.blocker_state <> 'unknown'
-	                  order by d.blocker_updated_at desc nulls last limit 1),
-	                'open') <> 'closed'`
-
 // HeldByForm says why the form keeps an issue from being claimed, or "": Size L, a label that
-// waits for a maintainer, or (made by hand) its text's "Who" or "Blocked by". /ready asks it, so
+// waits for a maintainer, an open blocker, or (made by hand) its text's "Who". /ready asks it, so
 // it never promises what claim_next will refuse.
 func HeldByForm(ctx context.Context, tx pgx.Tx, board, repo string, issue int) (string, error) {
 	var large, dup, human, blocked bool
 	err := tx.QueryRow(ctx, `select coalesce((select b.fields->'Size'->>'Name' from board_items b
 	           where b.board = $3 and b.repo = i.repo and b.number = i.number), '') = 'L',
-	       'possible-duplicate' = any(i.labels), `+HumanOnlySQL+`, exists (`+OpenBodyBlockersSQL+`)
+	       'possible-duplicate' = any(i.labels), `+HumanOnlySQL+`, exists (`+OpenBlockersSQL+`)
 	  from issues i where i.repo = $1 and i.number = $2`, repo, issue, board).Scan(&large, &dup, &human, &blocked)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -372,7 +348,7 @@ func HeldByForm(ctx context.Context, tx pgx.Tx, board, repo string, issue int) (
 	case human:
 		return "its text answers Who with \"human only\"", nil
 	case blocked:
-		return "its text's \"Blocked by\" names an issue that is not known to be closed", nil
+		return "its \"Blocked by\" (text or link) names an issue that is not known to be closed", nil
 	}
 	return "", nil
 }
@@ -382,7 +358,7 @@ func HeldByForm(ctx context.Context, tx pgx.Tx, board, repo string, issue int) (
 // own Status write made: the board's last Status change is that write's (between the mark and
 // shortly after the write was delivered; a later move by hand is not), after the issue's last
 // release; and only once everything the coordinator writes on the issue is delivered and
-// mirrored (intake's labels such as who:human-only, its blocker links), with no open blocker,
+// mirrored (intake's labels such as who:human-only, its blocker links),
 // so nothing is handed out before its restrictions show. Known limit: a move by hand within two
 // minutes after the approved one was delivered still counts as approved.
 const readySQL = `exists (select 1 from ready_marks m join outbox o on o.idem_key = m.outbox_key and o.state = 'done'
@@ -394,8 +370,6 @@ const readySQL = `exists (select 1 from ready_marks m join outbox o on o.idem_ke
 	   and not exists (select 1 from outbox p where p.order_key = i.repo || '#' || i.number and p.state in ('pending', 'inflight'))
 	   and i.updated_at >= (select max(d.done_at) from outbox d where d.order_key = i.repo || '#' || i.number
 	                           and d.state = 'done') - interval '5 seconds'
-	   and not exists (select 1 from dependencies x join issues bi on bi.repo = x.blocker_repo and bi.number = x.blocker_issue
-	                     where x.repo = i.repo and x.issue = i.number and bi.state = 'open')
 	   and not exists (select 1 from intake n where n.repo = i.repo and n.issue_number = i.number
 	                     and (not n.followups_enqueued or exists (select 1 from intake_edges e where e.request_id = n.request_id))))`
 
@@ -447,11 +421,10 @@ var conditions = []struct {
 	hold Hold
 	sql  string
 }{
-	{HoldBlocked, `not ('blocked' = any(i.labels)) and not exists (` + OpenBodyBlockersSQL + `)`},
+	{HoldBlocked, `not ('blocked' = any(i.labels)) and not exists (` + OpenBlockersSQL + `)`},
 	// an issue made by hand is held to the form as one made through intake: never Size L
 	// (it is split), never while a maintainer has to look at its form or a possible
-	// duplicate, and its own "Who" and "Blocked by" answers count, not only the label and
-	// links that intake makes of them
+	// duplicate, and its own "Who" answer counts, not only the label that intake makes of it
 	{HoldHumanOnly, `not ('who:human-only' = any(i.labels)) and not ` + HumanOnlySQL},
 	{HoldSizeL, `coalesce(b.fields->'Size'->>'Name', '') <> 'L'`},
 	{HoldTemplate, `not ('needs-template' = any(i.labels))`},

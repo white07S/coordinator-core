@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/white07S/coordinator-core/internal/claims"
 	"github.com/white07S/coordinator-core/internal/github"
 	"github.com/white07S/coordinator-core/internal/leader"
 	"github.com/white07S/coordinator-core/internal/outbox"
@@ -143,19 +144,15 @@ func (s *Sweeper) Sweep(ctx context.Context) error {
 	})
 }
 
-// Each read uses one committed statement snapshot of issues and links. A watched issue takes
-// precedence over edge evidence; unknown states or versions cannot authorize an unblock.
+// Each read uses one committed statement snapshot of issues and their blockers
+// (claims.IssueBlockersSQL); unknown states or versions cannot authorize an unblock.
 func readIssues(ctx context.Context, tx pgx.Tx, repos []string) ([]issue, error) {
-	rows, err := tx.Query(ctx, `select i.repo,i.number,i.body,i.labels,i.created_at > baseline.started_at,d.blocker_repo,d.blocker_issue,
-        coalesce(case when b.repo is not null then b.state='closed' and not b.is_pr
-            else d.blocker_state='closed' end,false),
-        case when b.repo is not null then b.closed_at else d.blocker_closed_at end,
-        coalesce(d.read_started_at > case when b.repo is not null then b.state_observed_at else d.observed_at end,false)
-        from issues i join sweep_baselines baseline on baseline.repo=i.repo
-        left join dependencies d on d.repo=i.repo and d.issue=i.number
-        left join issues b on b.repo=d.blocker_repo and b.number=d.blocker_issue
+	rows, err := tx.Query(ctx, `select i.repo,i.number,i.body,i.labels,i.created_at > baseline.started_at,
+		d.brepo,d.bnum,coalesce(d.closed,false),d.closed_at,coalesce(d.fresh,false)
+		from issues i join sweep_baselines baseline on baseline.repo=i.repo
+		left join lateral (`+claims.IssueBlockersSQL+`) d on true
 		where i.repo=any($1) and i.state='open' and not i.is_pr
-		order by i.repo,i.number,d.blocker_repo,d.blocker_issue`, repos)
+		order by i.repo,i.number,d.brepo,d.bnum`, repos)
 	if err != nil {
 		return nil, err
 	}

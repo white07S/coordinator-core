@@ -93,7 +93,7 @@ func cycleDecisions(ctx context.Context, issues []issue) ([]decision, error) {
 			cycle: true, cause: fmt.Sprintf("sweep:cycle:%x", sum), ref: refs[group[0]],
 			comment: "Dependency cycle group (Blocked by): " + strings.Join(group, ", ") +
 				". Example cycle: " + strings.Join(path, " → ") +
-				". This group is reported once. Remove Blocked by links to break its cycles.",
+				". This group is reported once. Remove Blocked by links or text references to break its cycles.",
 		})
 	}
 	return decisions, nil

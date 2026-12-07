@@ -49,15 +49,18 @@ from the text and which only from GitHub:
 
 | Read from the issue text | Read from labels, links and the board |
 |---|---|
-| Prefers, Touches, Model, Type (for the model policy); Who and Blocked by (below) | Who (the `who:human-only` label), Blocked by (GitHub "Blocked by" links), Size (the board field) |
+| Prefers, Touches, Model, Type (for the model policy); Who and Blocked by (below) | Who (the `who:human-only` label), Blocked by (GitHub "Blocked by" links, below), Size (the board field) |
 
-For an issue made by hand, its text's Who and Blocked by count too: if it answers "Who" with
-"human only" (in any case), or its "Blocked by" line names an issue (`#12`, `acme/other#40`, or a
-GitHub issue link) that is not known to be closed, it is not taken. Only the first line under the
-last "Blocked by" heading is read; a blocker the coordinator neither mirrors nor has seen closed
-counts as open, and an issue naming itself is ignored. Write "none" when nothing blocks it. For an
-issue made through `submit_task` the label and the links are what count (it turned the text into
-them), so removing the label or a link frees it.
+For an issue made by hand, its text's Who counts too: if it answers "Who" with "human only" (in
+any case), it is not taken. For an issue made through `submit_task` the `who:human-only` label is
+what counts, so removing it frees the issue.
+
+**Which blockers an issue has.** Both sources count, for every issue: the issues its GitHub
+"Blocked by" links name, and those its text's "Blocked by" line names (`#12`, `acme/other#40`, or a
+GitHub issue link). It is blocked while any of them is open, so to drop a blocker, remove it from
+both. Only the first line under the last "Blocked by" heading is read; a blocker the coordinator
+neither mirrors nor has seen closed counts as open, and an issue naming itself in its text is
+ignored. Write "none" when nothing blocks it.
 
 ## Backlog and Todo
 
@@ -108,9 +111,9 @@ open claim, and:
 
 | Not taken while | How to clear it |
 |---|---|
-| it has the label `blocked` | Close the blockers, or remove the "Blocked by" link. |
+| it has the label `blocked` | Close the blockers, or remove them from the links and the text. |
 | it has the label `who:human-only`, or (made by hand) its text answers "Who" with "human only" | Remove the label; for a hand-made issue, change the answer too. |
-| (made by hand) its text's "Blocked by" names an issue not known to be closed | Close it, or change the line ("none"). |
+| a "Blocked by" link or its text's "Blocked by" names an issue not known to be closed | Close it, or remove the link and change the line ("none"). |
 | its Size is L | Split it into sub-issues; the parts are taken. |
 | it has the label `needs-template` or `possible-duplicate` | Complete the form and remove the label; `/dup-ok` or `/dup-of #n`. |
 | it has an `owner:` label that is not the agent's (`owner:me`, another agent's) | Remove the label, or `/assign`. |
@@ -118,11 +121,13 @@ open claim, and:
 | it is unassigned and within the grace | Wait, or `/ready` from Backlog. |
 | its Touches overlap work running in the repository (dispatcher sessions) | Wait; empty Touches means the whole repository. |
 
-**Blockers.** `blocked` follows the open "Blocked by" links: the coordinator adds it while a
-blocker is open, and when every blocker is closed it removes it with the comment
-"Unblocked by acme/shop#11". If you remove `blocked` by hand while a blocker is still open, it
-comes back once, with the comment "`blocked` is back: still blocked by … To unblock it, remove
-the "Blocked by" link." A `blocked` label you added yourself without a link is left alone.
+**The `blocked` label.** The coordinator adds it while a "Blocked by" link is open (for a blocker
+only the text names, add it yourself if you want it shown; the issue is held either way). When
+every blocker, by link and by text, is closed, it removes the label with the comment
+"Unblocked by acme/shop#11". If you remove `blocked` by hand while a linked blocker is still open,
+it comes back once, with the comment "`blocked` is back: still blocked by … To unblock it, remove
+the "Blocked by" link." A `blocked` label you added yourself on an issue with no blocker is left
+alone.
 Through `submit_task`, Blocked by may also name a task not yet created (`request:<uuid>`); that
 link is given up, with a comment, if it is not resolved within
 `coordinator.intake.blocker_timeout` (default 24 hours).

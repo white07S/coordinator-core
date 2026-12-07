@@ -413,8 +413,8 @@ func TestSplitInherits(t *testing.T) {
 		t.Fatalf("%+v", in.got)
 	}
 	for _, task := range in.got {
-		// the links' open blockers, then the one only its text names (made by hand: no link)
-		if task.BlockedBy != "o/elsewhere#9, "+w.repo+"#2, o/elsewhere#5" || task.Touches != "internal/pricing" || task.Prefers != "codex" || task.Layer != "core" {
+		// the links' open blockers and the one only its text names
+		if task.BlockedBy != "o/elsewhere#5, o/elsewhere#9, "+w.repo+"#2" || task.Touches != "internal/pricing" || task.Prefers != "codex" || task.Layer != "core" {
 			t.Fatalf("%+v", task)
 		}
 	}

@@ -5,6 +5,12 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- blockers: an issue's blockers are the union of its "Blocked by" links and the issues its text's
+  "Blocked by" line names, for claiming, `/ready`, splits and the unblock sweep. `blocked` is
+  removed once all of them are closed, also when only the text names them, and never while one is
+  open. Changed: the text now counts for issues made through `submit_task` too, so removing a link
+  no longer frees such an issue while its text still names the open blocker.
+
 ## v0.2.2
 
 Upgrading: run `coordinator migrate` before starting this version (migration 0048).

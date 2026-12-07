@@ -970,7 +970,7 @@ func TestNeutralOwnerLabelIsNobodys(t *testing.T) {
 
 // An issue made by hand is held to the form: never Size L, never while it waits for a maintainer
 // (needs-template, possible-duplicate), and its body's own "Who" and "Blocked by" answers count.
-// An issue made through intake is held by its label and links only: its text is not read for them.
+// An issue made through intake is held to "Who" by its label only; its text's "Blocked by" counts.
 func TestHandMadeIssuesFollowTheForm(t *testing.T) {
 	w := newWorld(t)
 	a := w.agent("claude")
@@ -1005,7 +1005,7 @@ func TestHandMadeIssuesFollowTheForm(t *testing.T) {
 	w.issue(12, "Todo", old, 12)
 	body(12, "### Who\n\nhuman only\n\n### Who\n\n_No response_\n") // the last heading's answer counts
 	w.issue(13, "Todo", old, 13)
-	body(13, "### Who\n\nhuman only\n\n### Blocked by\n\n#20\n") // made through intake: the text is not read
+	body(13, "### Who\n\nhuman only\n\n### Blocked by\n\n#21\n") // made through intake: "Who" is not read
 	req := uuid()
 	w.exec(`insert into outbox (order_key, idem_key, kind, payload) values ($1 || '#13', $1 || '-intake-13', 'issue', '{}')`, w.repo)
 	w.exec(`insert into requests (request_id, agent, method, result) values ($1::uuid, 'x', 'submit_task', '{}')`, req)
@@ -1023,6 +1023,10 @@ func TestHandMadeIssuesFollowTheForm(t *testing.T) {
 	})
 	w.issue(16, "Todo", old, 16)
 	body(16, "### Who\n\nhuman only\n\n### Blocked by\n\n#20\n\n### Who\n### Blocked by\n### Goal\n\nx\n") // the last, empty sections count
+	w.issue(17, "Todo", old, 17)
+	w.exec(`insert into dependencies (repo, issue, blocker_repo, blocker_issue) values ($1, 17, $1, 20)`, w.repo) // a link, no label yet
+	w.issue(18, "Todo", old, 18)
+	body(18, "### Blocked by\n\n"+strings.ToUpper(w.repo)+"#21\n") // closed; a repository in any case
 	w.issue(7, "Todo", old, 7)
 	body(7, "An example: ### Who human only\n\n### Who\n\nagents may take it\n\n### Blocked by\n\nnone\n")
 	var got []int
@@ -1031,7 +1035,7 @@ func TestHandMadeIssuesFollowTheForm(t *testing.T) {
 			got = append(got, c.Issue)
 		}
 	}
-	if fmt.Sprint(got) != "[6 7 10 11 12 13 16]" {
-		t.Fatalf("claimed %v, want [6 7 10 11 12 13 16]", got)
+	if fmt.Sprint(got) != "[6 7 10 11 12 13 16 18]" {
+		t.Fatalf("claimed %v, want [6 7 10 11 12 13 16 18]", got)
 	}
 }
