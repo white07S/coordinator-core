@@ -60,6 +60,35 @@ type app struct {
 // cleanupTimeout bounds each act of a stop that must reach the database (DESIGN §6).
 const cleanupTimeout = 5 * time.Second
 
+// newClaims is the claims service as configured, its budget gate included.
+func newClaims(cfg config.Config, s *store.Store) *claims.Service {
+	gh, co := cfg.Tracker.GitHub, cfg.Coordinator
+	svc := &claims.Service{Store: s, Board: gh.Board, Public: gh.IsPublic, PublicOwnerLabel: gh.PublicOwnerLabel, Lease: co.Claims.Lease.Duration, Grace: co.Claims.Grace.Duration,
+		// Work is handed out only from a mirror polled within two intervals (DESIGN §6).
+		Fresh: 2 * or(gh.PollInterval.Duration, poller.DefaultInterval)}
+	if co.Budget != nil {
+		policy := co.Budget.Policy()
+		policy.Logins = cfg.AuthPolicy()
+		svc.Budget = &policy
+	}
+	return svc
+}
+
+// dispatchWorkers is each provider's worker agent.
+func dispatchWorkers(cfg config.Config) map[string]dispatch.Worker {
+	out := map[string]dispatch.Worker{}
+	for p, w := range cfg.Coordinator.Dispatcher.Workers {
+		out[p] = dispatch.Worker{Agent: w.Agent}
+	}
+	return out
+}
+
+// dispatchPlaces is how many dispatcher sessions run at once, as configured.
+func dispatchPlaces(cfg config.Config) dispatch.Places {
+	return dispatch.Places{Max: cfg.Coordinator.Dispatcher.MaxSessions, Repo: cfg.Tracker.GitHub.RepoWorkers(),
+		Review: cfg.Tracker.GitHub.RepoReviewers()}
+}
+
 // build makes every part. notifier may be nil: then no part sends notices.
 func build(cfg config.Config, s *store.Store, client *github.Client, notifier notify.Notifier, log *slog.Logger) (*app, error) {
 	gh, co := cfg.Tracker.GitHub, cfg.Coordinator
@@ -68,9 +97,7 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 		repos[i] = github.Repo(r)
 	}
 	lease := leader.New(s, co.Leader.Name, or(co.Leader.TTL.Duration, 30*time.Second))
-	claimSvc := &claims.Service{Store: s, Board: gh.Board, Public: gh.IsPublic, PublicOwnerLabel: gh.PublicOwnerLabel, Lease: co.Claims.Lease.Duration, Grace: co.Claims.Grace.Duration,
-		// Work is handed out only from a mirror polled within two intervals (DESIGN §6).
-		Fresh: 2 * or(gh.PollInterval.Duration, poller.DefaultInterval)}
+	claimSvc := newClaims(cfg, s)
 	var watch *budget.Watch
 	var logins *auth.Watch
 	if lp := cfg.AuthPolicy(); lp != nil {
@@ -83,7 +110,6 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 	if co.Budget != nil {
 		policy := co.Budget.Policy()
 		policy.Logins = cfg.AuthPolicy()
-		claimSvc.Budget = &policy
 		if notifier != nil {
 			watch = &budget.Watch{Store: s, Policy: policy, Incidents: &notify.Incidents{Notifier: notifier},
 				Route: cfg.Notifier.Alertmanager.Routes["budget"], Log: log}
@@ -95,16 +121,11 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 			Source: ceiling.Dir{Path: cfg.Usage.Dir, Log: log}, Limits: *lim, Log: log}
 	}
 	dc := co.Dispatcher
-	workers := map[string]dispatch.Worker{}
-	for p, w := range dc.Workers {
-		workers[p] = dispatch.Worker{Agent: w.Agent}
-	}
 	// Always built: disabled, it starts nothing new but still watches the sessions already running.
 	disp := &dispatch.Dispatcher{Enabled: dc.Enabled, Runner: dc.Runner, Store: s, Claims: claimSvc, Lease: lease,
 		GitHub: client, Models: dc.Models, ReviewModels: dc.ReviewModels, WorkRules: dc.Rules.Work, ReviewRules: dc.Rules.Review, PublicRules: dc.Rules.Public,
-		PublicIdentity: publicIdentity(cfg.Tracker.GitHub.PublicIdentity), Workers: workers,
-		Places: dispatch.Places{Max: dc.MaxSessions, Repo: cfg.Tracker.GitHub.RepoWorkers(),
-			Review: cfg.Tracker.GitHub.RepoReviewers()}, IdleNotice: dc.IdleNotice.Duration,
+		PublicIdentity: publicIdentity(cfg.Tracker.GitHub.PublicIdentity), Workers: dispatchWorkers(cfg),
+		Places: dispatchPlaces(cfg), IdleNotice: dc.IdleNotice.Duration,
 		EndAfter: dc.EndAfter.Duration, Interval: dc.Interval.Duration, Log: log,
 		// The review stage: the machine user's pull requests, reviewed through /review.
 		WorkerLogin: gh.Worker, ReviewURL: "http://" + cfg.Server.Listen + "/review"}

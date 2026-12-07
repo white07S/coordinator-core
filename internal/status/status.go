@@ -13,6 +13,7 @@ import (
 
 	"github.com/white07S/coordinator-core/internal/auth"
 	"github.com/white07S/coordinator-core/internal/budget"
+	"github.com/white07S/coordinator-core/internal/dispatch"
 	"github.com/white07S/coordinator-core/internal/store"
 )
 
@@ -24,6 +25,9 @@ type Inputs struct {
 	Logins            *auth.Policy   // nil: logins not watched
 	DispatcherEnabled bool           // coordinator.dispatcher.enabled
 	PollInterval      time.Duration  // the mirror counts as fresh within two of these
+	// Dispatch answers what the dispatcher would (its Claims, Places and Workers are enough);
+	// nil: no lanes.
+	Dispatch *dispatch.Dispatcher
 }
 
 // Snapshot is GET /api/status.
@@ -33,6 +37,8 @@ type Snapshot struct {
 	Dispatcher Dispatcher `json:"dispatcher"`
 	Leader     Leader     `json:"leader"`
 	Providers  []Provider `json:"providers"`
+	Machine    Machine    `json:"machine"`
+	Lanes      []Lane     `json:"lanes"` // one per written repository
 	Claims     []Claim    `json:"claims"`
 	Sessions   []Session  `json:"sessions"`
 	Outbox     Outbox     `json:"outbox"`
@@ -203,7 +209,7 @@ func Read(ctx context.Context, s *store.Store, in Inputs) (Snapshot, error) {
 // readSteps fill the snapshot, in order, inside Read's read-only transaction.
 var readSteps = []func(context.Context, pgx.Tx, Inputs, *Snapshot) error{
 	readClock, readDispatcher, readLeader, readProviders, readClaims, readSessions, readOutbox,
-	readMirror, readRunners, readEvents,
+	readMirror, readRunners, readEvents, readLanes,
 }
 
 func readClock(ctx context.Context, tx pgx.Tx, _ Inputs, snap *Snapshot) error {

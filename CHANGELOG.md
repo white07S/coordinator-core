@@ -5,6 +5,12 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- status: the page shows one lane per written repository (Queue with why each issue waits,
+  Working, Review, Ready to land, Landed today) with its places, and in its header the machine's
+  cap, each provider's budget and the dispatcher's switch. `/api/status` gains `lanes` and
+  `machine`. The dispatcher now reads each open pull request's merge gate from GitHub every two
+  minutes. A migration adds two columns to `claims`: apply it when upgrading.
+
 ## v0.1.7
 
 - dispatch: reviews and arbitrations have places of their own per repository, the repositories

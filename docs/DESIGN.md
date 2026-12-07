@@ -1651,6 +1651,16 @@ has no actions.
   per repository (fresh within two poll intervals, as `claim_next` requires); `runner_syncs`;
   the leader lease; the dispatcher's flag and the owner's switch (`switches`, row `dispatcher`;
   a missing table or row is off); and the last ten `audit_log` entries.
+- **A lane per written repository** (`lanes`): Queue (open, unclaimed Todo issues, urgent first,
+  then board order), Working (claims at work, fix rounds too), Review, Ready to land, and Landed
+  today (merged since 00:00 UTC, from the mirror); its places used and allowed, and the machine's
+  (`machine`). Why an issue waits is the dispatcher's answer (`dispatch.Queue`): the conditions
+  are one list in `claims`, which `claim_next` filters by and `claims.Queue` explains from; the
+  dispatcher adds Touches overlap, a provider paused after a failed start, and no place. The
+  merge gate needs GitHub, which the snapshot never asks: the dispatcher records `reviews.Gate`
+  for each pull request in review (every two minutes, switch on or off), and the page counts one
+  ready while that record is under 15 minutes old, passes, and the store knows of no conflict,
+  requested changes or open finding since.
 - **No notices.** Notices are not stored: `notify.Incidents` keeps them in memory and the
   notifier holds them. The page shows the states they are made from (budget, logins, the
   outbox, the mirror, the runner) as a list of what needs a look, and the audit log.

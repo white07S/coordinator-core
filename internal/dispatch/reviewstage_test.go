@@ -9,6 +9,7 @@ import (
 
 	"github.com/white07S/coordinator-core/internal/budget"
 	"github.com/white07S/coordinator-core/internal/github"
+	"github.com/white07S/coordinator-core/internal/reviews"
 	"github.com/white07S/coordinator-core/internal/switches"
 )
 
@@ -568,5 +569,17 @@ func TestReviewsWithTheSwitchOff(t *testing.T) {
 	w.round()
 	if !strings.Contains(fmt.Sprint(w.rec.sent), "runner-down") {
 		t.Fatalf("no runner-down notice with the switch off: %+v", w.rec.sent)
+	}
+}
+
+// The merge gate of a pull request in review is recorded for the status page.
+func TestGateRecorded(t *testing.T) {
+	w, claim := reviewWorld(t)
+	w.round()
+	var green bool
+	w.one(`select exists (select 1 from jsonb_array_elements(gate_checks) g where g->>'name' = $2) from claims where id = $1::uuid`,
+		[]any{&green}, claim, reviews.CheckGreen)
+	if !green {
+		t.Fatal("no merge gate recorded")
 	}
 }

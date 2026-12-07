@@ -165,7 +165,7 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 // Reviews start whenever the dispatcher is enabled, the run-time switch off too: a review only
 // reads, and a repository held from new work still has its pull requests reviewed.
 func (d *Dispatcher) Round(ctx context.Context) error {
-	errs := []error{d.releaseEnded(ctx), d.fixesPushed(ctx), d.checkConflicts(ctx), d.checkChecks(ctx), d.renewPaused(ctx), d.reviewsEnded(ctx),
+	errs := []error{d.releaseEnded(ctx), d.fixesPushed(ctx), d.checkConflicts(ctx), d.checkChecks(ctx), d.checkGates(ctx), d.renewPaused(ctx), d.reviewsEnded(ctx),
 		d.queueEnds(ctx), d.queueReviewEnds(ctx), d.queueCleanups(ctx), d.queueReviewCleanups(ctx)}
 	var paused []string
 	starting, err := d.starting(ctx)
@@ -384,14 +384,9 @@ func (d *Dispatcher) startAll(ctx context.Context, work bool) (paused []string, 
 	for _, p := range providers {
 		w := d.Workers[p]
 		var failing bool
-		if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
-			return tx.QueryRow(ctx, `select exists (select 1 from sessions s join dispatches x on x.session_id = s.id and x.kind = 'start'
-				 where s.agent = $1 and s.started_by = 'dispatcher'
-				   and ((x.state = 'failed' and x.error not like 'cancelled%' and x.done_at > now() - make_interval(secs => $2))
-				     or (x.state = 'done' and s.gone_at is not null and s.gone_at < x.done_at + make_interval(secs => $3)
-				         and s.gone_at > now() - make_interval(secs => $2)
-				         and not exists (select 1 from dispatches e where e.session_id = s.id and e.kind = 'end'))))`,
-				w.Agent, pauseFor.Seconds(), quickDeath.Seconds()).Scan(&failing)
+		if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) (err error) {
+			failing, err = pausedAfterFailure(ctx, tx, w.Agent)
+			return err
 		}); err != nil {
 			errs = append(errs, err)
 			continue
@@ -456,6 +451,19 @@ func (d *Dispatcher) startAll(ctx context.Context, work bool) (paused []string, 
 		}
 	}
 	return paused, errors.Join(errs...)
+}
+
+// pausedAfterFailure says whether the agent gets no new session for now: one failed to start, or
+// died at once, within pauseFor.
+func pausedAfterFailure(ctx context.Context, tx pgx.Tx, agent string) (paused bool, err error) {
+	err = tx.QueryRow(ctx, `select exists (select 1 from sessions s join dispatches x on x.session_id = s.id and x.kind = 'start'
+		 where s.agent = $1 and s.started_by = 'dispatcher'
+		   and ((x.state = 'failed' and x.error not like 'cancelled%' and x.done_at > now() - make_interval(secs => $2))
+		     or (x.state = 'done' and s.gone_at is not null and s.gone_at < x.done_at + make_interval(secs => $3)
+		         and s.gone_at > now() - make_interval(secs => $2)
+		         and not exists (select 1 from dispatches e where e.session_id = s.id and e.kind = 'end'))))`,
+		agent, pauseFor.Seconds(), quickDeath.Seconds()).Scan(&paused)
+	return paused, err
 }
 
 // startOne starts one session of the provider if it has room and claim_next gives it work:

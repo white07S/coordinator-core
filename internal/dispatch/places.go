@@ -23,7 +23,8 @@ type Places struct {
 	Review map[string]map[string]int // repository -> provider -> review and arbiter sessions
 }
 
-func (p Places) max() int {
+// Machine is the cap on dispatcher sessions in all.
+func (p Places) Machine() int {
 	if p.Max > 0 {
 		return p.Max
 	}
@@ -45,17 +46,10 @@ func (d *Dispatcher) room(ctx context.Context, tx pgx.Tx, provider string, revie
 	if err := tx.QueryRow(ctx, `select count(*) from sessions where started_by = 'dispatcher' and gone_at is null`).Scan(&all); err != nil {
 		return nil, err
 	}
-	if all >= d.Places.max() {
+	if all >= d.Places.Machine() {
 		return nil, nil
 	}
-	// By provider, not agent: a session of a worker agent since renamed still holds its place.
-	rows, err := tx.Query(ctx, `select `+sessionRepo+` from sessions s
-		 where s.provider = $1 and s.started_by = 'dispatcher' and s.gone_at is null
-		   and (s.review_id is not null) = $2`, provider, review)
-	if err != nil {
-		return nil, err
-	}
-	held, err := pgx.CollectRows(rows, pgx.RowTo[*string])
+	held, err := holders(ctx, tx, provider, review)
 	if err != nil {
 		return nil, err
 	}
@@ -65,18 +59,36 @@ func (d *Dispatcher) room(ctx context.Context, tx pgx.Tx, provider string, revie
 	}
 	var out []string
 	for repo, c := range caps {
-		n := 0
-		for _, h := range held {
-			if h == nil || strings.EqualFold(*h, repo) {
-				n++
-			}
-		}
-		if n < c[provider] {
+		if holding(held, repo) < c[provider] {
 			out = append(out, repo)
 		}
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+// holders is the repository of each session holding one of the provider's places (review: a
+// reviewer place). By provider, not agent: a session of a worker agent since renamed still holds
+// its place.
+func holders(ctx context.Context, tx pgx.Tx, provider string, review bool) ([]*string, error) {
+	rows, err := tx.Query(ctx, `select `+sessionRepo+` from sessions s
+		 where s.provider = $1 and s.started_by = 'dispatcher' and s.gone_at is null
+		   and (s.review_id is not null) = $2`, provider, review)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[*string])
+}
+
+// holding counts the places held in repo; a session not yet given work holds one everywhere.
+func holding(held []*string, repo string) int {
+	n := 0
+	for _, h := range held {
+		if h == nil || strings.EqualFold(*h, repo) {
+			n++
+		}
+	}
+	return n
 }
 
 // lower is the repositories' names in lower case (GitHub's names are case-insensitive).

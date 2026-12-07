@@ -26,6 +26,9 @@ type Check struct {
 	Detail string `json:"detail"`
 }
 
+// CheckGreen names the gate's condition on the head's checks.
+const CheckGreen = "checks green"
+
 // Gate is a maintainer's merge gate for a worker's pull request: its checks green
 // on the current head; a posted review of exactly that head by the other provider than the
 // author's, clean or with every blocking finding settled since; every blocking finding of the
@@ -43,7 +46,7 @@ func Gate(ctx context.Context, s *store.Store, gh GateReads, repo string, pull i
 	if err != nil {
 		return nil, err
 	}
-	out = append(out, Check{Name: "checks green", OK: checks == github.ChecksSuccess, Detail: fmt.Sprintf("%s on %s", checks, short(head))})
+	out = append(out, Check{Name: CheckGreen, OK: checks == github.ChecksSuccess, Detail: fmt.Sprintf("%s on %s", checks, short(head))})
 
 	var verdict, author, reviewer, model, session, state string
 	err = s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {

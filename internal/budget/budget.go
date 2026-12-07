@@ -190,12 +190,20 @@ type Decision struct {
 // decisions for one provider are taken one at a time (DESIGN §2): with an unknown reading only
 // one session of the provider may work at a time, and two concurrent claims cannot both be it.
 func (p Policy) Decide(ctx context.Context, tx pgx.Tx, provider string) (Decision, error) {
+	if _, ok := p.Providers[provider]; ok {
+		if _, err := tx.Exec(ctx, `select 1 from providers where name = $1 for update`, provider); err != nil {
+			return Decision{}, err
+		}
+	}
+	return p.Peek(ctx, tx, provider)
+}
+
+// Peek is Decide without the lock: what the gate would say now, for a reader that hands out
+// nothing (the status page's read-only transaction).
+func (p Policy) Peek(ctx context.Context, tx pgx.Tx, provider string) (Decision, error) {
 	d := Decision{Routine: true, Urgent: true}
 	if _, ok := p.Providers[provider]; !ok {
 		return d, nil // another kind of agent: no budget of ours to keep
-	}
-	if _, err := tx.Exec(ctx, `select 1 from providers where name = $1 for update`, provider); err != nil {
-		return Decision{}, err
 	}
 	if failed, why, err := p.loginFailed(ctx, tx, provider); err != nil || failed {
 		return Decision{Reason: why}, err
