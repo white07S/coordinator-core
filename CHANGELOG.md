@@ -5,6 +5,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.2.2
+
 Upgrading: run `coordinator migrate` before starting this version (migration 0048).
 
 - review: a finding answered fixed and quoted again is checked on its own before it can stop the
