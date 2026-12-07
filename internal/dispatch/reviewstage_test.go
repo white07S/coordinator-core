@@ -396,6 +396,58 @@ func TestDecisionDuringAFixRound(t *testing.T) {
 	}
 }
 
+// A fix round ends the changes request only with a new head and every blocking finding answered:
+// then the label and the flag go and the new head is reviewed; a round ending short of either
+// keeps them.
+func TestFixRoundClearsChangesRequested(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		pushed, answered bool
+	}{{"pushed and answered", true, true}, {"no new head", false, true}, {"unanswered", true, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, claim := reviewWorld(t)
+			var branch string
+			w.one(`select branch from claims where id = $1::uuid`, []any{&branch}, claim)
+			w.pulls.heads[branch] = sha("1")
+			var rid, fid string
+			w.one(`insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, verdict)
+				values ($1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 'posted', 'changes') returning id::text`, []any{&rid}, w.repo, claim, sha("1"))
+			w.one(`insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, fingerprint)
+				values ($1, 31, 1, $2::uuid, 1, 'blocking', 'b.go', 'x', 'rule', 'r', 'fp') returning id::text`, []any{&fid}, w.repo, rid)
+			w.exec(`insert into review_loops (repo, pull, rounds, last_head) values ($1, 31, 1, $2)`, w.repo, sha("1"))
+			w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
+			w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+			w.round()
+			starts := w.workStarts(w.sync(SyncRequest{}))
+			if len(starts) != 1 {
+				t.Fatalf("starts %+v", starts)
+			}
+			w.sync(SyncRequest{Done: []DoneReport{{ID: starts[0].ID, OK: true}}})
+			if tc.pushed {
+				w.pulls.heads[branch], w.pulls.pr.Head.SHA = sha("2"), sha("2")
+			}
+			w.round() // the session still runs: nothing is decided without both
+			if tc.answered {
+				w.exec(`update review_findings set answer = 'fixed', answer_commit = $2, answered_at = now() where id = $1::uuid`, fid, sha("2"))
+			}
+			w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: starts[0].SessionID, Alive: false}}})
+			w.round()
+			w.round()
+
+			var requested, underWay bool
+			var removals, reviews int
+			w.one(`select changes_requested, fix_base_sha is not null from claims where id = $1::uuid`, []any{&requested, &underWay}, claim)
+			w.one(`select count(*) from outbox where kind = 'label' and payload->>'repo' = $1 and payload->'args'->>'name' = 'changes-requested'
+				and not (payload->'args'->>'present')::bool`, []any{&removals}, w.repo)
+			w.one(`select count(*) from reviews where repo = $1 and head_sha = $2`, []any{&reviews}, w.repo, sha("2"))
+			done := tc.pushed && tc.answered
+			if underWay || requested == done || (removals == 1) != done || (reviews == 1) != done {
+				t.Fatalf("under way %v, requested %v, removals %d, reviews of the new head %d", underWay, requested, removals, reviews)
+			}
+		})
+	}
+}
+
 // A /spec amendment (written on the pull request or its issue) reaches every later reviewer's
 // SPEC; command-only comments do not.
 func TestAmendmentReachesTheSpec(t *testing.T) {

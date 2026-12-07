@@ -100,9 +100,11 @@ stage's numbered findings with the MCP tool `answer_findings`.
 
 **How a round ends.**
 
-- **Pushed:** when a commit made after the session started is the branch's head, the coordinator
-  removes `changes-requested`. This happens with the dispatcher off too.
-- **Abandoned:** the session ended without that push (or its start failed). The label stays.
+- **Done:** when a commit made after the session started is the branch's head and every open
+  blocking finding is answered (fixed, or disputed and not overruled), the coordinator removes
+  `changes-requested`, and the new head can be reviewed. This happens with the dispatcher off too.
+- **Abandoned:** the session ended before both held (or its start failed). The label stays, and
+  the status page shows `Changes waiting #<pull>` with the reason.
   Another round starts only when GitHub's label events show the label put on again after the
   round ended: take it off and put it on again.
 - **Ceiling:** with `coordinator.ceiling` set, a fix round has its own token ceiling for the
@@ -207,6 +209,7 @@ A claim's chip, in this order of precedence (the first that applies is shown):
 | `Push (maintainer)` | a hand-off waits for `coordinator handoff-push` |
 | `Resolving #<pull>` | a conflict round runs |
 | `Fixing #<pull>` | a changes-requested round runs |
+| `Changes waiting #<pull>` | a changes-requested round ended without a new head or with a finding unanswered |
 | `Fixing checks #<pull>` | a checks round runs |
 | `Conflict #<pull>` | the pull request conflicts with its base; no round runs |
 | `Checks red #<pull>` | the checks failed on the head; no round runs |

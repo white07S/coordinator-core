@@ -188,5 +188,6 @@ own `changes-requested` off; the dispatcher then queues the new review.
 
 Put `changes-requested` on the issue (not on the pull request; a GitHub "Request changes" review
 does not count). Once the worker's session is gone, the same worker is started again with your
-comments and reviews in its prompt; the label comes off when it pushes. The review stage never
+comments and reviews in its prompt; the label comes off once it has pushed and
+answered every open blocking finding. The review stage never
 removes a `changes-requested` you put on.

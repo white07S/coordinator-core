@@ -20,9 +20,10 @@ import (
 // the issue of a claim in review; once the claim's session is gone, the dispatcher starts the same
 // agent again in the same worktree (kept while the claim is in review), with the owner's review
 // in its prompt, and remembers the branch's head. When a commit made after the fix session
-// started is the head (the fix is pushed), the coordinator removes the label. A round that ends
-// without a push (the session gone, its start failed, the ceiling) is abandoned: the label stays,
-// and another round starts only when the owner puts the label back after that.
+// started is the head (the fix is pushed) and no blocking finding waits for an answer, the
+// coordinator removes the label. A round whose session ends (or fails to start, or reaches the
+// ceiling) before both hold is abandoned: the label stays, and another round starts only when the
+// owner puts the label back after that.
 
 // resumable selects the candidates of a round: an open claim of this agent in review, in the
 // write scope, its pull request known, changes requested, its session gone, no fix under way,
@@ -234,9 +235,10 @@ func (d *Dispatcher) ownersOnly(all []github.Feedback) []github.Feedback {
 	return out
 }
 
-// fixesPushed removes `changes-requested` from each review whose fix session has pushed: the
-// branch's head is a commit made after that session started. A round whose session is gone
-// without that is abandoned. Runs with the dispatcher off too.
+// fixesPushed ends each fix round whose session has pushed: the branch's head is a commit made
+// after that session started. A changes round also needs every blocking finding answered, and
+// then `changes-requested` is removed. A round whose session is gone without that is abandoned.
+// Runs with the dispatcher off too.
 func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 	type fix struct {
 		claim, repo, branch, base, reason string
@@ -318,15 +320,18 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 			}))
 			continue
 		}
-		errs = append(errs, d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		answered := true
+		err = d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var issue int
 			// A push may have resolved a conflict too: its evidence is cleared and GitHub asked again.
 			err := tx.QueryRow(ctx, `update claims set fix_base_sha = null, fix_reason = null, fix_pushed_at = now(), changes_requested = false,
 				conflict_seen_at = null, conflict_checked_at = null, checks_checked_at = null, checks_red_at = null, checks_red_head = null,
 				fix_tokens_from = null, last_activity_at = now()
-				 where id = $1::uuid and fix_base_sha = $2 and closed_at is null returning issue`,
+				 where id = $1::uuid and fix_base_sha = $2 and closed_at is null
+				   and not `+reviews.UnansweredSQL("claims.repo", "claims.pull_number")+` returning issue`,
 				f.claim, f.base).Scan(&issue)
 			if errors.Is(err, pgx.ErrNoRows) {
+				answered = false // or the claim moved on, which abandoning leaves alone
 				return nil
 			}
 			if err != nil {
@@ -339,7 +344,11 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 			}
 			return outbox.Enqueue(ctx, tx, outbox.Write{Repo: f.repo, Issue: issue,
 				Payload: outbox.Label{Name: "changes-requested", Present: false}})
-		}))
+		})
+		errs = append(errs, err)
+		if err == nil && !answered && f.gone {
+			errs = append(errs, abandon(f))
+		}
 	}
 	return errors.Join(errs...)
 }

@@ -117,7 +117,7 @@ func FixPrompt(p Payload, rules Rules, pull int, review []github.Feedback) strin
 		"output, or the SPEC or RULE line). A dispute is settled by the reviewer's reproducer or one arbiter, and the "+
 		"decision is final: do not dispute what you can fix. Notes never block.\n", p.ClaimID, p.Fence)
 	b.WriteString("3. The claim is in review: no heartbeat is needed. Never call end_session or claim_next.\n")
-	b.WriteString("4. Never add or remove labels (the coordinator removes changes-requested when you push), set " +
+	b.WriteString("4. Never add or remove labels (the coordinator removes changes-requested once you have pushed and answered every finding), set " +
 		"board fields, comment on issues or merge.\n")
 	b.WriteString("5. When the fix is pushed and every finding answered, say so and stop: the coordinator ends this session.\n")
 	return b.String()

@@ -80,6 +80,15 @@ func AnswerFindings(ctx context.Context, s *store.Store, agent, claimID string, 
 	})
 }
 
+// UnansweredSQL is true while a blocking finding of the pull request still waits for the worker's
+// answer: open with none, or its dispute overruled (it must now be fixed). repo and pull are SQL
+// expressions of the caller's query.
+func UnansweredSQL(repo, pull string) string {
+	return `exists (select 1 from review_findings u where u.repo = ` + repo + ` and u.pull = ` + pull + `
+		and u.severity = 'blocking' and u.state = 'open'
+		and (u.answer is null or (u.answer = 'disputed' and u.decision = 'upheld')))`
+}
+
 // decide settles a finding (final for the pull request): upheld keeps it open until fixed;
 // dropped closes it; spec_unclear waits for the owner. Evidence and the arbiter decide only a
 // finding nobody has decided yet (a late outcome never overrides the owner); the owner decides
