@@ -850,6 +850,8 @@ const labelEventsQuery = `query LabelEvents($owner: String!, $name: String!, $nu
 // The zero value is "no record".
 type Change struct {
 	At time.Time // GitHub's clock
+	// Status is the value a Status change set; "" for a label.
+	Status string
 	// Actor is the kind of account that made it ("User", "Bot", ...), or "" when not told.
 	Actor string
 	// Automated says a board workflow made it.
@@ -923,15 +925,15 @@ const statusEventsQuery = `query StatusEvents($owner: String!, $name: String!, $
   }
 }`
 
-// LastStatusChange is the last time the issue's Status on the board project was changed to
-// status, or the zero Change.
-func (c *Client) LastStatusChange(ctx context.Context, repo Repo, number int, project, status string) (Change, error) {
+// StatusChanges are the changes of the issue's Status on the board project, in timeline order
+// (the newest 100 of the issue).
+func (c *Client) StatusChanges(ctx context.Context, repo Repo, number int, project string) ([]Change, error) {
 	nodes, err := c.timeline(ctx, "StatusEvents", statusEventsQuery, repo, number)
-	var last Change
+	var changes []Change
 	for _, n := range nodes {
-		if n.Project.ID == project && n.Status == status && !n.CreatedAt.Before(last.At) {
-			last = Change{At: n.CreatedAt, Actor: n.Actor.Typename, Automated: n.WasAutomated}
+		if n.Project.ID == project {
+			changes = append(changes, Change{At: n.CreatedAt, Status: n.Status, Actor: n.Actor.Typename, Automated: n.WasAutomated})
 		}
 	}
-	return last, err
+	return changes, err
 }

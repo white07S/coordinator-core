@@ -121,11 +121,12 @@ owner caused gives nothing back on GitHub (the owner's label and Status stand; o
 only the agent's own label is taken off). Status is reconciled only for an issue on the board, and
 Only a person's change is the owner's edit. The issue's timeline says who made a label or Status
 change (a Status change by its project's status event). A bot's, an app's or a board workflow's
-change is repaired; In Review on a working claim is left alone, and releases it only when the
-timeline shows a person made it, since opening the claim's pull request moves it there before the
-claim is seen in review. A working claim closed as `owner-edit` whose branch has an open pull
-request, whose Status a workflow set to In Review and whose owner label is still the only one, was
-released by mistake: it is reopened in review, with a comment.
+change is repaired; In Review on a working claim is left alone, since opening the claim's pull
+request moves it there before the claim is seen in review. While the timeline does not show who
+made a change, nothing is done. A working claim closed as `owner-edit` whose branch has an open
+pull request was released by mistake when, since the coordinator's own writes, no person touched
+its owner label or Status, the label is still the only owner and a workflow set In Review last: it
+is reopened in review, with a comment, however long ago it was released.
 
 Done (GitHub's automation on close) is never taken for the owner's edit. Every decision is checked
 again under the claim's lock and the issue's lock against the state it was made on; durations

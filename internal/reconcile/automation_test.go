@@ -79,6 +79,7 @@ func TestReconcileReopensAClaimReleasedByMistake(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		exec(t, w.s, `update claims set closed_at = now() - interval '30 days' where id = $1::uuid`, c.ID)
 		w.deliver()
 		w.poll()
 		if labelled && !slices.Contains(w.labels(n), "owner:"+a) {
@@ -90,6 +91,61 @@ func TestReconcileReopensAClaimReleasedByMistake(t *testing.T) {
 		w.deliver()
 		if w.open(c.ID) != labelled {
 			t.Fatalf("labelled %v: open %v", labelled, w.open(c.ID))
+		}
+	}
+}
+
+// moveStatus moves the issue's board Status as a person does.
+func (w *world) moveStatus(n int, status string) {
+	w.t.Helper()
+	items, err := w.owner.BoardItems(context.Background(), w.ids.Login, 1)
+	if err != nil || len(items) != 1 {
+		w.t.Fatalf("board items: %v %v", items, err)
+	}
+	if _, err := w.owner.SetSingleSelect(context.Background(), w.ids.ProjectID, items[0].ItemID, w.ids.Status.ID,
+		w.ids.Status.Options[status]); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// A person's move releases the claim for good: a workflow's later move to In Review, as the open
+// pull request causes, does not bring it back.
+func TestReconcileAutomationAfterAPersonDoesNotReopen(t *testing.T) {
+	w := newWorld(t)
+	n := w.issue("x")
+	c := w.claimDelivered(w.agent())
+	laterSecond()
+	w.moveStatus(n, "Backlog")
+	w.poll()
+	w.round()
+	w.deliver()
+	if w.open(c.ID) {
+		t.Fatal("a person's move to Backlog did not release the claim")
+	}
+	exec(t, w.s, `insert into pull_requests (repo, number, state, head_ref, head_repo, body, updated_at)
+		values ($1, 100, 'open', $2, $1, '', now())`, w.repo, c.Branch)
+	laterSecond()
+	w.f.AutomateStatus(w.ids.ProjectID, w.repo, n, "In Review")
+	w.poll()
+	w.round()
+	if w.open(c.ID) {
+		t.Fatal("the released claim was reopened")
+	}
+}
+
+// A Status change the timeline does not show (yet) is nobody's: the claim stays.
+func TestReconcileUnknownAuthorKeepsTheClaim(t *testing.T) {
+	for _, status := range []string{"Backlog", "In Review"} {
+		w := newWorld(t)
+		n := w.issue("x")
+		c := w.claimDelivered(w.agent())
+		laterSecond()
+		w.moveStatus(n, status)
+		w.f.ForgetStatusEvents(w.repo, n)
+		w.poll()
+		w.round()
+		if !w.open(c.ID) {
+			t.Fatalf("%s: released although no person was established", status)
 		}
 	}
 }

@@ -56,6 +56,14 @@ func (g *GitHub) AutomateStatus(project, repo string, n int, status string) {
 	g.record()
 }
 
+// ForgetStatusEvents drops an issue's Status events, as a timeline that does not show them yet.
+func (g *GitHub) ForgetStatusEvents(repo string, n int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.state.Repos[repo].Issues[n].StatusEvents = nil
+	g.record()
+}
+
 // EventDelivery injects duplicated/reordered list entries (a poller must deduplicate IDs).
 func (g *GitHub) EventDelivery(duplicate, reverse bool) {
 	g.mu.Lock()

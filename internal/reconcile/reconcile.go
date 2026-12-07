@@ -9,9 +9,10 @@
 //	rule 1: its last change on GitHub is not later than our last confirmed write: lag; after the
 //	        settle time, write the desired value again (a repair, a new generation);
 //	rule 2: its last change is later than our confirmed write: someone else's edit, which wins:
-//	        an open claim whose label or Status the owner changed is released. A change the
-//	        timeline shows a bot, an app or a board workflow made is not the owner's: the value
-//	        is written again, except In Review on a working claim, which its pull request explains.
+//	        an open claim whose label or Status the owner changed is released. Only a change the
+//	        timeline shows a person made is the owner's. A bot's, an app's or a board workflow's
+//	        is written again, except In Review on a working claim, which its pull request
+//	        explains. While the timeline does not show who made it, nothing is done.
 //
 // GitHub's timestamps are compared only with GitHub's (field_writes.written_at is the reply's
 // Date header). Reads happen outside transactions; every change is one transaction that starts
@@ -245,8 +246,8 @@ func (r *Reconciler) reassigned(ctx context.Context, f *field) (bool, error) {
 		// write unconfirmed, or the same second) for longer than the settle time: the coordinator
 		// never writes another owner label on a claimed issue, so it is the owner's, and the
 		// claim does not keep an issue with two owners.
-		if last.ByMachine() {
-			continue // an app's label is not the owner's assignment
+		if !last.ByPerson() {
+			continue // an app's label, or nobody's known, is not the owner's assignment
 		}
 		evidence := f.written != nil && last.At.After(f.written.at)
 		lasting := f.claim.settledFor && (f.written == nil || f.written.settledFor)
@@ -268,7 +269,7 @@ func (r *Reconciler) lastChange(ctx context.Context, f *field) (github.Change, e
 // edited turns the owner's edit into a state change: an open claim whose label or Status the
 // owner changed is released and its session ended; the owner's values stand. A field of a claim
 // that has ended already is the owner's now: nothing to do. A bot's or a workflow's change is
-// nobody's edit.
+// nobody's edit, and one whose author is not known yet waits for the timeline.
 func (r *Reconciler) edited(ctx context.Context, f *field, by github.Change) error {
 	if f.claim == nil {
 		r.concede(f) // a closed claim's field the owner changed: theirs now
@@ -278,24 +279,30 @@ func (r *Reconciler) edited(ctx context.Context, f *field, by github.Change) err
 	if f.name == "board:Status" {
 		what = "moved its Status to " + orNone(f.observed)
 		// The board value does not say who set it: the issue's timeline does.
-		change, err := r.GitHub.LastStatusChange(ctx, github.Repo(f.repo), f.issue, r.Board.ProjectID, f.observed)
+		changes, err := r.GitHub.StatusChanges(ctx, github.Repo(f.repo), f.issue, r.Board.ProjectID)
 		if err != nil {
 			return err
 		}
-		if !change.At.Before(f.written.at) {
-			by = change
+		by = github.Change{}
+		for _, c := range changes {
+			if c.Status == f.observed && !c.At.Before(f.written.at) {
+				by = c
+			}
 		}
 		// Opening the claim's pull request moves the Status before the claim is seen in review:
 		// only a person's move there counts.
-		if f.observed == "In Review" && f.claim.state == "working" && !by.ByPerson() {
-			if by.ByMachine() {
-				r.concede(f)
-			}
+		if f.observed == "In Review" && f.claim.state == "working" && by.ByMachine() {
+			r.concede(f)
 			return nil
 		}
 	}
-	if by.ByMachine() {
+	switch {
+	case by.ByMachine():
 		return r.repair(ctx, f, "changed by a bot or a board workflow")
+	case !by.ByPerson():
+		r.log().Info("reconcile: the timeline does not show who changed a field", "repo", f.repo, "issue", f.issue,
+			"claim", f.claim.id, "field", f.name, "observed", f.observed)
+		return nil
 	}
 	return r.release(ctx, f, what)
 }
@@ -551,59 +558,76 @@ func (r *Reconciler) snapshot(ctx context.Context) ([]field, error) {
 	return slices.DeleteFunc(out, func(f field) bool { return f.claim == nil && f.written == nil }), nil
 }
 
-// recoverRound reopens a claim that was released as the owner's edit although a bot or a board
-// workflow moved its Status to In Review: it was working, its branch has an open pull request, and
-// its owner label is still the only one.
+// lost is a claim that may have been released by mistake, with what GitHub last confirmed of the
+// coordinator's writes for it.
+type lost struct {
+	claimID, agent    string
+	pull              claims.Pull
+	labels            []string
+	statusAt, ownerAt time.Time // GitHub's clock
+}
+
+// recoverRound reopens a claim that was released as the owner's edit although only a bot or a board
+// workflow had moved its Status: it was working, its branch has an open pull request, and its owner
+// label is still the only one. The pull request being open bounds this, not the release's age.
 func (r *Reconciler) recoverRound(ctx context.Context) error {
-	type lost struct {
-		claimID, agent string
-		pull           claims.Pull
-		labels         []string
-	}
 	var found []lost
 	err := r.Store.InTx(ctx, pgx.RepeatableRead, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.Leader.Guard(ctx, tx); err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, `
-			select c.id::text, c.agent, c.repo, c.issue, p.number, c.branch, i.labels
+			select c.id::text, c.agent, c.repo, c.issue, p.number, c.branch, i.labels, w.written_at
 			  from claims c
 			  join issues i on i.repo = c.repo and i.number = c.issue and i.state = 'open'
 			  join board_items b on b.board = $1 and b.repo = c.repo and b.number = c.issue
 			   and b.fields->'Status'->>'Name' = 'In Review'
 			  join pull_requests p on p.repo = c.repo and p.head_ref = c.branch and p.state = 'open'
 			   and lower(p.head_repo) = lower(c.repo)
+			  join field_writes w on w.repo = c.repo and w.issue = c.issue and w.field = 'board:Status'
 			 where c.close_reason = 'owner-edit' and c.state = 'working' and c.repo = any($2)
-			   and c.closed_at > now() - make_interval(secs => $3)
 			   and not exists (select 1 from claims o where o.repo = c.repo and o.issue = c.issue
 			                      and (o.closed_at is null or o.opened_at > c.opened_at))`,
-			r.boardKey(), r.Repos, r.lookback().Seconds())
+			r.boardKey(), r.Repos)
 		if err != nil {
 			return err
 		}
-		found, err = pgx.CollectRows(rows, func(cr pgx.CollectableRow) (lost, error) {
+		all, err := pgx.CollectRows(rows, func(cr pgx.CollectableRow) (lost, error) {
 			var x lost
-			return x, cr.Scan(&x.claimID, &x.agent, &x.pull.Repo, &x.pull.Issue, &x.pull.Number, &x.pull.Branch, &x.labels)
+			return x, cr.Scan(&x.claimID, &x.agent, &x.pull.Repo, &x.pull.Issue, &x.pull.Number, &x.pull.Branch,
+				&x.labels, &x.statusAt)
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		found = found[:0]
+		for _, x := range all {
+			label := r.Claims.OwnerLabel(x.pull.Repo, x.agent)
+			if !slices.Contains(x.labels, label) || slices.ContainsFunc(x.labels, func(l string) bool {
+				return strings.HasPrefix(l, "owner:") && l != label && l != r.Claims.NeutralLabel()
+			}) {
+				continue // the owner took the label off or assigned it: that release stands
+			}
+			err := tx.QueryRow(ctx, `select written_at from field_writes where repo = $1 and issue = $2 and field = $3`,
+				x.pull.Repo, x.pull.Issue, "label:"+label).Scan(&x.ownerAt)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			found = append(found, x)
+		}
+		return nil
 	})
 	if err != nil {
 		return err
 	}
 	var errs []error
 	for _, x := range found {
-		label := r.Claims.OwnerLabel(x.pull.Repo, x.agent)
-		if !slices.Contains(x.labels, label) || slices.ContainsFunc(x.labels, func(l string) bool {
-			return strings.HasPrefix(l, "owner:") && l != label && l != r.Claims.NeutralLabel()
-		}) {
-			continue // the owner took the label off or assigned it: that release stands
-		}
-		change, err := r.GitHub.LastStatusChange(ctx, github.Repo(x.pull.Repo), x.pull.Issue, r.Board.ProjectID, "In Review")
-		if err != nil {
+		mistaken, err := r.releasedByMistake(ctx, x)
+		if err != nil || !mistaken {
 			errs = append(errs, err)
-			continue
-		}
-		if !change.ByMachine() {
 			continue
 		}
 		x.pull.HeadRepo, x.pull.Cause = x.pull.Repo, "recover:"+x.claimID
@@ -615,6 +639,32 @@ func (r *Reconciler) recoverRound(ctx context.Context) error {
 		}))
 	}
 	return errors.Join(errs...)
+}
+
+// releasedByMistake reads the issue's timeline: since the coordinator's own writes, no person put
+// the owner label on or off, every Status change was a bot's or a workflow's, and the last one set
+// In Review. A person's move (to Backlog, say) therefore stands, whatever an automation does later.
+func (r *Reconciler) releasedByMistake(ctx context.Context, x lost) (bool, error) {
+	repo := github.Repo(x.pull.Repo)
+	label, err := r.GitHub.LastLabelEdit(ctx, repo, x.pull.Issue, r.Claims.OwnerLabel(x.pull.Repo, x.agent))
+	if err != nil || (label.At.After(x.ownerAt) && !label.ByMachine()) {
+		return false, err
+	}
+	changes, err := r.GitHub.StatusChanges(ctx, repo, x.pull.Issue, r.Board.ProjectID)
+	if err != nil {
+		return false, err
+	}
+	last := ""
+	for _, c := range changes {
+		if !c.At.After(x.statusAt) {
+			continue
+		}
+		if !c.ByMachine() {
+			return false, nil
+		}
+		last = c.Status
+	}
+	return last == "In Review", nil
 }
 
 // twoOwners comments, once per set of labels, on an unclaimed open issue with more than one
