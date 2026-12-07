@@ -584,3 +584,35 @@ func TestPublicOwnerLabelIsNoAgents(t *testing.T) {
 		t.Fatalf("the label of /assign claude: %v", err)
 	}
 }
+
+func TestRepositoryWeights(t *testing.T) {
+	good, err := os.ReadFile("testdata/github.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"", "2", "0", "-1", "1.5", `"2"`, "null"} {
+		t.Run("weight="+value, func(t *testing.T) {
+			file := string(good)
+			if value != "" {
+				file = strings.Replace(file, `"full_name": "acme/shop",`, `"full_name": "acme/shop", "weight": `+value+`,`, 1)
+			}
+			t.Setenv(GitHubFileEnv, write(t, file))
+			c, err := Load("testdata/coordinator.json")
+			if value != "" && value != "2" {
+				if err == nil || !strings.Contains(err.Error(), "weight") {
+					t.Fatalf("invalid weight: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if value == "2" && c.Tracker.GitHub.Weights["acme/shop"] != 2 {
+				t.Fatalf("weights %v", c.Tracker.GitHub.Weights)
+			}
+			if value == "" && len(c.Tracker.GitHub.Weights) != 0 {
+				t.Fatalf("omitted weights should use the default: %v", c.Tracker.GitHub.Weights)
+			}
+		})
+	}
+}

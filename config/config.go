@@ -163,6 +163,8 @@ type GitHub struct {
 	// the repositories file's `workers` (or given here with no file). A write
 	// repository with none gets DefaultWorkers.
 	Workers map[string]map[string]int `json:"workers,omitempty"`
+	// Weights sets each repository's relative share of machine places; omitted entries use 1.
+	Weights map[string]int `json:"weights,omitempty"`
 	// Reviewers is how many review sessions (reviews and arbitrations) of each provider run at
 	// once in a repository it writes, apart from its workers: the repositories file's
 	// `reviewers` (or given here with no file). A write repository with none gets
@@ -459,11 +461,12 @@ func (g *GitHub) loadRepositories() error {
 		OwnerToken string          `json:"owner_token_expires"`
 		Identity   *Identity       `json:"public_identity"`
 		Repos      map[string]struct {
-			FullName  string         `json:"full_name"`
-			Project   string         `json:"project"`
-			Workers   map[string]int `json:"workers"`
-			Reviewers map[string]int `json:"reviewers"`
-			Public    bool           `json:"public"`
+			FullName  string          `json:"full_name"`
+			Project   string          `json:"project"`
+			Workers   map[string]int  `json:"workers"`
+			Reviewers map[string]int  `json:"reviewers"`
+			Weight    json.RawMessage `json:"weight"`
+			Public    bool            `json:"public"`
 		} `json:"repositories"`
 	}
 	if err := json.Unmarshal(b, &f); err != nil {
@@ -488,6 +491,16 @@ func (g *GitHub) loadRepositories() error {
 	for _, r := range f.Repos {
 		if r.FullName != "" && r.Project != "" {
 			g.Board.Projects[r.FullName] = r.Project
+		}
+		if len(r.Weight) != 0 {
+			var weight int
+			if err := json.Unmarshal(r.Weight, &weight); err != nil || r.FullName == "" || weight <= 0 {
+				return fmt.Errorf("tracker.github.repositories_file: repositories.%s.weight must be a positive integer with a full_name", r.FullName)
+			}
+			if g.Weights == nil {
+				g.Weights = map[string]int{}
+			}
+			g.Weights[r.FullName] = weight
 		}
 		if r.Public {
 			if r.FullName == "" {
@@ -528,6 +541,11 @@ func (c Config) check() error {
 	need := func(ok bool, what string) {
 		if !ok {
 			errs = append(errs, errors.New(what+" is required"))
+		}
+	}
+	for repo, weight := range c.Tracker.GitHub.Weights {
+		if weight <= 0 {
+			errs = append(errs, fmt.Errorf("tracker.github.weights.%s: must be a positive integer", repo))
 		}
 	}
 	need(c.Server.Listen != "", "server.listen")

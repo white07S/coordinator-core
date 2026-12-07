@@ -104,7 +104,7 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 		GitHub: client, Models: dc.Models, ReviewModels: dc.ReviewModels, WorkRules: dc.Rules.Work, ReviewRules: dc.Rules.Review, PublicRules: dc.Rules.Public,
 		PublicIdentity: publicIdentity(cfg.Tracker.GitHub.PublicIdentity), Workers: workers,
 		Places: dispatch.Places{Max: dc.MaxSessions, Repo: cfg.Tracker.GitHub.RepoWorkers(),
-			Review: cfg.Tracker.GitHub.RepoReviewers()}, IdleNotice: dc.IdleNotice.Duration,
+			Review: cfg.Tracker.GitHub.RepoReviewers(), Weight: cfg.Tracker.GitHub.Weights}, IdleNotice: dc.IdleNotice.Duration,
 		EndAfter: dc.EndAfter.Duration, Interval: dc.Interval.Duration, Log: log,
 		// The review stage: the machine user's pull requests, reviewed through /review.
 		WorkerLogin: gh.Worker, ReviewURL: "http://" + cfg.Server.Listen + "/review"}

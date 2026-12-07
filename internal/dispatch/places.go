@@ -1,9 +1,12 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
+	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -18,6 +21,7 @@ import (
 // over its limit a provider starts nothing anywhere, and with its usage unknown one session of
 // it in all.
 type Places struct {
+	Weight map[string]int            // repository -> positive relative share; absent: 1
 	Max    int                       // every dispatcher session not confirmed gone, reviewers too; 0: 6
 	Repo   map[string]map[string]int // repository -> provider -> worker sessions
 	Review map[string]map[string]int // repository -> provider -> review and arbiter sessions
@@ -39,11 +43,14 @@ const sessionRepo = `coalesce(s.repo, (select r.repo from reviews r where r.id =
 // review session): under its cap there, and under the machine's. Every session not confirmed
 // gone holds a place (a process may still run): a review session one of its repository's
 // reviewer places, any other a worker place; a worker session not yet given work counts in
-// every repository.
+// every repository. With no provider, it ranks repositories for the next admission.
 func (d *Dispatcher) room(ctx context.Context, tx pgx.Tx, provider string, review bool) ([]string, error) {
 	var all int
 	if err := tx.QueryRow(ctx, `select count(*) from sessions where started_by = 'dispatcher' and gone_at is null`).Scan(&all); err != nil {
 		return nil, err
+	}
+	if provider == "" {
+		return d.repositoryOrder(ctx, tx, all)
 	}
 	if all >= d.Places.max() {
 		return nil, nil
@@ -65,6 +72,9 @@ func (d *Dispatcher) room(ctx context.Context, tx pgx.Tx, provider string, revie
 	}
 	var out []string
 	for repo, c := range caps {
+		if d.placeRepo != "" && !strings.EqualFold(repo, d.placeRepo) {
+			continue
+		}
 		n := 0
 		for _, h := range held {
 			if h == nil || strings.EqualFold(*h, repo) {
@@ -77,6 +87,88 @@ func (d *Dispatcher) room(ctx context.Context, tx pgx.Tx, provider string, revie
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+// repositoryOrder is room's machine-wide policy. A repository with no startable
+// work is removed by startAll and the shares are recalculated before trying again.
+// Counts include every provider and kind of session, including processes ending.
+func (d *Dispatcher) repositoryOrder(ctx context.Context, tx pgx.Tx, all int) ([]string, error) {
+	weights := map[string]float64{}
+	for _, caps := range []map[string]map[string]int{d.Places.Repo, d.Places.Review} {
+		for repo := range caps {
+			repo = strings.ToLower(repo)
+			if !d.placeSkipped[repo] {
+				weights[repo] = 1
+			}
+		}
+	}
+	for repo, weight := range d.Places.Weight {
+		repo = strings.ToLower(repo)
+		if _, ok := weights[repo]; ok && weight > 0 {
+			weights[repo] = float64(weight)
+		}
+	}
+	var repos []string
+	var totalWeight float64
+	now := time.Now()
+	for repo, weight := range weights {
+		repos = append(repos, repo)
+		totalWeight += weight
+		if _, ok := d.placeWaiting[repo]; !ok {
+			d.placeWaiting[repo] = now
+		}
+	}
+	if all >= d.Places.max() || len(repos) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select lower(`+sessionRepo+`) from sessions s
+		where s.started_by = 'dispatcher' and s.gone_at is null`)
+	if err != nil {
+		return nil, err
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[*string])
+	if err != nil {
+		return nil, err
+	}
+	counts := map[string]int{}
+	capacity := d.Places.max() - all
+	for _, repo := range held {
+		if repo != nil {
+			if _, ok := weights[*repo]; ok {
+				counts[*repo]++
+				capacity++
+			}
+		}
+	}
+	// Whole-place rounding can starve a repository whose share is below one.
+	// Fractional shares keep service credit across admissions, so rounding does not
+	// repeatedly favor the same repository. Credit
+	// changes after a successful start, never after a probe or a full-machine round.
+	d.placeShare = nil
+	for _, weight := range weights {
+		if share := float64(capacity) * weight / totalWeight; share != math.Trunc(share) {
+			d.placeShare = map[string]float64{}
+			for repo, weight := range weights {
+				d.placeShare[repo] = weight / totalWeight
+			}
+			break
+		}
+	}
+	if d.placeShare == nil {
+		clear(d.placeCredit)
+	}
+	slices.SortFunc(repos, func(a, b string) int {
+		da := float64(capacity)*weights[a]/totalWeight - float64(counts[a]) + d.placeCredit[a]
+		db := float64(capacity)*weights[b]/totalWeight - float64(counts[b]) + d.placeCredit[b]
+		if order := cmp.Compare(db, da); order != 0 {
+			return order
+		}
+		if order := d.placeWaiting[a].Compare(d.placeWaiting[b]); order != 0 {
+			return order
+		}
+		return strings.Compare(a, b)
+	})
+	return repos, nil
 }
 
 // lower is the repositories' names in lower case (GitHub's names are case-insensitive).
