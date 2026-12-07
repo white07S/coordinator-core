@@ -84,6 +84,9 @@ func Again(ctx context.Context, s *store.Store, repo string, pull int, all bool)
 			if _, err := tx.Exec(ctx, `update reviews set state = 'superseded', failed_reason = 'set aside' where id = $1::uuid`, id); err != nil {
 				return err
 			}
+			if err := undoLoop(ctx, tx, repo, pull, `rounds = rounds`, false); err != nil { // lifts a stop
+				return err
+			}
 			msg = fmt.Sprintf("%s#%d: the failed review of %s is set aside; the dispatcher reviews the head again.", repo, pull, short(head))
 		default:
 			var again bool

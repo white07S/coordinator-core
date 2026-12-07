@@ -161,6 +161,11 @@ If a review's sessions end three times without an answer, it fails and the notic
 `review-failed-<owner>-<repo>-<issue>` fires: no review was posted for that head, so the merge
 gate stays closed. A new push queues a new review, or use `coordinator review-again` (below).
 
+If each of those sessions was last refused because it gave a clean verdict without showing its
+tests run, the loop stops for you instead: `review:stuck`, one comment, and the notice
+`review-stuck-<owner>-<repo>-<issue>` with "the reviewer's test output was not accepted".
+Comment `/review` to have the same head reviewed again.
+
 ## The merge gate
 
 Before you merge, run:

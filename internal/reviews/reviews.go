@@ -102,16 +102,65 @@ func ChangesCode(files []string) bool {
 	return false
 }
 
+// testCommands and testOutcomes are what shows a test run: RanTests matches them, and a refusal
+// lists them by form. An outcome is a line only a run prints: counted tests, a test result line,
+// a package's ok, a PASS/FAIL line.
 var (
-	testCommand = regexp.MustCompile(`(?i)\b(cargo (test|nextest)|go test|pytest|(npm|pnpm|yarn)( run)? test|just test)\b`)
-	// An outcome only a run prints: counted tests, a test result line, a package's ok, a PASS/FAIL line.
-	testOutcome = regexp.MustCompile(`(?im)(^|[^0-9])[1-9]\d* (tests? )?(passed|failed)\b|test result: (ok|FAILED)\. [0-9]|(^|\s)ok\s+\S+/\S+|--- (PASS|FAIL):|\bTests:\s+\d+`)
+	testCommands = []accepted{
+		{"cargo test", `cargo test`}, {"cargo nextest", `cargo nextest`}, {"go test", `go test`}, {"pytest", `pytest`},
+		{"npm, pnpm or yarn test", `(npm|pnpm|yarn)( run)? test`}, {"just test", `just test`},
+	}
+	testOutcomes = []accepted{
+		{"`N passed` or `N tests failed` (N above 0)", `(^|[^0-9])[1-9]\d* (tests? )?(passed|failed)\b`},
+		{"`test result: ok. N` or `test result: FAILED. N`", `test result: (ok|FAILED)\. [0-9]`},
+		{"`ok  <package path>`", `(^|\s)ok\s+\S+/\S+`},
+		{"`--- PASS:` or `--- FAIL:`", `--- (PASS|FAIL):`},
+		{"`Tests: N`", `\bTests:\s+\d+`},
+	}
+	testCommand = regexp.MustCompile(`(?i)\b(` + patterns(testCommands) + `)\b`)
+	testOutcome = regexp.MustCompile(`(?im)` + patterns(testOutcomes))
 )
+
+// accepted is one form of proof: as a refusal names it, and as it is matched.
+type accepted struct{ form, pattern string }
+
+func patterns(list []accepted) string {
+	p := make([]string, len(list))
+	for i, a := range list {
+		p[i] = a.pattern
+	}
+	return strings.Join(p, "|")
+}
+
+func forms(list []accepted) string {
+	f := make([]string, len(list))
+	for i, a := range list {
+		f[i] = a.form
+	}
+	return strings.Join(f, "; ")
+}
 
 // RanTests says whether a review's `checked` shows the tests run: a test command and an outcome
 // only a run prints (a sentence that another suite could not run does not undo one that did).
 func RanTests(checked string) bool {
 	return testCommand.MatchString(checked) && testOutcome.MatchString(checked)
+}
+
+// errUntested is the refusal of a clean verdict whose `checked` shows no test run.
+var errUntested = fmt.Errorf("%w: clean on a pull request that changes code needs the tests run", ErrRefused)
+
+// untested says what a `checked` that RanTests rejects lacks, and what counts.
+func untested(checked string) error {
+	missing := "a test command and an outcome line"
+	switch {
+	case testCommand.MatchString(checked):
+		missing = "an outcome line"
+	case testOutcome.MatchString(checked):
+		missing = "a test command"
+	}
+	return fmt.Errorf("%w: checked lacks %s. Name each test command and paste an outcome line as the tool printed it "+
+		"(a description in your own words does not count). Commands: %s. Outcome lines: %s. If you could not run "+
+		"the tests, say why and do not give clean", errUntested, missing, forms(testCommands), forms(testOutcomes))
 }
 
 // review is a review row as Submit and post need it.
@@ -235,6 +284,12 @@ func Submit(ctx context.Context, s *store.Store, reviewID string, in Submission,
 		}
 		return fmt.Errorf("%w: stage must be review or notes", ErrRefused)
 	})
+	// The refusal rolled its transaction back: what the session was last refused for is kept apart.
+	if errors.Is(err, ErrRefused) {
+		if e := noteRefusal(ctx, s, reviewID, errors.Is(err, errUntested)); e != nil {
+			return ans, e
+		}
+	}
 	return ans, err
 }
 
@@ -260,7 +315,7 @@ func record(ctx context.Context, tx pgx.Tx, r review, in Submission) error {
 	}
 	// Clean on a change of code needs the tests run.
 	if in.Verdict == "clean" && r.code && !RanTests(in.Checked) {
-		return fmt.Errorf("%w: clean on a pull request that changes code needs the tests run: name each test command and its result in checked. If you could not run them, say why and do not give clean", ErrRefused)
+		return untested(in.Checked)
 	}
 	// A test run passes with tests skipped: say which, or that there were none.
 	if in.Verdict == "clean" && r.code && in.Skipped == nil {
@@ -738,4 +793,47 @@ func nonNil[T any](s []T) []T {
 		return []T{}
 	}
 	return s
+}
+
+// UnprovenTests is why a loop stops when no session of a review showed its tests run.
+const UnprovenTests = "the reviewer's test output was not accepted"
+
+// noteRefusal keeps, on the review's running session, whether its last refusal was for tests not
+// shown.
+func noteRefusal(ctx context.Context, s *store.Store, reviewID string, untested bool) error {
+	return s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update sessions set tests_refused = $2
+			 where id = (select session_id from reviews where id = $1::uuid and state = 'running')`, reviewID, untested)
+		return err
+	})
+}
+
+// Fail ends a running review or arbitration whose sessions all ended without an answer. A review
+// whose every session was last refused for tests not shown also stops its pull request's loop for
+// the owner: another session would not do better unaided.
+func Fail(ctx context.Context, tx pgx.Tx, reviewID string) error {
+	var repo string
+	var pull int
+	var unproven bool
+	err := tx.QueryRow(ctx, `update reviews r set state = 'failed', token_hash = null,
+			failed_reason = case when u.unproven then $2 else 'its sessions ended without an answer' end
+		  from (select coalesce(bool_and(tests_refused), false) as unproven from sessions where review_id = $1::uuid) u
+		 where r.id = $1::uuid and r.state = 'running'
+		returning r.repo, r.pull, u.unproven`, reviewID, UnprovenTests).Scan(&repo, &pull, &unproven)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || !unproven {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `insert into review_loops (repo, pull, stuck_at, stuck_reason) values ($1, $2, now(), $3)
+		on conflict (repo, pull) do update set stuck_at = excluded.stuck_at, stuck_reason = excluded.stuck_reason`,
+		repo, pull, UnprovenTests); err != nil {
+		return err
+	}
+	return outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: pull, Payload: outbox.Label{Name: StuckLabel, Present: true}},
+		outbox.Write{Repo: repo, Issue: pull, Key: "review:" + reviewID + ":stuck", Payload: outbox.Comment{Body: "**The review loop " +
+			"of this pull request stopped for the owner:** " + UnprovenTests + ". No review was posted for its current head. " +
+			"Each session asked for a clean verdict without showing a test command and an outcome line.\n\n" +
+			"`/review` reviews the head again."}})
 }

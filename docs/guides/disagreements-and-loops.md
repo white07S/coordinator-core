@@ -127,6 +127,7 @@ does not override it.
 | `review:stuck` with `repetition` | The worker says it fixed something the reviewer still sees. Check the finding's proof against the head; `/uphold n` (and `/review`) or `/drop n`. |
 | `review:stuck` with `oscillation` | Reviewer and worker are undoing each other. Decide which way the code should go: `/drop n` the finding you disagree with, or `/spec <text>` to say what is wanted; then `/review`. |
 | `review:stuck` with `no progress` | The worker could not close any finding. Decide each open one, or `/spec <text>` if the spec asks for something unclear; then `/review`. If the issue is too big, close the pull request and split the issue. |
+| `review:stuck` with `the reviewer's test output was not accepted` | No review was posted: no session showed a test command and its outcome line. Check that the tests can run where reviews run, then `/review` to review the same head again. |
 | `review:stuck` after 3 rounds | Decide what is left; `/review` grants one more round. |
 | Every open finding dropped by you | Run `coordinator review-gate`: it can pass on the current head without another round. |
 | You want the work done differently altogether | Put `changes-requested` on the issue and say what you want in a comment, or close the pull request (its claim is released and the issue goes back to Todo). |

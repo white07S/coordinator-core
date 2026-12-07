@@ -5,6 +5,12 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+Upgrading: run `coordinator migrate` before starting this version (migration 0047).
+
+- review: a clean verdict refused for missing test output now says what was missing and lists
+  the accepted commands and outcome lines; when every session of a review ends on that refusal,
+  the review loop stops for the owner (`review:stuck`), and `/review` reviews the head again.
+
 ## v0.2.0
 
 Upgrading: run `coordinator migrate` before starting this version (migrations 0041 to 0045).

@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -304,6 +305,56 @@ func TestReviewRetriesThenFails(t *testing.T) {
 	n := w.mine()
 	if len(n) != 1 || !strings.HasPrefix(n[0].Incident, "review-failed-") {
 		t.Fatalf("notices %+v", n)
+	}
+}
+
+// Three sessions whose clean verdicts were refused only for tests not shown stop the loop for the
+// owner, with the reason; /review has the same head reviewed again.
+func TestUnprovenReviewStopsTheLoop(t *testing.T) {
+	ctx := context.Background()
+	w, _ := reviewWorld(t)
+	w.round()
+	a, ok := w.reviewStart()
+	for i := 1; i <= reviewAttempts; i++ {
+		if !ok {
+			t.Fatalf("attempt %d not started", i)
+		}
+		w.sync(SyncRequest{Done: []DoneReport{{ID: a.ID, OK: true}}})
+		w.exec(`update dispatches set done_at = now() - interval '10 minutes' where session_id = $1::uuid`, a.SessionID)
+		var id string
+		w.one(`select id::text from reviews where session_id = $1::uuid`, []any{&id}, a.SessionID)
+		w.exec(`update reviews set changes_code = true where id = $1::uuid`, id)
+		_, err := reviews.Submit(ctx, w.s, id, reviews.Submission{Verdict: "clean", Checked: "go test ./...: PASS (exit 0)"}, nil)
+		if !errors.Is(err, reviews.ErrRefused) {
+			t.Fatalf("not refused: %v", err)
+		}
+		w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: a.SessionID, Alive: false}}})
+		w.round()
+		a, ok = w.reviewStart()
+	}
+	var why, failed string
+	w.one(`select stuck_reason from review_loops where repo = $1 and pull = 31 and stuck_at is not null`, []any{&why}, w.repo)
+	w.one(`select failed_reason from reviews where repo = $1 and pull = 31`, []any{&failed}, w.repo)
+	if why != reviews.UnprovenTests || failed != reviews.UnprovenTests {
+		t.Fatalf("stopped %q, failed %q", why, failed)
+	}
+	n := w.mine()
+	if len(n) != 1 || !strings.HasPrefix(n[0].Incident, "review-stuck-") || !strings.Contains(n[0].Body, reviews.UnprovenTests) {
+		t.Fatalf("notices %+v", n)
+	}
+	if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := reviews.Owner(ctx, tx, w.repo, 31, "review", "", "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.d.reviewChecked = nil
+	w.round()
+	var live int
+	w.one(`select count(*) from reviews where repo = $1 and pull = 31 and head_sha = $2 and state in ('waiting', 'running')`,
+		[]any{&live}, w.repo, sha("1"))
+	if live != 1 {
+		t.Fatalf("%d reviews of the head after /review", live)
 	}
 }
 
