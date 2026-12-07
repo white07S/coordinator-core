@@ -9,7 +9,8 @@
   "owner_token_expires": "2030-01-31",
   "repositories": {
     "shop": {"full_name": "acme/shop", "project": "Shop", "weight": 2, "workers": {"claude": 2, "codex": 1},
-             "reviewers": {"claude": 1, "codex": 1}},
+             "reviewers": {"claude": 1, "codex": 1},
+             "land": "off", "identity": {"name": "acme", "email": "1+acme@users.noreply.github.com"}},
     "docs": {"full_name": "acme/docs", "project": "Docs", "public": true}
   }
 }
