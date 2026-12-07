@@ -326,8 +326,9 @@ func (a *API) Sync(ctx context.Context, req SyncRequest) (SyncResponse, error) {
 func (a *API) done(ctx context.Context, tx pgx.Tx, d DoneReport) error {
 	var kind, sid string
 	var attempts int
-	err := tx.QueryRow(ctx, `select kind, session_id::text, attempts from dispatches where id = $1 and state = 'taken' for update`, d.ID).
-		Scan(&kind, &sid, &attempts)
+	var payload Payload
+	err := tx.QueryRow(ctx, `select kind, session_id::text, attempts, payload from dispatches where id = $1 and state = 'taken' for update`, d.ID).
+		Scan(&kind, &sid, &attempts, &payload)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // already recorded (a report sent twice)
 	}
@@ -350,7 +351,12 @@ func (a *API) done(ctx context.Context, tx pgx.Tx, d DoneReport) error {
 				tmux_name = coalesce(nullif($2, ''), tmux_name), thread_id = coalesce(nullif($3, ''), thread_id),
 				transcript_path = coalesce(nullif($4, ''), transcript_path)
 				 where id = $1::uuid and state = 'starting'`, sid, d.Result["tmux"], d.Result["thread_id"], d.Result["transcript"])
-			return err
+			if err != nil {
+				return err
+			}
+			if payload.AmendmentCount > 0 {
+				return reviews.RecordAmendmentDelivery(ctx, tx, payload.Repo, payload.FixPull, sid, payload.AmendmentCount, "prompt")
+			}
 		}
 		return nil
 	case d.Retry && attempts < max:

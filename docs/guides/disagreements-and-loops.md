@@ -14,7 +14,12 @@ commands: `/uphold n`, `/drop n`, `/spec <text>` and `/review`.
 
 After a review with changes, the same worker is started again in its worktree. It answers every
 open blocking finding with the MCP tool `answer_findings`, once per round (a later answer
-replaces the earlier one):
+replaces the earlier one). While fixing, it calls `heartbeat` every five minutes and immediately
+before answering findings or pushing. The response's `spec_amendments` contains the current
+amendments, each with `text` and its source `url`; apply them before continuing. A fix heartbeat
+does not renew a working lease (`lease_seconds` is zero).
+
+The answer choices:
 
 | Answer | Must give |
 |---|---|
@@ -100,6 +105,15 @@ When the loop stops:
 | `/drop 3` | F3 is dropped and never raised again. Final, also over an earlier `upheld`. |
 | `/spec <text>` | Amends the issue for this pull request: every later SPEC, for the reviewer and the arbiter, carries the text, wherever you wrote it. Findings waiting for you are open again with their dispute ended: the worker fixes them, or disputes them against the amended spec. |
 | `/review` | Only on a stopped loop: lifts the stop, removes `review:stuck` and allows one more round. With blocking findings open, the worker is asked for a new head, which that round reviews. |
+
+An amendment recorded while the fix session runs reaches its next heartbeat. Amendments
+recorded before a restart are included in that restart's prompt. Heartbeats repeat all amendments
+so a lost response can be retried. The coordinator records the session and first delivery time
+for each amendment: a prompt when the runner confirms a successful start, or a heartbeat when
+its response is issued. This records delivery, not proof that the text was read. Later reviews
+see how many amendments were delivered to the answering session before each answer and always
+judge against the current amended SPEC. Sessions started before upgrading need the new heartbeat
+instruction to receive live amendments.
 
 `/uphold` and `/drop` take `3` or `F3`, and apply only to blocking findings that are not yet
 fixed or dropped. Your decision always wins: a reproducer or arbiter result that arrives later

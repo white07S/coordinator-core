@@ -84,8 +84,9 @@ type endSessionIn struct {
 }
 
 type heartbeatOut struct {
-	LeaseSeconds int64  `json:"lease_seconds"`
-	WrapUp       string `json:"wrap_up,omitempty" jsonschema:"present when the claim's sessions reached their token ceiling: finish now"`
+	LeaseSeconds   int64               `json:"lease_seconds"`
+	SpecAmendments []reviews.Amendment `json:"spec_amendments,omitempty" jsonschema:"the current SPEC amendments: apply these before fixing or answering findings; repeated on each fix heartbeat"`
+	WrapUp         string              `json:"wrap_up,omitempty" jsonschema:"present when the claim's sessions reached their token ceiling: finish now"`
 }
 
 type okOut struct {
@@ -128,6 +129,7 @@ func ClaimTools(svc *claims.Service, log *slog.Logger) func(*mcp.Server) {
 		mcp.AddTool(srv, &mcp.Tool{
 			Name: "heartbeat",
 			Description: "Keep your claim: call every 5 minutes. Refused once the claim is no longer yours: then stop working on the issue. " +
+				"During an active fix round it returns spec_amendments: apply them before answering findings or pushing. " +
 				"If the answer has wrap_up, your sessions reached their token ceiling: push what you have and open the pull request, or release the issue.",
 			Annotations: &mcp.ToolAnnotations{IdempotentHint: true},
 		}, func(ctx context.Context, req *mcp.CallToolRequest, in tokenIn) (*mcp.CallToolResult, heartbeatOut, error) {
@@ -136,6 +138,13 @@ func ClaimTools(svc *claims.Service, log *slog.Logger) func(*mcp.Server) {
 				return nil, heartbeatOut{}, err
 			}
 			beat, err := svc.Heartbeat(ctx, agent, in.ClaimID, in.Fence)
+			if errors.Is(err, claims.ErrReleased) {
+				amendments, fixErr := reviews.FixHeartbeat(ctx, svc.Store, agent, in.ClaimID, in.Fence)
+				if errors.Is(fixErr, reviews.ErrRefused) {
+					fixErr = claims.ErrReleased
+				}
+				return nil, heartbeatOut{SpecAmendments: amendments}, agentError(log, "heartbeat", fixErr)
+			}
 			return nil, heartbeatOut{LeaseSeconds: beat.LeaseSeconds, WrapUp: beat.WrapUp}, agentError(log, "heartbeat", err)
 		})
 		mcp.AddTool(srv, &mcp.Tool{

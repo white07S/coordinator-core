@@ -24,6 +24,7 @@ import (
 	"github.com/white07S/coordinator-core/internal/models"
 	"github.com/white07S/coordinator-core/internal/notify"
 	"github.com/white07S/coordinator-core/internal/prflow"
+	"github.com/white07S/coordinator-core/internal/reviews"
 	"github.com/white07S/coordinator-core/internal/store"
 	"github.com/white07S/coordinator-core/internal/switches"
 )
@@ -56,6 +57,9 @@ type Payload struct {
 	// Review: a review session in a detached worktree of the pull request's head, with
 	// no claim and no branch.
 	Review *ReviewSpec `json:"review,omitempty"`
+	// AmendmentCount is the number included in this start's prompt, recorded only on success.
+	AmendmentCount int `json:"amendment_count,omitempty"`
+	FixPull        int `json:"fix_pull,omitempty"`
 }
 
 // Identity is a git author.
@@ -594,6 +598,19 @@ func (d *Dispatcher) queueStart(ctx context.Context, tx pgx.Tx, sid string, revi
 		p.Prompt = ResumePrompt(p, d.rules(p.Repo), sid)
 	default:
 		p.Prompt = Prompt(p, d.rules(p.Repo), sid)
+	}
+	if state == "review" && pull != nil {
+		amendments, err := reviews.Amendments(ctx, tx, p.Repo, *pull)
+		if err != nil {
+			return err
+		}
+		p.AmendmentCount, p.FixPull = len(amendments), *pull
+		if len(amendments) > 0 {
+			p.Prompt += "\n=== SPEC AMENDMENTS (apply these when fixing and answering findings) ===\n"
+			for _, amendment := range amendments {
+				p.Prompt += "\n" + amendment.Text + "\nSource: " + amendment.URL + "\n"
+			}
+		}
 	}
 	if _, err := tx.Exec(ctx, `update sessions set repo = $2, issue = $3, worktree = $4, remote_name = $5 where id = $1::uuid`,
 		sid, p.Repo, p.Issue, p.Worktree, p.Remote); err != nil {
