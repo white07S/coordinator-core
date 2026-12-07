@@ -55,4 +55,6 @@ OUTPUT: one submit_review call with
 - findings: [{id, severity, file, line, claim, proof (reproducer | spec quote | rule quote),
   suggested fix}]
 - checked: what you ran (tests, commands) and their results
+- skipped: the tests that were skipped or ignored here, by name, with why ([] when none);
+  never report one as passed
 - spec_unclear: optional, the SPEC question an owner must answer

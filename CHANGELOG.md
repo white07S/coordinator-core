@@ -5,6 +5,10 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- review: a posted review names the tests skipped in it, as not passed, with CI's result on the
+  reviewed commit; `submit_review` takes `skipped`, required (`[]` for none) for a clean verdict
+  on a change of code.
+
 - dispatch: repositories share machine places by a positive `weight` (default 1), with
   longest-waiting ties and idle shares available to other repositories. New work, resumes,
   fix rounds and reviews use the same admission policy; provider caps stay unchanged.

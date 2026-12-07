@@ -69,6 +69,14 @@ Touches, nothing from Not in scope); leaks of private names or values; duplicati
 code; the repository's rules, including changes under `.github/` by a worker; and, in a public
 repository, the public-writing rules.
 
+## Skipped tests
+
+A reviewer is given no test database or other service your CI may provide, so tests that need one
+are skipped in the review even though the test command succeeds. The reviewer names them, and the
+posted review lists them under "Skipped in this review (not passed)" with CI's result on the
+reviewed commit (success: a review waits for green checks). The list is the reviewer's report, and
+nothing checks that CI ran those tests: see its log if it matters.
+
 ## Blocking findings and notes
 
 | | Blocking | Note |
@@ -89,7 +97,8 @@ correct it):
   blocking, so it cannot be downgraded);
 - verdict `clean` with a blocking finding open, or `changes` with notes only;
 - verdict `clean` on a pull request that changes code (anything but `.md`, `.markdown`, `.rst`
-  and license files) when `checked` does not show a test command and its result;
+  and license files) when `checked` does not show a test command and its result, or `skipped` is
+  not given (`[]` when no test was skipped);
 - in round 2 and later, a new blocking finding on a file that did not change since the last
   reviewed head, unless it has a reproducer; and any finding already settled.
 
@@ -138,8 +147,8 @@ One review (a comment-type review on the reviewed commit), headed
 - **Stopped for the owner**: the loop stopped; the pull request gets `review:stuck` and one
   comment for you ([Disagreements and loops](disagreements-and-loops.md)).
 
-Then the notes, a question for the owner if the reviewer found the spec unclear, and what it ran
-("Checked").
+Then the notes, a question for the owner if the reviewer found the spec unclear, the skipped
+tests, and what it ran ("Checked").
 
 In a private repository the review names the reviewer's provider, model and session, and the
 author's provider. In a public repository it names none of them: the header says only

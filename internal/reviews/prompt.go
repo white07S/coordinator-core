@@ -85,10 +85,15 @@ func Prompt(in Input) string {
 		"--manifest-path or from the workspace folder, so one failing crate does not hide the others). Dependencies come from what is downloaded already " +
 		"(cargo runs offline). In checked, name each " +
 		"command and its result as the tool printed it. A clean verdict on a pull request that changes code needs the " +
-		"tests run; if they cannot run at all here, do not submit a verdict: end, and the owner is told.\n")
+		"tests run; if they cannot run at all here, do not submit a verdict: end, and the owner is told.\n" +
+		"This session is given no test database or other service that CI may provide, so tests that need one are " +
+		"skipped here even when the command succeeds. A skipped test is not a passed one. Look for them in verbose " +
+		"output (go test -v prints \"--- SKIP:\"; without -v a package reads ok with every test skipped) and name " +
+		"each in skipped, with why, above all those that cover this change; [] when none was. The posted review " +
+		"lists them beside CI's result on this commit.\n")
 	b.WriteString("\n=== HOW TO DELIVER ===\n\n" +
 		"Your submit_review call is the tool submit_review of the MCP server `review`, the only tool that reaches the " +
-		"coordinator. Give stage \"review\" with verdict, findings, checked and spec_unclear. A finding's proof is " +
+		"coordinator. Give stage \"review\" with verdict, findings, checked, skipped and spec_unclear. A finding's proof is " +
 		"{kind: reproducer|spec|rule, quote, command}: a reproducer also gives the command to run in the repository " +
 		"(a test command, no shell), which the coordinator may run again; a spec quote must be copied exactly " +
 		"from the SPEC above. In round 2+, give an OPEN finding's id (F3) to keep it open; an OPEN finding you do not " +

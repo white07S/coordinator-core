@@ -1321,6 +1321,16 @@ is off for reviewers (`RUSTC_WRAPPER` empty) and cargo is offline. The coordinat
 no network, no host socket, the environment cleared, the machine read-only but the toolchains,
 the worktree the only writable place); bubblewrap must be installed.
 
+*Skipped tests.* A review session is given no test database or other service CI may provide, so
+tests that need one are skipped there, and a test command still succeeds. The review stage does not
+give a review a database of its own; it makes the skips visible. The reason: the stage reviews any
+repository and cannot know what its tests need (a server, roles, a pooler), and creating databases
+would hand an unsandboxed session that runs the pull request's code the rights to do so. CI already
+runs those tests, and a review is queued only once the head's checks are green. So the prompt tells
+the reviewer to name every skipped test in `skipped`, and the posted review lists them as not
+passed, with CI's result on the reviewed head. Neither the coordinator nor the review checks that
+CI ran those very tests, and the list is the reviewer's own report.
+
 A finding's evidence: only a blocking finding has a proof of its own (`review_findings_check`); a
 note that comes with evidence keeps it in its text, so one refused record never loses a
 whole review.
@@ -1335,7 +1345,8 @@ Never the pull request's description, a worker's transcript, earlier reviews' pr
 from a maintainer. The SPEC given is stored with the review.
 
 *Output, checked by `submit_review`.* One call with stage `review`: the verdict (clean or
-changes), the findings (`id, severity, file, line, claim, proof, suggested_fix`), what it ran,
+changes), the findings (`id, severity, file, line, claim, proof, suggested_fix`), what it ran, the tests
+skipped there,
 and an optional `spec_unclear` question. A blocking finding needs proof: a reproducer (and its
 command, a test command with no shell, `reviews.ReproducerArgs`), or a SPEC quote (which
 must be in the SPEC given), or a RULE quote; otherwise it is refused, as is a clean verdict with
@@ -1343,7 +1354,8 @@ an open blocking finding, or changes with notes only. Notes never block. A findi
 breaks a SPEC or RULE line is blocking (the prompt's first SEVERITY rule): a note whose proof is a SPEC or RULE line is refused, so it cannot be downgraded. A
 clean verdict on a pull request that changes code (any file but prose, read when the review is
 queued, `reviews.changes_code`, migration 0031) needs the tests run: `checked` must name a test
-command and its outcome, and not say that nothing could run (`reviews.RanTests`). In round 2+ an OPEN
+command and its outcome, and not say that nothing could run (`reviews.RanTests`), and `skipped`
+must be given (`[]` when no test was skipped). In round 2+ an OPEN
 finding the reviewer lists by its id stays open, one it does not list is closed as fixed, a new
 blocking finding on a file outside the delta needs a reproducer, and a finding whose fingerprint
 (file, rule or proof, claim, as lower-case words) matches a SETTLED one is refused. Only then does

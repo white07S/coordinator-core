@@ -27,7 +27,7 @@ func ReviewHandler(s *store.Store, log *slog.Logger, version, listen string, pub
 	mcp.AddTool(reviewer, &mcp.Tool{
 		Name:        "submit_review",
 		Annotations: hints,
-		Description: "Send your review: stage review with verdict, findings, checked and spec_unclear (its answer shows " +
+		Description: "Send your review: stage review with verdict, findings, checked, skipped and spec_unclear (its answer shows " +
 			"the pull request's description); then stage notes with one note per claim of it the diff does not support.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in reviews.Submission) (*mcp.CallToolResult, reviews.Answer, error) {
 		id := agentOf(req) // the review this token belongs to

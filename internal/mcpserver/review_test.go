@@ -65,7 +65,7 @@ func TestReviewEndpoint(t *testing.T) {
 		t.Fatalf("a bad verdict: %+v %v", res, err)
 	}
 	res, err = cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "submit_review",
-		Arguments: map[string]any{"stage": "review", "verdict": "clean", "checked": "go test ./...: ok  \tgithub.com/x/y\t0.1s", "findings": []any{}}})
+		Arguments: map[string]any{"stage": "review", "verdict": "clean", "checked": "go test ./...: ok  \tgithub.com/x/y\t0.1s", "findings": []any{}, "skipped": []any{}}})
 	if err != nil || res.IsError || !strings.Contains(mustText(res), "THE DESCRIPTION") {
 		t.Fatalf("review: %+v %v", res, err)
 	}

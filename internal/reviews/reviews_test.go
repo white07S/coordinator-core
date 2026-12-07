@@ -834,8 +834,10 @@ func TestCleanNeedsTests(t *testing.T) {
 		_, err := Submit(ctx, w.s, id, Submission{Verdict: "clean", Checked: checked}, nil)
 		refused(t, err, "clean without tests: "+checked)
 	}
-	if _, err := Submit(ctx, w.s, id, Submission{Verdict: "clean",
-		Checked: "cargo test --manifest-path engine/Cargo.toml: test result: ok. 9 passed; 0 failed"}, nil); err != nil {
+	ran := "cargo test --manifest-path engine/Cargo.toml: test result: ok. 9 passed; 0 failed"
+	_, err := Submit(ctx, w.s, id, Submission{Verdict: "clean", Checked: ran}, nil)
+	refused(t, err, "clean without saying what was skipped")
+	if _, err := Submit(ctx, w.s, id, Submission{Verdict: "clean", Checked: ran, Skipped: []string{}}, nil); err != nil {
 		t.Fatalf("clean with tests: %v", err)
 	}
 	for files, want := range map[string]bool{"README.md engine/src/lib.rs": true, "README.md docs/a.md core/LICENSE": false,
@@ -855,6 +857,28 @@ func TestCleanNeedsTests(t *testing.T) {
 		if RanTests(checked) != want {
 			t.Errorf("RanTests(%q) != %v", checked, want)
 		}
+	}
+}
+
+// A review of a change with database-backed tests that did not run posts them by name as
+// skipped, with CI's result on the reviewed head.
+func TestSkippedTestsArePosted(t *testing.T) {
+	w := newWorld(t)
+	id := w.running("aaa111", "t1", 1, "")
+	w.exec(`update reviews set changes_code = true where id = $1::uuid`, id)
+	w.review(id, Submission{Verdict: "clean", Checked: "go test ./...: ok  \texample.com/shop/store\t0.1s",
+		Skipped: []string{"TestOrderIsStored: no test database", "TestOrderIsListed: no test database"}})
+	var body string
+	w.one(`select payload->'args'->>'body' from outbox where payload->>'repo' = $1 and payload->'args'->>'commit' = 'aaa111'`,
+		[]any{&body}, w.repo)
+	for _, want := range []string{"### Skipped in this review (not passed)", "- TestOrderIsStored: no test database",
+		"- TestOrderIsListed: no test database", "CI on aaa111: **success**"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the posted review lacks %q:\n%s", want, body)
+		}
+	}
+	if p := Prompt(Input{}); !strings.Contains(p, "A skipped test is not a passed one") {
+		t.Errorf("the reviewer is not told of skipped tests:\n%s", p)
 	}
 }
 

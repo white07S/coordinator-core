@@ -55,6 +55,7 @@ type Submission struct {
 	Verdict     string    `json:"verdict,omitempty" jsonschema:"clean (no open blocking findings) or changes"`
 	Findings    []Finding `json:"findings,omitempty"`
 	Checked     string    `json:"checked,omitempty" jsonschema:"what you ran (tests, commands) and their results"`
+	Skipped     []string  `json:"skipped,omitempty" jsonschema:"each test that was skipped or ignored here, by name, with why; [] when none was"`
 	SpecUnclear string    `json:"spec_unclear,omitempty" jsonschema:"optional: the SPEC question an owner must answer"`
 	Notes       []string  `json:"notes,omitempty" jsonschema:"stage notes: one per claim of the description the diff does not support"`
 }
@@ -255,6 +256,10 @@ func record(ctx context.Context, tx pgx.Tx, r review, in Submission) error {
 	// Clean on a change of code needs the tests run.
 	if in.Verdict == "clean" && r.code && !RanTests(in.Checked) {
 		return fmt.Errorf("%w: clean on a pull request that changes code needs the tests run: name each test command and its result in checked. If you could not run them, say why and do not give clean", ErrRefused)
+	}
+	// A test run passes with tests skipped: say which, or that there were none.
+	if in.Verdict == "clean" && r.code && in.Skipped == nil {
+		return fmt.Errorf("%w: clean on a pull request that changes code needs skipped: each test that was skipped or ignored here, by name, with why, or [] when none was (look at verbose output)", ErrRefused)
 	}
 	sub, err := json.Marshal(in)
 	if err != nil {
@@ -579,7 +584,7 @@ func post(ctx context.Context, tx pgx.Tx, reviewID string, public func(repo stri
 		return err
 	}
 	writes := []outbox.Write{{Repo: r.repo, Issue: r.pull, Key: "review:" + reviewID,
-		Payload: outbox.PullReview{Commit: r.head, Body: reviewBody(r, verdict, checked, unclear, noteList, all, trips,
+		Payload: outbox.PullReview{Commit: r.head, Body: reviewBody(r, verdict, checked, unclear, in.Skipped, noteList, all, trips,
 			public != nil && public(r.repo))}}}
 	switch {
 	case trips != "":
@@ -619,8 +624,9 @@ func resumeWorker(ctx context.Context, tx pgx.Tx, repo string, pull int) error {
 
 // reviewBody is the review as posted: who reviewed which head in which round, the verdict, the
 // findings still open (numbered for the worker's answers and the owner's commands), the notes,
-// what it ran, and the description's unsupported claims.
-func reviewBody(r review, verdict, checked, unclear string, notes []string, all []stored, trips string, public bool) string {
+// the tests it could not run (with CI's result on that head), what it ran, and the description's
+// unsupported claims.
+func reviewBody(r review, verdict, checked, unclear string, skipped, notes []string, all []stored, trips string, public bool) string {
 	var b strings.Builder
 	head := "**Clean**: no open blocking finding."
 	if verdict == "changes" {
@@ -665,6 +671,15 @@ func reviewBody(r review, verdict, checked, unclear string, notes []string, all 
 	}
 	if unclear != "" {
 		fmt.Fprintf(&b, "### A question for the owner\n\n%s\n\n", unclear)
+	}
+	if len(skipped) > 0 {
+		b.WriteString("### Skipped in this review (not passed)\n\n")
+		for _, s := range skipped {
+			fmt.Fprintf(&b, "- %s\n", oneLine(s))
+		}
+		// A review is queued only for a head whose checks are green (dispatch.queueReviews).
+		fmt.Fprintf(&b, "\nCI on %s: **success** when this review was queued. The review did not check that CI ran "+
+			"these tests.\n\n", r.head)
 	}
 	fmt.Fprintf(&b, "### Checked\n\n%s\n", strings.TrimSpace(checked))
 	return b.String()
