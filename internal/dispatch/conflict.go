@@ -94,3 +94,18 @@ func (d *Dispatcher) checkConflicts(ctx context.Context) error {
 	}
 	return errors.Join(errs...)
 }
+
+// mergePending uses the existing fix-session lifecycle for a passing landing gate
+// whose head is behind its base. Each requested head is attempted only once.
+var mergePending = `
+	select c.id::text, c.repo, c.issue, c.branch, c.pull_number, null::timestamptz
+	  from claims c join sessions s on s.id = c.session_id
+	 where c.agent = $1 and c.closed_at is null and c.state = 'review' and not c.changes_requested
+	   and $2::text is not null and c.merge_requested_head is not null
+	   and c.merge_requested_head is distinct from c.merge_attempted_head
+	   and c.conflict_seen_at is null
+	   and c.pull_number is not null and coalesce(c.branch, '') <> '' and c.fix_base_sha is null
+	   and s.started_by = 'dispatcher' and s.gone_at is not null
+	   and not exists (select 1 from reviews v where v.repo = c.repo and v.pull = c.pull_number
+	                     and v.state in ('waiting', 'running'))
+	   and ` + store.WriteAllowedSQL("c.repo", "c.issue")

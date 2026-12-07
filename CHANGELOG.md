@@ -6,7 +6,10 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 ## Unreleased
 
 - claims: a Status or owner label changed by a bot, an app or a board workflow no longer
-  releases a claim; a claim released that way while its pull request was open is reopened.
+  releases a claim, and neither does a change whose author the timeline does not show; a claim
+  released that way whose pull request is still open is reopened.
+- landing: update clean pull requests behind their base through a merge and an independent
+  delta review before fast-forward landing; merge-only reviews preserve the review-round budget.
 
 ## v0.2.0
 
