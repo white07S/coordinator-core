@@ -42,9 +42,10 @@ body:
     attributes:
       label: Blocked by
       description: >-
-        Issues that must be done first (#12, acme/other#40), or "none". No agent takes this issue
-        while one of them is open (or unknown to the coordinator); through submit_task they also
-        become "Blocked by" links, and a cycle is refused.
+        Issues that must be done first (#12, acme/other#40), or "none". This line and the issue's
+        "Blocked by" links both count: no agent takes the issue while a blocker from either is open
+        (or unknown to the coordinator). Through submit_task they also become links, and a cycle is
+        refused.
       placeholder: none
     validations:
       required: true
