@@ -33,8 +33,9 @@ func AnswerFindings(ctx context.Context, s *store.Store, agent, claimID string, 
 	return s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		var repo string
 		var pull *int
-		err := tx.QueryRow(ctx, `select repo, pull_number from claims where id = $1::uuid and agent = $2 and fence = $3
-			and closed_at is null for update`, claimID, agent, fence).Scan(&repo, &pull)
+		var session *string
+		err := tx.QueryRow(ctx, `select repo, pull_number, session_id::text from claims where id = $1::uuid and agent = $2 and fence = $3
+			and closed_at is null for update`, claimID, agent, fence).Scan(&repo, &pull, &session)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("%w: no open claim %s with that fence is yours", ErrRefused, claimID)
 		}
@@ -71,8 +72,9 @@ func AnswerFindings(ctx context.Context, s *store.Store, agent, claimID string, 
 				return fmt.Errorf("%w: F%d: the answer is fixed or disputed", ErrRefused, n)
 			}
 			if _, err := tx.Exec(ctx, `update review_findings set answer = $2, answer_commit = nullif($3, ''),
-				answer_reason = nullif($4, ''), answer_evidence = nullif($5, ''), answered_at = now() where id = $1::uuid`,
-				all[i].id, a.Answer, a.Commit, a.Reason, a.Evidence); err != nil {
+				answer_reason = nullif($4, ''), answer_evidence = nullif($5, ''), answered_at = clock_timestamp(),
+				answered_session_id = $6::uuid where id = $1::uuid`,
+				all[i].id, a.Answer, a.Commit, a.Reason, a.Evidence, session); err != nil {
 				return err
 			}
 		}
@@ -319,7 +321,7 @@ func ArbiterFailed(ctx context.Context, tx pgx.Tx, findingID string) error {
 // /spec <text> (the issue is amended by the owner's comment itself: findings waiting for the
 // owner go back to the next round, which reads it), /review (a stuck loop resumes for one more
 // round). It returns the reply.
-func Owner(ctx context.Context, tx pgx.Tx, repo string, pull int, command, arg string) (string, error) {
+func Owner(ctx context.Context, tx pgx.Tx, repo string, pull int, command, arg, source string) (string, error) {
 	switch command {
 	case "uphold", "drop":
 		n := findingNumber(arg)
@@ -354,6 +356,13 @@ func Owner(ctx context.Context, tx pgx.Tx, repo string, pull int, command, arg s
 			on conflict (repo, pull) do update set amendments = review_loops.amendments || excluded.amendments`,
 			repo, pull, strings.TrimSpace(arg)); err != nil {
 			return "", err
+		}
+		if source != "" {
+			if _, err := tx.Exec(ctx, `insert into review_amendment_sources (repo, pull, n, url)
+				select repo, pull, cardinality(amendments), $3 from review_loops where repo = $1 and pull = $2`,
+				repo, pull, source); err != nil {
+				return "", err
+			}
 		}
 		// The findings waiting for it are open again, their dispute ended: the worker fixes them
 		// (or disputes them anew, against the amended SPEC), and its new head is reviewed.

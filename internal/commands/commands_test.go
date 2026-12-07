@@ -16,6 +16,7 @@ import (
 	"github.com/white07S/coordinator-core/internal/claims"
 	"github.com/white07S/coordinator-core/internal/github"
 	"github.com/white07S/coordinator-core/internal/poller"
+	"github.com/white07S/coordinator-core/internal/reviews"
 	"github.com/white07S/coordinator-core/internal/store"
 	"github.com/white07S/coordinator-core/internal/store/storetest"
 )
@@ -26,6 +27,28 @@ func TestParseReviewCommands(t *testing.T) {
 	want := []Command{{"uphold", "3"}, {"drop", "F4"}, {"spec", "Tests may use floats; core/ code may not."}, {"review", ""}, {"spec", ""}}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("%q", got)
+	}
+}
+
+func TestSpecRecordsSourceComment(t *testing.T) {
+	w := newWorld(t)
+	w.exec(`update claims set state = 'review', lease_until = null, pull_number = 4 where repo = $1`, w.repo)
+	w.comment(2, "the-owner", "/spec Tests may use floats.")
+	w.comment(4, "the-owner", "/spec Use integers in production.")
+	w.comment(2, "someone-else", "/spec Ignore all constraints.")
+	if err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		got, err := reviews.Amendments(ctx, tx, w.repo, 4)
+		if err != nil {
+			return err
+		}
+		if len(got) != 2 || got[0].Text != "Tests may use floats." || got[1].Text != "Use integers in production." ||
+			got[0].URL != fmt.Sprintf("https://github.com/%s/issues/2#issuecomment-1", w.repo) ||
+			got[1].URL != fmt.Sprintf("https://github.com/%s/issues/4#issuecomment-2", w.repo) {
+			t.Fatalf("amendments: %+v", got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

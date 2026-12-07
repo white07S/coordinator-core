@@ -7,8 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/white07S/coordinator-core/internal/budget"
 	"github.com/white07S/coordinator-core/internal/github"
+	"github.com/white07S/coordinator-core/internal/reviews"
 	"github.com/white07S/coordinator-core/internal/switches"
 )
 
@@ -407,6 +410,88 @@ func TestAmendmentReachesTheSpec(t *testing.T) {
 	a, ok := w.reviewStart()
 	if !ok || !strings.Contains(a.Payload.Prompt, "Floats are fine in tests.") || strings.Contains(a.Payload.Prompt, "/uphold 2") {
 		t.Fatalf("prompt: %v %s", ok, a.Payload.Prompt)
+	}
+}
+
+func TestAmendmentsReachFixAndNextReview(t *testing.T) {
+	w, claim := reviewWorld(t)
+	ctx := context.Background()
+	var branch, rid string
+	var fence int64
+	w.one(`select branch, fence from claims where id = $1::uuid`, []any{&branch, &fence}, claim)
+	w.pulls.heads[branch] = sha("1")
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes' where payload->>'repo' = $1`, w.repo)
+	w.one(`insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, verdict)
+		values ($1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 'posted', 'changes') returning id::text`,
+		[]any{&rid}, w.repo, claim, sha("1"))
+	w.exec(`insert into review_loops (repo, pull, rounds, last_head) values ($1, 31, 1, $2)`, w.repo, sha("1"))
+	w.exec(`insert into review_findings (repo, pull, n, review_id, round, severity, claim, proof_kind, proof, fingerprint, state)
+		values ($1, 31, 1, $2::uuid, 1, 'blocking', 'Scope unclear.', 'spec', 'Grids.', 'scope', 'spec_unclear')`, w.repo, rid)
+	const source = "https://github.com/acme/shop/issues/30#issuecomment-123"
+	amend := func(text string) {
+		t.Helper()
+		if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := reviews.Owner(ctx, tx, w.repo, 31, "spec", text, source)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	amend("Grids are in scope.") // No fix session is running yet.
+	w.exec(`update outbox set state = 'done', done_at = now() where payload->>'repo' = $1 and kind = 'label'`, w.repo)
+	w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
+	w.round()
+	starts := w.actions(w.sync(SyncRequest{}), "start")
+	if len(starts) != 1 || starts[0].Payload.Review != nil {
+		t.Fatalf("fix starts: %+v", starts)
+	}
+	fix := starts[0]
+	for _, want := range []string{"Grids are in scope.", source, "Call heartbeat", "immediately before answering"} {
+		if !strings.Contains(fix.Payload.Prompt, want) {
+			t.Fatalf("fix prompt lacks %q", want)
+		}
+	}
+	var receipts int
+	w.one(`select count(*) from review_amendment_deliveries where repo = $1`, []any{&receipts}, w.repo)
+	if receipts != 0 {
+		t.Fatal("queued prompt counted as delivered")
+	}
+	amend("Grid tests may use floats.") // After prompt creation, before the runner confirms start.
+	w.sync(SyncRequest{Done: []DoneReport{{ID: fix.ID, OK: true}}})
+	w.one(`select count(*) from review_amendment_deliveries where repo = $1 and session_id = $2::uuid and via = 'prompt'`,
+		[]any{&receipts}, w.repo, fix.SessionID)
+	if receipts != 1 {
+		t.Fatalf("prompt receipts = %d, want only the amendment in its prompt", receipts)
+	}
+	amend("Keep grid helpers in internal/pricing.") // The fix session is now running.
+	got, err := reviews.FixHeartbeat(ctx, w.s, w.worker, claim, fence)
+	if err != nil || len(got) != 3 || got[2].Text != "Keep grid helpers in internal/pricing." || got[2].URL != source {
+		t.Fatalf("live amendments: %+v, %v", got, err)
+	}
+	if err := reviews.AnswerFindings(ctx, w.s, w.worker, claim, fence,
+		[]reviews.WorkerAnswer{{Finding: "F1", Answer: "fixed", Commit: sha("2")}}); err != nil {
+		t.Fatal(err)
+	}
+	w.pulls.heads[branch], w.pulls.pr.Head.SHA = sha("2"), sha("2")
+	w.round()
+	// Pushing clears fix_base_sha, but the still-running session can finish its answers.
+	if _, err := reviews.FixHeartbeat(ctx, w.s, w.worker, claim, fence); err != nil {
+		t.Fatalf("heartbeat after push: %v", err)
+	}
+	next, ok := w.reviewStart()
+	if !ok {
+		t.Fatal("no review of the fixed head")
+	}
+	for _, want := range []string{"This is round 2", "Grids are in scope.", "Grid tests may use floats.",
+		"Keep grid helpers in internal/pricing.", "before its answer: 3/3"} {
+		if !strings.Contains(next.Payload.Prompt, want) {
+			t.Fatalf("next review lacks %q", want)
+		}
+	}
+	var spec string
+	w.one(`select spec from reviews where id = $1::uuid`, []any{&spec}, next.Payload.Review.ID)
+	if !strings.Contains(spec, got[2].Text) {
+		t.Fatal("review validation does not use the amended SPEC")
 	}
 }
 

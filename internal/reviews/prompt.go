@@ -105,17 +105,20 @@ func Prompt(in Input) string {
 // Lists are the SETTLED and OPEN findings of a pull request for its next round.
 func Lists(ctx context.Context, tx pgx.Tx, repo string, pull int) (settled, open string, err error) {
 	rows, err := tx.Query(ctx, `select n, file, coalesce(line, 0), claim, state, coalesce(decision, ''), coalesce(decided_by, ''),
-		       coalesce(answer, ''), coalesce(answer_reason, ''), coalesce(answer_evidence, '')
-		  from review_findings where repo = $1 and pull = $2 and severity = 'blocking' order by n`, repo, pull)
+		       coalesce(answer, ''), coalesce(answer_reason, ''), coalesce(answer_evidence, ''),
+		       (select count(*) from review_amendment_deliveries d where d.repo = f.repo and d.pull = f.pull
+		          and d.session_id = f.answered_session_id and d.delivered_at <= f.answered_at),
+		       coalesce((select cardinality(amendments) from review_loops l where l.repo = f.repo and l.pull = f.pull), 0)
+		  from review_findings f where repo = $1 and pull = $2 and severity = 'blocking' order by n`, repo, pull)
 	if err != nil {
 		return "", "", err
 	}
 	defer rows.Close()
 	var s, o strings.Builder
 	for rows.Next() {
-		var n, line int
+		var n, line, delivered, amendments int
 		var file, claim, state, decision, by, answer, reason, evidence string
-		if err := rows.Scan(&n, &file, &line, &claim, &state, &decision, &by, &answer, &reason, &evidence); err != nil {
+		if err := rows.Scan(&n, &file, &line, &claim, &state, &decision, &by, &answer, &reason, &evidence, &delivered, &amendments); err != nil {
 			return "", "", err
 		}
 		item := fmt.Sprintf("- F%d %s%s", n, where(file, line), oneLine(claim))
@@ -132,6 +135,9 @@ func Lists(ctx context.Context, tx pgx.Tx, repo string, pull int) (settled, open
 				item += " (the author: fixed)"
 			case "disputed":
 				item += fmt.Sprintf(" (the author disputes it: %s Evidence: %s)", oneLine(reason), oneLine(evidence))
+			}
+			if answer != "" && amendments > 0 {
+				item += fmt.Sprintf(" (SPEC amendments recorded as delivered to the answering session before its answer: %d/%d)", delivered, amendments)
 			}
 			if decision == "upheld" {
 				item += " (upheld: it stands until fixed)"

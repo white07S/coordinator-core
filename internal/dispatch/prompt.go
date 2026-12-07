@@ -55,6 +55,10 @@ func Prompt(p Payload, rules Rules, sessionID string) string {
 	return b.String()
 }
 
+// All fix prompts use the same amendment polling contract and carry its credentials.
+const fixHeartbeat = "Call heartbeat (claim_id %s, fence %d) every 5 minutes while fixing and immediately before answering findings or pushing. " +
+	"Apply any spec_amendments it returns; if refused, stop. The claim stays in review. Never call end_session or claim_next."
+
 // FixPrompt is the first message of a session restarted to fix a pull request after a review
 // with changes requested: the review's comments, oldest first, within a size the prompt can hold.
 func FixPrompt(p Payload, rules Rules, pull int, review []github.Feedback) string {
@@ -116,7 +120,7 @@ func FixPrompt(p Payload, rules Rules, pull int, review []github.Feedback) strin
 		"fixed, with the commit that fixes it, or disputed, with your reason and evidence (a test, a command and its "+
 		"output, or the SPEC or RULE line). A dispute is settled by the reviewer's reproducer or one arbiter, and the "+
 		"decision is final: do not dispute what you can fix. Notes never block.\n", p.ClaimID, p.Fence)
-	b.WriteString("3. The claim is in review: no heartbeat is needed. Never call end_session or claim_next.\n")
+	fmt.Fprintf(&b, "3. "+fixHeartbeat+"\n", p.ClaimID, p.Fence)
 	b.WriteString("4. Never add or remove labels (the coordinator removes changes-requested when you push), set " +
 		"board fields, comment on issues or merge.\n")
 	b.WriteString("5. When the fix is pushed and every finding answered, say so and stop: the coordinator ends this session.\n")
@@ -143,7 +147,7 @@ func ConflictPrompt(p Payload, rules Rules, pull int) string {
 		"side, adapt yours, and say so in the merge commit.\n", pull, p.Repo)
 	fmt.Fprintf(&b, "2. Build and test as the repository's AGENTS.md says. Commit the merge %s and push. Do not "+
 		"open another pull request.\n", commitRule(p))
-	b.WriteString("3. The claim is in review: no heartbeat is needed. Never call end_session or claim_next.\n")
+	fmt.Fprintf(&b, "3. "+fixHeartbeat+"\n", p.ClaimID, p.Fence)
 	b.WriteString("4. Never add or remove labels, set board fields, comment on issues or merge.\n")
 	fmt.Fprintf(&b, "5. When it is pushed, check `gh pr view %d --repo %s --json mergeable` says MERGEABLE (it may "+
 		"take a minute to compute), say so and stop: the coordinator ends this session.\n", pull, p.Repo)
@@ -172,8 +176,7 @@ func ChecksPrompt(p Payload, rules Rules, pull int, failures []github.CheckFailu
 		"its environment: make it independent of that, never weaker. Do not open another pull request.\n", commitRule(p))
 	b.WriteString("3. If the failure is not your change's (a flaky job, a broken base, an outage), change nothing: say " +
 		"what you found, with the evidence, and stop. A maintainer decides.\n")
-	b.WriteString("4. The claim is in review: no heartbeat is needed. Never call end_session or claim_next. Never add or " +
-		"remove labels, set board fields, comment on issues or merge.\n")
+	fmt.Fprintf(&b, "4. "+fixHeartbeat+" Never add or remove labels, set board fields, comment on issues or merge.\n", p.ClaimID, p.Fence)
 	fmt.Fprintf(&b, "5. When it is pushed, say so and stop: the coordinator ends this session, and the review follows "+
 		"once the checks pass (`gh pr checks %d --repo %s`).\n", pull, p.Repo)
 	return b.String()
