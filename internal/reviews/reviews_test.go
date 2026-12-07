@@ -283,7 +283,7 @@ func TestDisputes(t *testing.T) {
 		t.Fatal("the owner was not asked")
 	}
 	inTx(t, w.s, func(ctx context.Context, tx pgx.Tx) error {
-		reply, err := Owner(ctx, tx, w.repo, 8, "drop", "3")
+		reply, err := Owner(ctx, tx, w.repo, 8, "drop", "3", "")
 		if err == nil && !strings.Contains(reply, "F3 is dropped") {
 			err = fmt.Errorf("reply %q", reply)
 		}
@@ -296,7 +296,7 @@ func TestDisputes(t *testing.T) {
 		}
 	}
 	inTx(t, w.s, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := Owner(ctx, tx, w.repo, 8, "drop", "2")
+		_, err := Owner(ctx, tx, w.repo, 8, "drop", "2", "")
 		return err
 	})
 	got := w.outbox()
@@ -332,7 +332,7 @@ func TestLoop(t *testing.T) {
 			Submission{Verdict: "changes", Findings: []Finding{{ID: "F1", Severity: "blocking", Claim: "Still there."}}})
 		w.stuck(t, "no progress")
 		inTx(t, w.s, func(ctx context.Context, tx pgx.Tx) error {
-			reply, err := Owner(ctx, tx, w.repo, 8, "review", "")
+			reply, err := Owner(ctx, tx, w.repo, 8, "review", "", "")
 			if err == nil && !strings.Contains(reply, "resumes for one more round") {
 				err = fmt.Errorf("reply %q", reply)
 			}
@@ -488,6 +488,41 @@ func TestGate(t *testing.T) {
 	}
 }
 
+// Each condition of the gate refuses on its own.
+func TestGateEachConditionAlone(t *testing.T) {
+	for want, arrange := range map[string]func(w *world, g *gateReads){
+		"open":               func(_ *world, g *gateReads) { g.pr.State = "closed" },
+		"checks green":       func(_ *world, g *gateReads) { g.checks = github.ChecksFailure },
+		"independent review": func(_ *world, g *gateReads) { g.pr.Head.SHA = "head2" },
+		"blocking findings": func(w *world, _ *gateReads) {
+			w.exec(`insert into review_findings (repo, pull, n, review_id, round, severity, claim, proof_kind, proof, fingerprint)
+				select repo, pull, 1, id, 1, 'blocking', 'Bug.', 'rule', 'A rule.', 'f' from reviews where repo = $1`, w.repo)
+		},
+		"review loop not stopped": func(w *world, _ *gateReads) {
+			w.exec(`update review_loops set stuck_at = now() where repo = $1 and pull = 8`, w.repo)
+		},
+		"no changes requested": func(w *world, _ *gateReads) {
+			w.exec(`update claims set changes_requested = true where id = $1::uuid`, w.claim)
+		},
+		"no CI files": func(_ *world, g *gateReads) { g.files = []string{".github/workflows/ci.yml"} },
+	} {
+		t.Run(want, func(t *testing.T) {
+			w := newWorld(t)
+			g := gateReads{checks: github.ChecksSuccess, files: []string{"x.go"}}
+			g.pr.State, g.pr.Head.SHA = "open", "head1"
+			w.review(w.running("head1", "alone", 1, ""), Submission{Verdict: "clean"})
+			arrange(w, &g)
+			checks, err := Gate(context.Background(), w.s, g, w.repo, 8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(failing(checks), ","); got != want {
+				t.Fatalf("failing %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // Reproducers: test and git commands only, no shell, nothing outside the repository.
 func TestReproducerArgs(t *testing.T) {
 	for _, ok := range []string{"go test ./internal/x -run TestY", "cargo test -p pricing rounding_half", "uv run pytest tests/test_a.py"} {
@@ -552,7 +587,7 @@ func TestLifecycleEdges(t *testing.T) {
 		w.one(`insert into reproductions (finding_id, repo, pull, head_sha, command) select id, repo, pull, 'aaa111', command
 			from review_findings where repo = $1 and n = 1 returning id::text`, []any{&rid}, w.repo)
 		inTx(t, w.s, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := Owner(ctx, tx, w.repo, 8, "drop", "1")
+			_, err := Owner(ctx, tx, w.repo, 8, "drop", "1", "")
 			return err
 		})
 		inTx(t, w.s, func(ctx context.Context, tx pgx.Tx) error {
@@ -563,7 +598,7 @@ func TestLifecycleEdges(t *testing.T) {
 		}
 		w.exec(`update review_findings set state = 'spec_unclear' where repo = $1 and n = 2`, w.repo)
 		inTx(t, w.s, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := Owner(ctx, tx, w.repo, 8, "spec", "Configuration values belong in the example file.")
+			_, err := Owner(ctx, tx, w.repo, 8, "spec", "Configuration values belong in the example file.", "")
 			return err
 		})
 		var answer *string
@@ -647,7 +682,7 @@ func TestFallbackKeepsAnUpheldFinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	inTx(t, w.s, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := Owner(ctx, tx, w.repo, 8, "uphold", "1")
+		_, err := Owner(ctx, tx, w.repo, 8, "uphold", "1", "")
 		return err
 	})
 	if _, err := Submit(ctx, w.s, id, Submission{Stage: "notes"}, nil); err != nil {

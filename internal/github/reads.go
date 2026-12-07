@@ -75,7 +75,9 @@ type Pull struct {
 	Body      string     `json:"body"`
 	MergedAt  *time.Time `json:"merged_at"`
 	UpdatedAt time.Time  `json:"updated_at"`
-	Head      struct {
+	// MergeCommit is the commit a merged pull request landed as.
+	MergeCommit string `json:"merge_commit_sha"`
+	Head        struct {
 		Ref  string `json:"ref"`
 		SHA  string `json:"sha"`
 		Repo struct {

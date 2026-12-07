@@ -160,6 +160,8 @@ is refused. `<provider>` is `claude` or `codex`; `[]` is an entry of a list.
 | `tracker.github.token_env` | variable name | one of these two | the variable holding the coordinator's GitHub token, read first | `"COORDINATOR_GITHUB_TOKEN"` |
 | `tracker.github.token_file` | path | one of these two | the file holding the token, when the variable is unset | `"~/.config/coordinator/github-token"` |
 | `tracker.github.repositories_file` | path | this, or the two lists below | the repositories file: `watch`, `write_scope`, `worker`, each repository's Project, `workers` and `reviewers` (shape: `examples/github.json`) | `"/etc/coordinator/github.json"` |
+| `repositories.<key>.land` (repositories file) | `off`, `merge` or `fast-forward` | `off` | how a worker's pull request is landed once the merge gate passes; needs `full_name` of a watched repository and `notifier.alertmanager` (see "Landing" in `docs/DESIGN.md`) | `"fast-forward"` |
+| `repositories.<key>.identity` (repositories file) | {`name`, `email`} | required with `fast-forward`; a `public` repository defaults to `public_identity` | the identity a fast-forwarded pull request's commits must carry | `{"name": "acme", "email": "1+acme@users.noreply.github.com"}` |
 | `tracker.github.repositories` | list of `owner/name` | without a repositories file: required | the repositories to mirror | `["acme/shop"]` |
 | `tracker.github.write_scope[].repository` | `owner/name` | without a repositories file: required (may be empty) | a watched repository the coordinator may write to | `"acme/shop"` |
 | `tracker.github.write_scope[].only_label` | label | none | write only to issues with this label, those it created, and their claims' pull requests | `"automation"` |

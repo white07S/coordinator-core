@@ -22,6 +22,9 @@ type Worker struct {
 	GitHub *github.Client
 	Leader *leader.Lease
 	Log    *slog.Logger
+	// Land delivers a Land row (internal/prflow's Lander): unknown says an earlier attempt may
+	// have been applied. Without it, such a row is refused.
+	Land func(ctx context.Context, repo github.Repo, pull int, a Land, key string, unknown bool) (any, error)
 
 	// RowLease is how long a taken row is held; renewed just before the send. Default 2 min.
 	RowLease time.Duration
