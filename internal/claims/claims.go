@@ -212,14 +212,20 @@ func (s *Service) gate(ctx context.Context, tx pgx.Tx, agent string) (g gate, wh
 	if err != nil {
 		return gate{}, "", err
 	}
-	g = gate{routine: d.Routine, urgent: d.Urgent}
-	if d.PrefersElsewhere != "" {
-		g.prefersElsewhere = &d.PrefersElsewhere
-	}
+	g = gateOf(d)
 	if !d.Routine && d.Urgent {
 		d.Reason += "; only urgent work"
 	}
 	return g, d.Reason, nil
+}
+
+// gateOf is the budget's decision as candidates takes it.
+func gateOf(d budget.Decision) gate {
+	g := gate{routine: d.Routine, urgent: d.Urgent}
+	if d.PrefersElsewhere != "" {
+		g.prefersElsewhere = &d.PrefersElsewhere
+	}
+	return g
 }
 
 // UrgentWaiting says whether claim_next would hand the agent an urgent issue now, by its own
@@ -402,13 +408,96 @@ func MarkReady(ctx context.Context, tx pgx.Tx, repo string, issue int, via, ref 
 	return err
 }
 
-// candidates is one page of the eligible issues, in order. An issue is the
-// agent's own when its only `owner:*` label is the agent's; two owner labels mean nobody's (the
-// owner is asked to keep one, DESIGN §1, by reconcile).
-// With only set, it is that one issue if it is (still) eligible. The gate leaves out routine or
-// urgent work the budget holds back, and an unassigned issue that prefers the other provider while
-// that provider still has budget.
-func (s *Service) candidates(ctx context.Context, tx pgx.Tx, agent string, offset, limit int, only *candidate, g gate) ([]candidate, error) {
+// Hold is why claim_next does not hand an issue to an agent now.
+type Hold string
+
+// The holds claim_next's own conditions give. The dispatcher adds its own (places, Touches).
+const (
+	HoldBlocked   Hold = "blocked"
+	HoldHumanOnly Hold = "human-only"
+	HoldSizeL     Hold = "size L"
+	HoldTemplate  Hold = "needs template"
+	HoldDuplicate Hold = "possible duplicate"
+	HoldSweep     Hold = "another refactor first"
+	HoldMirror    Hold = "mirror stale"
+	HoldAssigned  Hold = "assigned elsewhere"
+	HoldPrefers   Hold = "prefers the other provider"
+	HoldGrace     Hold = "grace period"
+	HoldBudget    Hold = "budget"
+	// HoldAgent is Queue's alone: an agent the store does not know cannot claim.
+	HoldAgent Hold = "worker agent not registered"
+)
+
+// ownersSQL is the issue's owner labels. The neutral label of public claims, $13, is nobody's: a
+// claim leaves it behind when the owner's edit ends it, and no agent is named by it.
+const ownersSQL = `(select array_agg(l) from unnest(i.labels) l where l like 'owner:%' and l <> $13)`
+
+// mineSQL says the agent's own label is the issue's only owner label.
+const mineSQL = ownersSQL + ` is not distinct from array['owner:' || $2]`
+
+// releasedSQL says the issue had a claim closed within the grace (of the agent $2, with by).
+func releasedSQL(by string) string {
+	return `exists (select 1 from claims r where r.repo = i.repo and r.issue = i.number ` + by + `
+		and r.closed_at > now() - make_interval(secs => $3))`
+}
+
+// conditions are what an open, unclaimed issue in Todo must meet to be handed out, each with the
+// hold it is when it is not met. This one list decides for claim_next and explains for Queue.
+var conditions = []struct {
+	hold Hold
+	sql  string
+}{
+	{HoldBlocked, `not ('blocked' = any(i.labels)) and not exists (` + OpenBodyBlockersSQL + `)`},
+	// an issue made by hand is held to the form as one made through intake: never Size L
+	// (it is split), never while a maintainer has to look at its form or a possible
+	// duplicate, and its own "Who" and "Blocked by" answers count, not only the label and
+	// links that intake makes of them
+	{HoldHumanOnly, `not ('who:human-only' = any(i.labels)) and not ` + HumanOnlySQL},
+	{HoldSizeL, `coalesce(b.fields->'Size'->>'Name', '') <> 'L'`},
+	{HoldTemplate, `not ('needs-template' = any(i.labels))`},
+	{HoldDuplicate, `not ('possible-duplicate' = any(i.labels))`},
+	// one refactor of the weekly sweep in progress per repository
+	{HoldSweep, `not (position('Refactor sweep fingerprint: ' in i.body) > 0 and exists (
+		select 1 from claims r join issues ri on ri.repo = r.repo and ri.number = r.issue
+		 where r.repo = i.repo and r.closed_at is null and position('Refactor sweep fingerprint: ' in ri.body) > 0))`},
+	{HoldMirror, `$6::float8 = 0 or (select count(*) = 3 from cursors k where k.repo = i.repo
+		and k.stream in ('issues', 'comments', 'pulls') and k.updated_at >= now() - make_interval(secs => $6))`},
+	{HoldAssigned, ownersSQL + ` is null or ` + mineSQL},
+	// Prefers: the form's own field, the last "### Prefers" heading at the start of a line with
+	// its answer alone on a line below (an example quoted earlier in the body does not count);
+	// none or another answer is "any". The owner's assignment goes before it.
+	{HoldPrefers, mineSQL + ` or $11::text is null
+		or coalesce((select m[1] from regexp_matches(i.body,
+		      '^### Prefers[ \t\r]*\n(?:[ \t\r]*\n)*[ \t]*(any|claude|codex)[ \t\r]*$', 'gn')
+		      with ordinality r(m, k) order by k desc limit 1), 'any') <> $11`},
+	// the agent's own assignment: not merely the label of the agent's own claim, released within
+	// the grace, still on its way off; nobody's: left alone for the grace, since its Status
+	// changed and since the last release (the board shows a release only after the outbox
+	// delivered it), or approved by the owner for Todo: no grace (readySQL)
+	{HoldGrace, `case when ` + mineSQL + ` then not ` + releasedSQL("and r.agent = $2") + `
+		else ((b.fields->'Status'->>'UpdatedAt')::timestamptz < now() - make_interval(secs => $3)
+		      and not ` + releasedSQL("") + `) or ` + readySQL + ` end`},
+	{HoldBudget, `case when 'urgent' = any(i.labels) then $10::bool else $9::bool end`},
+}
+
+// todoSQL selects columns of the open, unclaimed issues in Todo that the write scope allows
+// (nothing outside it is handed out) and that match filter, in order.
+func todoSQL(columns, filter, order string) string {
+	return `select ` + columns + `
+		  from issues i
+		  join board_items b on b.board = $1 and b.repo = i.repo and b.number = i.number
+		 where i.state = 'open' and not i.is_pr
+		   and ($7::text is null or (i.repo = $7 and i.number = $8))
+		   and ($12::text[] is null or lower(i.repo) = any($12)) -- the dispatcher's places
+		   and b.fields->'Status'->>'Name' = 'Todo'
+		   and not exists (select 1 from claims c where c.repo = i.repo and c.issue = i.number and c.closed_at is null)
+		   and ` + store.WriteAllowedSQL("i.repo", "i.number") + filter + `
+		 order by ('urgent' = any(i.labels)) desc, ` + order + `b.position, i.created_at, i.repo, i.number
+		 offset $4 limit $5`
+}
+
+// todoArgs are todoSQL's parameters.
+func (s *Service) todoArgs(agent string, offset int, limit *int, only *candidate, g gate) []any {
 	var onlyRepo *string
 	var onlyNumber int
 	var repos []string // nil: every repository
@@ -421,68 +510,82 @@ func (s *Service) candidates(ctx context.Context, tx pgx.Tx, agent string, offse
 	if only != nil {
 		onlyRepo, onlyNumber = &only.repo, only.number
 	}
-	rows, err := tx.Query(ctx, `
-		select i.repo, i.number, i.node_id, i.title, coalesce(i.body, '')
-		  from issues i
-		  join board_items b on b.board = $1 and b.repo = i.repo and b.number = i.number
-		 where i.state = 'open' and not i.is_pr
-		   and ($7::text is null or (i.repo = $7 and i.number = $8))
-		   and ($12::text[] is null or lower(i.repo) = any($12)) -- the dispatcher's places
-		   and b.fields->'Status'->>'Name' = 'Todo'
-		   and not ('blocked' = any(i.labels))
-		   and not ('who:human-only' = any(i.labels))
-		   -- an issue made by hand is held to the form as one made through intake: never Size L
-		   -- (it is split), never while a maintainer has to look at its form or a possible
-		   -- duplicate, and its own "Who" and "Blocked by" answers count, not only the label and
-		   -- links that intake makes of them
-		   and coalesce(b.fields->'Size'->>'Name', '') <> 'L'
-		   and not ('needs-template' = any(i.labels))
-		   and not ('possible-duplicate' = any(i.labels))
-		   and not `+HumanOnlySQL+`
-		   and not exists (`+OpenBodyBlockersSQL+`)
-		   -- one refactor of the weekly sweep in progress per repository
-		   and not (position('Refactor sweep fingerprint: ' in i.body) > 0 and exists (
-		         select 1 from claims r join issues ri on ri.repo = r.repo and ri.number = r.issue
-		          where r.repo = i.repo and r.closed_at is null and position('Refactor sweep fingerprint: ' in ri.body) > 0))
-		   and not exists (select 1 from claims c where c.repo = i.repo and c.issue = i.number and c.closed_at is null)
-		   and (case when 'urgent' = any(i.labels) then $10::bool else $9::bool end)
-		   and `+store.WriteAllowedSQL("i.repo", "i.number")+` -- the write scope: nothing outside it is handed out
-		   and ($6::float8 = 0 or (select count(*) = 3 from cursors k where k.repo = i.repo
-		         and k.stream in ('issues', 'comments', 'pulls') and k.updated_at >= now() - make_interval(secs => $6)))
-		   and (
-		        -- the agent's own assignment: its label is the only owner label, and not merely the
-		        -- label of the agent's own claim, released within the grace, still on its way off
-		        -- (the neutral label of public claims, $13, is nobody's: a claim leaves it behind
-		        -- when the owner's edit ends it, and no agent is named by it)
-		        ((select array_agg(l) from unnest(i.labels) l where l like 'owner:%' and l <> $13) = array['owner:' || $2]
-		         and not exists (select 1 from claims r where r.repo = i.repo and r.issue = i.number and r.agent = $2
-		                          and r.closed_at > now() - make_interval(secs => $3)))
-		        -- or nobody's, and left alone for the grace: since its Status changed, and since the
-		        -- last release (the board shows a release only after the outbox delivered it)
-		        or (not exists (select 1 from unnest(i.labels) l where l like 'owner:%' and l <> $13)
-		            -- Prefers: the form's own field, the last "### Prefers" heading at the start of a
-		            -- line with its answer alone on a line below (an example quoted earlier in the
-		            -- body does not count); none or another answer is "any"
-		            and ($11::text is null
-		                 or coalesce((select m[1] from regexp_matches(i.body,
-		                        '^### Prefers[ \t\r]*\n(?:[ \t\r]*\n)*[ \t]*(any|claude|codex)[ \t\r]*$', 'gn')
-		                        with ordinality r(m, k) order by k desc limit 1), 'any') <> $11)
-		            and (((b.fields->'Status'->>'UpdatedAt')::timestamptz < now() - make_interval(secs => $3)
-		                  and not exists (select 1 from claims r where r.repo = i.repo and r.issue = i.number
-		                                   and r.closed_at > now() - make_interval(secs => $3)))
-		                 -- or approved by the owner for Todo: no grace (readySQL)
-		                 or `+readySQL+`)))
-		 order by ('urgent' = any(i.labels)) desc,
-		          (('owner:' || $2) = any(i.labels)) desc,
-		          b.position, i.created_at, i.repo, i.number
-		 offset $4 limit $5`, s.boardKey(), agent, s.grace().Seconds(), offset, limit, s.Fresh.Seconds(), onlyRepo, onlyNumber,
-		g.routine, g.urgent, g.prefersElsewhere, repos, s.neutralLabel())
+	return []any{s.boardKey(), agent, s.grace().Seconds(), offset, limit, s.Fresh.Seconds(), onlyRepo, onlyNumber,
+		g.routine, g.urgent, g.prefersElsewhere, repos, s.neutralLabel()}
+}
+
+// candidates is one page of the eligible issues, in order. An issue is the
+// agent's own when its only `owner:*` label is the agent's; two owner labels mean nobody's (the
+// owner is asked to keep one, DESIGN §1, by reconcile).
+// With only set, it is that one issue if it is (still) eligible. The gate leaves out routine or
+// urgent work the budget holds back, and an unassigned issue that prefers the other provider while
+// that provider still has budget.
+func (s *Service) candidates(ctx context.Context, tx pgx.Tx, agent string, offset, limit int, only *candidate, g gate) ([]candidate, error) {
+	var filter strings.Builder
+	for _, c := range conditions {
+		filter.WriteString("\n and (" + c.sql + ")")
+	}
+	rows, err := tx.Query(ctx, todoSQL(`i.repo, i.number, i.node_id, i.title, coalesce(i.body, '')`, filter.String(),
+		`(('owner:' || $2) = any(i.labels)) desc, `), s.todoArgs(agent, offset, &limit, only, g)...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (candidate, error) {
 		var c candidate
 		return c, r.Scan(&c.repo, &c.number, &c.nodeID, &c.title, &c.body)
+	})
+}
+
+// Queued is an issue waiting in Todo, and why claim_next would not hand it to the agent now
+// ("": it would, as far as claim_next's conditions go).
+type Queued struct {
+	Repo   string
+	Issue  int
+	Title  string
+	Body   string
+	Urgent bool
+	Hold   Hold
+}
+
+// Queue is every open, unclaimed issue in Todo that the coordinator writes, urgent first and then
+// in board order, each with the first condition it does not meet for the agent. It only reads, so
+// it may run in a read-only transaction. An agent of "" is judged by no budget.
+func (s *Service) Queue(ctx context.Context, tx pgx.Tx, agent string) ([]Queued, error) {
+	g := open
+	unknown := false
+	if agent != "" {
+		var provider string
+		switch err := tx.QueryRow(ctx, `select provider from agents where name = $1`, agent).Scan(&provider); {
+		case errors.Is(err, pgx.ErrNoRows):
+			unknown = true
+		case err != nil:
+			return nil, err
+		case s.Budget != nil:
+			d, err := s.Budget.Peek(ctx, tx, provider)
+			if err != nil {
+				return nil, err
+			}
+			g = gateOf(d)
+		}
+	}
+	var hold strings.Builder
+	hold.WriteString("case")
+	for _, c := range conditions {
+		fmt.Fprintf(&hold, "\n when (%s) is not true then '%s'", c.sql, c.hold)
+	}
+	hold.WriteString("\n else '' end")
+	rows, err := tx.Query(ctx, todoSQL(`i.repo, i.number, i.title, coalesce(i.body, ''), 'urgent' = any(i.labels), `+hold.String(), "", ""),
+		s.todoArgs(agent, 0, nil, nil, g)...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Queued, error) {
+		var q Queued
+		err := r.Scan(&q.Repo, &q.Issue, &q.Title, &q.Body, &q.Urgent, &q.Hold)
+		if unknown && q.Hold == "" {
+			q.Hold = HoldAgent
+		}
+		return q, err
 	})
 }
 

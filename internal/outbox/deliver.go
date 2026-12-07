@@ -111,6 +111,16 @@ func (w *Worker) deliver(ctx context.Context, r *row) (result, error) {
 		}
 		id, _, err := w.GitHub.CreateReview(ctx, repo, n, a.Commit, a.Body+"\n\n"+marker)
 		return result{data: map[string]int64{"review": id}}, err
+	case KindLand:
+		var a Land
+		if err := json.Unmarshal(r.env.Args, &a); err != nil {
+			return result{}, err
+		}
+		if w.Land == nil {
+			break
+		}
+		data, err := w.Land(ctx, repo, n, a, r.idemKey, r.unknown)
+		return result{data: data}, err
 	case KindCreateIssue:
 		var a CreateIssue
 		if err := json.Unmarshal(r.env.Args, &a); err != nil {

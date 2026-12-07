@@ -58,12 +58,12 @@ func scanCandidate(row pgx.Row) (candidate, error) {
 
 // resumeOne starts a fix session for one review of this provider's agent, if there is room and
 // budget.
-func (d *Dispatcher) resumeOne(ctx context.Context, provider string, w Worker) (bool, error) {
+func (d *Dispatcher) resumeOne(ctx context.Context, provider string, w Worker, repo string) (bool, error) {
 	var cands []candidate
 	err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		// Changes requested first; then conflicts; then failed checks.
 		for _, q := range []struct{ sql, reason string }{{resumable, "changes"}, {conflicted, "conflict"}, {checksRed, "checks"}} {
-			rows, err := tx.Query(ctx, q.sql+` and ($3 = '' or lower(c.repo) = lower($3)) order by c.last_activity_at limit 20`, w.Agent, outbox.KindLabel, d.placeRepo)
+			rows, err := tx.Query(ctx, q.sql+` and ($3 = '' or lower(c.repo) = lower($3)) order by c.last_activity_at limit 20`, w.Agent, outbox.KindLabel, repo)
 			if err != nil {
 				return err
 			}

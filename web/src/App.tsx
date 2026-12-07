@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 
+import { LaneCard, Shared } from "./components/Lanes";
 import { SchemeSwitch } from "./components/SchemeSwitch";
 import { Card, Chip, Line, NUM, TD, Table, type State } from "./components/ui";
 import { fetchStatus, since, stamp, tokens, until, type Claim, type Provider, type Snapshot } from "./status";
@@ -82,6 +83,7 @@ function Page({ snap }: { snap: Snapshot }) {
           Dispatcher {snap.dispatcher.on ? "on" : "off"} · {plural(snap.claims.length, "open claim")} ·{" "}
           {plural(snap.sessions.filter((s) => !s.ended_at).length, "live session")} · as of {stamp(snap.at)}
         </p>
+        <Shared snap={snap} />
         {look.length > 0 && (
           <ul className="mt-3 flex flex-wrap gap-2">
             {look.map((l) => (
@@ -92,6 +94,10 @@ function Page({ snap }: { snap: Snapshot }) {
           </ul>
         )}
       </div>
+
+      {snap.lanes.map((l) => (
+        <LaneCard key={l.repo} lane={l} now={snap.at} />
+      ))}
 
       <div className="grid grid-cols-1 gap-(--gap) sm:grid-cols-2 xl:grid-cols-4">
         <DispatcherCard snap={snap} />

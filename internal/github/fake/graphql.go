@@ -45,6 +45,8 @@ func (g *GitHub) graphql(body []byte) (int, any) {
 	num := func(k string) int { f, _ := v[k].(float64); return int(f) }
 	now := time.Now()
 	switch req.OperationName {
+	case "FastForward":
+		return g.updateRefs(v)
 	case "OpenIssueDependencies", "PullReviews":
 		st := g.view()
 		repo := st.Repos[str("owner")+"/"+str("name")]

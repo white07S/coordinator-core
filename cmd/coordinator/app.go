@@ -52,6 +52,7 @@ type app struct {
 	digest    *digest.Digest       // nil without coordinator.digest
 	splits    *splits.Creator      // split proposals of size L issues
 	dispatch  *dispatch.Dispatcher // nil unless coordinator.dispatcher.enabled
+	lander    *prflow.Lander       // nil unless a repository sets land
 	runnerAPI *dispatch.API        // the runner's API; refuses every token when no runner is named
 
 	epochStarted func(fence int64) // tests: after the rebuild, before the writers start
@@ -59,6 +60,35 @@ type app struct {
 
 // cleanupTimeout bounds each act of a stop that must reach the database (DESIGN §6).
 const cleanupTimeout = 5 * time.Second
+
+// newClaims is the claims service as configured, its budget gate included.
+func newClaims(cfg config.Config, s *store.Store) *claims.Service {
+	gh, co := cfg.Tracker.GitHub, cfg.Coordinator
+	svc := &claims.Service{Store: s, Board: gh.Board, Public: gh.IsPublic, PublicOwnerLabel: gh.PublicOwnerLabel, Lease: co.Claims.Lease.Duration, Grace: co.Claims.Grace.Duration,
+		// Work is handed out only from a mirror polled within two intervals (DESIGN §6).
+		Fresh: 2 * or(gh.PollInterval.Duration, poller.DefaultInterval)}
+	if co.Budget != nil {
+		policy := co.Budget.Policy()
+		policy.Logins = cfg.AuthPolicy()
+		svc.Budget = &policy
+	}
+	return svc
+}
+
+// dispatchWorkers is each provider's worker agent.
+func dispatchWorkers(cfg config.Config) map[string]dispatch.Worker {
+	out := map[string]dispatch.Worker{}
+	for p, w := range cfg.Coordinator.Dispatcher.Workers {
+		out[p] = dispatch.Worker{Agent: w.Agent}
+	}
+	return out
+}
+
+// dispatchPlaces is how many dispatcher sessions run at once, as configured.
+func dispatchPlaces(cfg config.Config) dispatch.Places {
+	return dispatch.Places{Max: cfg.Coordinator.Dispatcher.MaxSessions, Repo: cfg.Tracker.GitHub.RepoWorkers(),
+		Review: cfg.Tracker.GitHub.RepoReviewers(), Weight: cfg.Tracker.GitHub.Weights}
+}
 
 // build makes every part. notifier may be nil: then no part sends notices.
 func build(cfg config.Config, s *store.Store, client *github.Client, notifier notify.Notifier, log *slog.Logger) (*app, error) {
@@ -68,9 +98,7 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 		repos[i] = github.Repo(r)
 	}
 	lease := leader.New(s, co.Leader.Name, or(co.Leader.TTL.Duration, 30*time.Second))
-	claimSvc := &claims.Service{Store: s, Board: gh.Board, Public: gh.IsPublic, PublicOwnerLabel: gh.PublicOwnerLabel, Lease: co.Claims.Lease.Duration, Grace: co.Claims.Grace.Duration,
-		// Work is handed out only from a mirror polled within two intervals (DESIGN §6).
-		Fresh: 2 * or(gh.PollInterval.Duration, poller.DefaultInterval)}
+	claimSvc := newClaims(cfg, s)
 	var watch *budget.Watch
 	var logins *auth.Watch
 	if lp := cfg.AuthPolicy(); lp != nil {
@@ -83,7 +111,6 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 	if co.Budget != nil {
 		policy := co.Budget.Policy()
 		policy.Logins = cfg.AuthPolicy()
-		claimSvc.Budget = &policy
 		if notifier != nil {
 			watch = &budget.Watch{Store: s, Policy: policy, Incidents: &notify.Incidents{Notifier: notifier},
 				Route: cfg.Notifier.Alertmanager.Routes["budget"], Log: log}
@@ -95,16 +122,11 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 			Source: ceiling.Dir{Path: cfg.Usage.Dir, Log: log}, Limits: *lim, Log: log}
 	}
 	dc := co.Dispatcher
-	workers := map[string]dispatch.Worker{}
-	for p, w := range dc.Workers {
-		workers[p] = dispatch.Worker{Agent: w.Agent}
-	}
 	// Always built: disabled, it starts nothing new but still watches the sessions already running.
 	disp := &dispatch.Dispatcher{Enabled: dc.Enabled, Runner: dc.Runner, Store: s, Claims: claimSvc, Lease: lease,
 		GitHub: client, Models: dc.Models, ReviewModels: dc.ReviewModels, WorkRules: dc.Rules.Work, ReviewRules: dc.Rules.Review, PublicRules: dc.Rules.Public,
-		PublicIdentity: publicIdentity(cfg.Tracker.GitHub.PublicIdentity), Workers: workers,
-		Places: dispatch.Places{Max: dc.MaxSessions, Repo: cfg.Tracker.GitHub.RepoWorkers(),
-			Review: cfg.Tracker.GitHub.RepoReviewers(), Weight: cfg.Tracker.GitHub.Weights}, IdleNotice: dc.IdleNotice.Duration,
+		PublicIdentity: publicIdentity(cfg.Tracker.GitHub.PublicIdentity), Workers: dispatchWorkers(cfg),
+		Places: dispatchPlaces(cfg), IdleNotice: dc.IdleNotice.Duration,
 		EndAfter: dc.EndAfter.Duration, Interval: dc.Interval.Duration, Log: log,
 		// The review stage: the machine user's pull requests, reviewed through /review.
 		WorkerLogin: gh.Worker, ReviewURL: "http://" + cfg.Server.Listen + "/review"}
@@ -146,7 +168,18 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 		dig = &digest.Digest{Store: s, Lease: lease, Notifier: notifier, Route: cfg.Notifier.Alertmanager.Routes["digest"],
 			At: at, Board: claimSvc.BoardKey(), Log: log}
 	}
+	deliveries := &outbox.Worker{Store: s, GitHub: client, Leader: lease, Log: log}
+	var lander *prflow.Lander
+	if len(gh.Land) > 0 {
+		lander = &prflow.Lander{Store: s, Lease: lease, GitHub: client, Rules: gh.Land, WorkerLogin: gh.Worker,
+			Public: gh.IsPublic, Log: log}
+		if notifier != nil && cfg.Notifier.Alertmanager != nil {
+			lander.Incidents, lander.Route = &notify.Incidents{Notifier: notifier}, cfg.Notifier.Alertmanager.Routes["dispatch"]
+		}
+		deliveries.Land = lander.Deliver
+	}
 	return &app{
+		lander: lander,
 		splits: &splits.Creator{Store: s, Lease: lease, Intake: in, Board: claimSvc.BoardKey(), Public: gh.IsPublic, Log: log,
 			SubIssues: func(ctx context.Context, repo string, issue int) (int, error) {
 				subs, err := client.SubIssues(ctx, github.Repo(repo), issue)
@@ -155,7 +188,7 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 		digest: dig,
 		usage:  rec, budget: watch, auth: logins, ceiling: ceil, dispatch: disp, runnerAPI: api,
 		cfg: cfg, store: s, log: log, lease: lease, claims: claimSvc, intake: in, poller: p,
-		outbox: &outbox.Worker{Store: s, GitHub: client, Leader: lease, Log: log},
+		outbox: deliveries,
 		sweeps: &sweeps.Sweeper{Store: s, Leader: lease, Repositories: repos},
 		release: &releasesweep.Sweep{Claims: claimSvc, GitHub: client, Leader: lease, Repositories: repos, Log: log,
 			StallAfter: co.Release.StallAfter.Duration, Interval: co.Release.Interval.Duration,
@@ -263,6 +296,9 @@ func (a *app) epoch(ctx context.Context, renew time.Duration) {
 		part("digest", a.digest.Run)
 	}
 	part("splits", a.splits.Run)
+	if a.lander != nil {
+		part("land", a.lander.Run)
+	}
 	if a.dispatch != nil {
 		part("dispatch", a.dispatch.Run)
 	}
