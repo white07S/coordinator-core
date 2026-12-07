@@ -5,6 +5,9 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- review: deliver SPEC amendments and their source links through fix-session heartbeats and
+  restart prompts; record deliveries and show which preceded each answer in later reviews.
+
 - dispatch: repositories share machine places by a positive `weight` (default 1), with
   longest-waiting ties and idle shares available to other repositories. New work, resumes,
   fix rounds and reviews use the same admission policy; provider caps stay unchanged.

@@ -123,7 +123,7 @@ func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, e poller.Event) error {
 func (h *Handler) apply(ctx context.Context, tx pgx.Tx, repo string, issue int, comment int64, cmd Command, closed *bool) (string, error) {
 	switch cmd.Name {
 	case "uphold", "drop", "spec", "review":
-		return h.review(ctx, tx, repo, issue, cmd)
+		return h.review(ctx, tx, repo, issue, comment, cmd)
 	}
 	var node, status string
 	var open bool
@@ -325,7 +325,7 @@ func (h *Handler) apply(ctx context.Context, tx pgx.Tx, repo string, issue int, 
 
 // review applies the owner's word on a pull request's independent review, written on the
 // pull request or on its issue.
-func (h *Handler) review(ctx context.Context, tx pgx.Tx, repo string, number int, cmd Command) (string, error) {
+func (h *Handler) review(ctx context.Context, tx pgx.Tx, repo string, number int, comment int64, cmd Command) (string, error) {
 	var pull int
 	err := tx.QueryRow(ctx, `select pull_number from claims where repo = $1 and closed_at is null and pull_number is not null
 		and (pull_number = $2 or issue = $2) order by opened_at desc limit 1`, repo, number).Scan(&pull)
@@ -341,5 +341,6 @@ func (h *Handler) review(ctx context.Context, tx pgx.Tx, repo string, number int
 	if cmd.Name == "review" && cmd.Arg != "" {
 		return "`/review " + cmd.Arg + "`: `/review` takes nothing after it; not done.", nil
 	}
-	return reviews.Owner(ctx, tx, repo, pull, cmd.Name, cmd.Arg)
+	return reviews.Owner(ctx, tx, repo, pull, cmd.Name, cmd.Arg,
+		fmt.Sprintf("https://github.com/%s/issues/%d#issuecomment-%d", repo, number, comment))
 }
