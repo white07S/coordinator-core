@@ -75,7 +75,8 @@ A reviewer is given no test database or other service your CI may provide, so te
 are skipped in the review even though the test command succeeds. The reviewer names them, and the
 posted review lists them under "Skipped in this review (not passed)", followed by each CI check run
 on the reviewed commit with its conclusion, as read when the review was queued (green checks include
-skipped and neutral runs). The list is the reviewer's report, and nothing checks which run, if any,
+skipped and neutral runs). CI is called successful only when at least one run concluded success and
+none failed. The list is the reviewer's report, and nothing checks which run, if any,
 ran those tests: see its log if it matters.
 
 ## Blocking findings and notes

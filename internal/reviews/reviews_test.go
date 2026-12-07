@@ -909,13 +909,40 @@ func TestSkippedTestsArePosted(t *testing.T) {
 		[]any{&body}, w.repo)
 	for _, want := range []string{"### Skipped in this review (not passed)", "- TestOrderIsStored: no test database",
 		"- TestOrderIsListed: no test database", "CI on aaa111, each check run", "- lint: success", "- test: skipped",
-		"A skipped or neutral run is not a pass"} {
+		"CI succeeded", "A skipped or neutral run is not a pass"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the posted review lacks %q:\n%s", want, body)
 		}
 	}
 	if p := Prompt(Input{}); !strings.Contains(p, "A skipped test is not a passed one") {
 		t.Errorf("the reviewer is not told of skipped tests:\n%s", p)
+	}
+}
+
+// CI is called successful only when a run concluded success and none failed: never on a head
+// whose runs were all skipped.
+func TestCIResultNeedsASuccessfulRun(t *testing.T) {
+	run := func(conclusion string) github.CheckRun {
+		return github.CheckRun{Name: "job-" + conclusion, Status: "completed", Conclusion: conclusion}
+	}
+	for _, c := range []struct {
+		runs []github.CheckRun
+		want bool
+	}{
+		{[]github.CheckRun{run("skipped"), run("skipped")}, false},
+		{[]github.CheckRun{run("skipped"), run("neutral")}, false},
+		{[]github.CheckRun{run("success"), run("failure")}, false},
+		{[]github.CheckRun{run("success"), run("skipped")}, true},
+	} {
+		body := reviewBody(review{head: "abc", checks: c.runs}, "clean", "", "", []string{"TestOrderIsStored"}, nil, nil, "", true)
+		if got := strings.Contains(body, "CI succeeded"); got != c.want {
+			t.Errorf("%v: says CI succeeded: %v, want %v:\n%s", c.runs, got, c.want, body)
+		}
+		for _, r := range c.runs {
+			if !strings.Contains(body, "- "+r.Name+": "+r.Conclusion) {
+				t.Errorf("the review lacks the run %s:\n%s", r.Name, body)
+			}
+		}
 	}
 }
 

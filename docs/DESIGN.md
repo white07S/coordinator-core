@@ -1329,8 +1329,8 @@ would hand an unsandboxed session that runs the pull request's code the rights t
 where a repository provides such services, and a review is queued only once the head's checks are green. So the prompt tells
 the reviewer to name every skipped test in `skipped`, and the posted review lists them as not
 passed, with each CI check run on the reviewed head and its conclusion, as read when the review was
-queued (`reviews.check_runs`). Green includes skipped and neutral runs, so the runs are quoted, not
-summed up as a success. Neither the coordinator nor the review checks which run, if any, ran those
+queued (`reviews.check_runs`). Green includes skipped and neutral runs, so the review calls CI
+successful only when at least one run concluded success and none failed. Neither the coordinator nor the review checks which run, if any, ran those
 very tests, and the list is the reviewer's own report.
 
 A finding's evidence: only a blocking finding has a proof of its own (`review_findings_check`); a

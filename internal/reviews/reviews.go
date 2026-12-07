@@ -689,21 +689,30 @@ func reviewBody(r review, verdict, checked, unclear string, skipped, notes []str
 	return b.String()
 }
 
-// writeCI quotes the head's check runs one by one: a green head says nothing about which ran.
+// writeCI quotes the head's check runs one by one and calls CI successful only when a run
+// concluded success and none failed or is unfinished: green alone also covers a head whose runs
+// were all skipped or neutral.
 func writeCI(b *strings.Builder, r review) {
 	if len(r.checks) == 0 { // queued before check runs were kept
 		fmt.Fprintf(b, "CI on %s: no result was recorded for this review.\n\n", r.head)
 		return
 	}
 	fmt.Fprintf(b, "CI on %s, each check run when this review was queued:\n\n", r.head)
+	succeeded := false
 	for _, c := range r.checks {
+		succeeded = succeeded || c.Conclusion == "success"
 		result := c.Conclusion
 		if result == "" {
 			result = c.Status
 		}
 		fmt.Fprintf(b, "- %s: %s\n", oneLine(c.Name), result)
 	}
-	b.WriteString("\nA skipped or neutral run is not a pass. The review did not check which of these runs, if any, " +
+	outcome := "CI is not called successful"
+	if succeeded && github.StateOf(r.checks) == github.ChecksSuccess {
+		outcome = "CI succeeded: at least one run concluded success and none failed"
+	}
+	fmt.Fprintf(b, "\n**%s.** ", outcome)
+	b.WriteString("A skipped or neutral run is not a pass. The review did not check which of these runs, if any, " +
 		"ran the skipped tests.\n\n")
 }
 

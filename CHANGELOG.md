@@ -8,7 +8,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 - review: deliver SPEC amendments and their source links through fix-session heartbeats and
   restart prompts; record deliveries and show which preceded each answer in later reviews.
 - review: a posted review names the tests skipped in it, as not passed, with each CI check run
-  on the reviewed commit and its conclusion; `submit_review` takes `skipped`, required (`[]` for none) for a clean verdict
+  on the reviewed commit and its conclusion, calling CI successful only when a run succeeded and
+  none failed; `submit_review` takes `skipped`, required (`[]` for none) for a clean verdict
   on a change of code.
 
 - dispatch: repositories share machine places by a positive `weight` (default 1), with
