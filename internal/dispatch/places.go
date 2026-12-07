@@ -27,7 +27,8 @@ type Places struct {
 	Review map[string]map[string]int // repository -> provider -> review and arbiter sessions
 }
 
-func (p Places) max() int {
+// Machine is the cap on dispatcher sessions in all.
+func (p Places) Machine() int {
 	if p.Max > 0 {
 		return p.Max
 	}
@@ -43,8 +44,10 @@ const sessionRepo = `coalesce(s.repo, (select r.repo from reviews r where r.id =
 // review session): under its cap there, and under the machine's. Every session not confirmed
 // gone holds a place (a process may still run): a review session one of its repository's
 // reviewer places, any other a worker place; a worker session not yet given work counts in
-// every repository. With no provider, it ranks repositories for the next admission.
-func (d *Dispatcher) room(ctx context.Context, tx pgx.Tx, provider string, review bool) ([]string, error) {
+// every repository. only, if set, is the one repository asked about (an admission's); it is a
+// parameter so that a reader never sees an admission in progress. With no provider, it ranks
+// repositories for the next admission.
+func (d *Dispatcher) room(ctx context.Context, tx pgx.Tx, provider, only string, review bool) ([]string, error) {
 	var all int
 	if err := tx.QueryRow(ctx, `select count(*) from sessions where started_by = 'dispatcher' and gone_at is null`).Scan(&all); err != nil {
 		return nil, err
@@ -52,17 +55,10 @@ func (d *Dispatcher) room(ctx context.Context, tx pgx.Tx, provider string, revie
 	if provider == "" {
 		return d.repositoryOrder(ctx, tx, all)
 	}
-	if all >= d.Places.max() {
+	if all >= d.Places.Machine() {
 		return nil, nil
 	}
-	// By provider, not agent: a session of a worker agent since renamed still holds its place.
-	rows, err := tx.Query(ctx, `select `+sessionRepo+` from sessions s
-		 where s.provider = $1 and s.started_by = 'dispatcher' and s.gone_at is null
-		   and (s.review_id is not null) = $2`, provider, review)
-	if err != nil {
-		return nil, err
-	}
-	held, err := pgx.CollectRows(rows, pgx.RowTo[*string])
+	held, err := holders(ctx, tx, provider, review)
 	if err != nil {
 		return nil, err
 	}
@@ -72,21 +68,39 @@ func (d *Dispatcher) room(ctx context.Context, tx pgx.Tx, provider string, revie
 	}
 	var out []string
 	for repo, c := range caps {
-		if d.placeRepo != "" && !strings.EqualFold(repo, d.placeRepo) {
+		if only != "" && !strings.EqualFold(repo, only) {
 			continue
 		}
-		n := 0
-		for _, h := range held {
-			if h == nil || strings.EqualFold(*h, repo) {
-				n++
-			}
-		}
-		if n < c[provider] {
+		if holding(held, repo) < c[provider] {
 			out = append(out, repo)
 		}
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+// holders is the repository of each session holding one of the provider's places (review: a
+// reviewer place). By provider, not agent: a session of a worker agent since renamed still holds
+// its place.
+func holders(ctx context.Context, tx pgx.Tx, provider string, review bool) ([]*string, error) {
+	rows, err := tx.Query(ctx, `select `+sessionRepo+` from sessions s
+		 where s.provider = $1 and s.started_by = 'dispatcher' and s.gone_at is null
+		   and (s.review_id is not null) = $2`, provider, review)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[*string])
+}
+
+// holding counts the places held in repo; a session not yet given work holds one everywhere.
+func holding(held []*string, repo string) int {
+	n := 0
+	for _, h := range held {
+		if h == nil || strings.EqualFold(*h, repo) {
+			n++
+		}
+	}
+	return n
 }
 
 // repositoryOrder is room's machine-wide policy. A repository with no startable
@@ -118,7 +132,7 @@ func (d *Dispatcher) repositoryOrder(ctx context.Context, tx pgx.Tx, all int) ([
 			d.placeWaiting[repo] = now
 		}
 	}
-	if all >= d.Places.max() || len(repos) == 0 {
+	if all >= d.Places.Machine() || len(repos) == 0 {
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `select lower(`+sessionRepo+`) from sessions s
@@ -131,7 +145,7 @@ func (d *Dispatcher) repositoryOrder(ctx context.Context, tx pgx.Tx, all int) ([
 		return nil, err
 	}
 	counts := map[string]int{}
-	capacity := d.Places.max() - all
+	capacity := d.Places.Machine() - all
 	for _, repo := range held {
 		if repo != nil {
 			if _, ok := weights[*repo]; ok {
@@ -183,7 +197,7 @@ func lower(repos []string) []string {
 // roomIn says whether one more session of the provider fits in the repository (review: a
 // review session).
 func (d *Dispatcher) roomIn(ctx context.Context, tx pgx.Tx, provider, repo string, review bool) (bool, error) {
-	repos, err := d.room(ctx, tx, provider, review)
+	repos, err := d.room(ctx, tx, provider, repo, review)
 	return slices.ContainsFunc(repos, func(r string) bool { return strings.EqualFold(r, repo) }), err
 }
 
@@ -200,8 +214,8 @@ func (d *Dispatcher) clearOf(ctx context.Context, tx pgx.Tx, claim string) (bool
 
 // within is claim_next's limit for a new session of the provider: the repositories with room
 // (none: nothing starts), and no issue beside running work its Touches overlap.
-func (d *Dispatcher) within(ctx context.Context, tx pgx.Tx, provider string) (*claims.Within, error) {
-	repos, err := d.room(ctx, tx, provider, false)
+func (d *Dispatcher) within(ctx context.Context, tx pgx.Tx, provider, only string) (*claims.Within, error) {
+	repos, err := d.room(ctx, tx, provider, only, false)
 	if err != nil {
 		return nil, err
 	}

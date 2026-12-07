@@ -14,6 +14,8 @@ export type Snapshot = {
   };
   leader: { name: string; holder: string | null; fence: number; lease_until: string | null; held: boolean };
   providers: Provider[];
+  machine: { sessions: number; max_sessions: number };
+  lanes: Lane[];
   claims: Claim[];
   sessions: Session[];
   outbox: {
@@ -39,6 +41,29 @@ export type Provider = {
   urgent_ok: boolean;
   why: string;
   login: { health: "unknown" | "ok" | "expiring" | "failed"; reason: string; expires_at: string | null; checked_at: string | null } | null;
+};
+
+export type Lane = {
+  repo: string;
+  places: { provider: string; workers: number; workers_max: number; reviewers: number; reviewers_max: number }[];
+  queue: { issue: number; title: string; urgent: boolean; wait: string }[];
+  working: { issue: number; title: string; agent: string; model: string | null; opened_at: string; pull: number | null; paused: boolean }[];
+  review: Pull[];
+  ready: Pull[];
+  landed: { pull: number; title: string; merged_at: string }[];
+};
+
+export type Pull = {
+  issue: number;
+  title: string;
+  pull: number | null;
+  round: number;
+  max_rounds: number;
+  reviewer: string | null;
+  model: string | null;
+  open_findings: number;
+  checks: string;
+  conflict: boolean;
 };
 
 export type Claim = {

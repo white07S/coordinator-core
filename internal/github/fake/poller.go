@@ -143,7 +143,7 @@ func (g *GitHub) pulls(r *http.Request, repo *Repo, path []string, body []byte) 
 
 func pullJSON(is *Issue) map[string]any {
 	return map[string]any{"number": is.Number, "state": is.State, "body": is.Body,
-		"merged_at": is.MergedAt, "updated_at": is.UpdatedAt, "user": map[string]string{"login": is.Author},
+		"merged_at": is.MergedAt, "merge_commit_sha": is.MergeCommit, "updated_at": is.UpdatedAt, "user": map[string]string{"login": is.Author},
 		"base": map[string]string{"ref": is.BaseRef},
 		"head": map[string]any{"ref": is.HeadRef, "sha": is.HeadSHA, "repo": map[string]string{"full_name": is.HeadRepo}}}
 }

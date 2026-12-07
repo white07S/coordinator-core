@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/white07S/coordinator-core/config"
+	"github.com/white07S/coordinator-core/internal/dispatch"
 	"github.com/white07S/coordinator-core/internal/mcpserver"
 	"github.com/white07S/coordinator-core/internal/poller"
 	"github.com/white07S/coordinator-core/internal/status"
@@ -51,11 +52,10 @@ func statusHandler(cfg config.Config, s *store.Store, page fs.FS, theme *status.
 	co := cfg.Coordinator
 	in := status.Inputs{Deployment: co.Deployment, LeaderName: co.Leader.Name, Logins: cfg.AuthPolicy(),
 		DispatcherEnabled: co.Dispatcher.Enabled, PollInterval: or(cfg.Tracker.GitHub.PollInterval.Duration, poller.DefaultInterval)}
-	if co.Budget != nil {
-		p := co.Budget.Policy()
-		p.Logins = cfg.AuthPolicy()
-		in.Budget = &p
-	}
+	claimSvc := newClaims(cfg, s)
+	in.Budget = claimSvc.Budget
+	// Only what the dispatcher's answers need: it runs nothing here.
+	in.Dispatch = &dispatch.Dispatcher{Claims: claimSvc, Workers: dispatchWorkers(cfg), Places: dispatchPlaces(cfg)}
 	return status.Handler(func(r *http.Request) (status.Snapshot, error) {
 		return status.Read(r.Context(), s, in)
 	}, page, theme, log)

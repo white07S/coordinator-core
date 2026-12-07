@@ -36,6 +36,7 @@ type GitHub struct {
 	limit           *primaryLimit
 	nextID          int64
 	readHook        func(*http.Request)
+	beforeRefs      func()
 	readFaultPath   string
 	readFaultStatus int
 	readRedirects   map[string]string
@@ -104,6 +105,7 @@ type Repo struct {
 	BranchSHAs  map[string]string
 	// CheckRuns by commit: each run's status and conclusion ("completed"/"success", "in_progress"/"").
 	CheckRuns map[string][][2]string
+	Commits   map[string]Commit
 }
 
 // Issue is an issue or pull request of the fake.
@@ -125,6 +127,7 @@ type Issue struct {
 	Author         string // a pull request's author (login)
 	Files          []string
 	MergedAt       *time.Time
+	MergeCommit    string
 	Reviews        []Review
 	Comments       []Comment
 	BlockedBy      []int64
@@ -345,7 +348,14 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 
 	g.mu.Lock()
 	hook := g.readHook
+	var before func()
+	if bytes.Contains(body, []byte(`"operationName":"FastForward"`)) {
+		before, g.beforeRefs = g.beforeRefs, nil
+	}
 	g.mu.Unlock()
+	if before != nil {
+		before()
+	}
 	if !write && hook != nil {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		hook(r)
@@ -548,6 +558,10 @@ func (g *GitHub) route(r *http.Request, body []byte, write bool) (int, any) {
 	now := time.Now()
 	q := r.URL.Query()
 	switch {
+	case r.Method == http.MethodGet && len(rest) >= 2 && rest[0] == "compare":
+		return compare(repo, strings.Join(rest[1:], "/"))
+	case (r.Method == http.MethodPut && rest[0] == "pulls") || (r.Method == http.MethodPatch && rest[0] == "git"):
+		return g.land(r, repo, rest, body)
 	case r.Method == http.MethodGet && len(rest) >= 2 && rest[0] == "branches":
 		at, ok := repo.BranchDates[strings.Join(rest[1:], "/")]
 		if !ok {

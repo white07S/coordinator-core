@@ -24,13 +24,17 @@ type Check struct {
 	Name   string `json:"name"`
 	OK     bool   `json:"ok"`
 	Detail string `json:"detail"`
+	Head   string `json:"head,omitempty"` // CheckGreen: the commit the gate was read on
 }
+
+// CheckGreen names the gate's condition on the head's checks.
+const CheckGreen = "checks green"
 
 // Gate is a maintainer's merge gate for a worker's pull request: its checks green
 // on the current head; a posted review of exactly that head by the other provider than the
 // author's, clean or with every blocking finding settled since; every blocking finding of the
-// pull request fixed, dropped (by evidence or the arbiter) or decided by the owner; no changes
-// still requested; and no change under .github/. Layer, scope and secrets are the review's
+// pull request fixed, dropped (by evidence or the arbiter) or decided by the owner; its review
+// loop not stopped; no changes still requested; and no change under .github/. Layer, scope and secrets are the review's
 // checklist. All must hold.
 func Gate(ctx context.Context, s *store.Store, gh GateReads, repo string, pull int) ([]Check, error) {
 	pr, err := gh.GetPull(ctx, github.Repo(repo), pull)
@@ -43,7 +47,7 @@ func Gate(ctx context.Context, s *store.Store, gh GateReads, repo string, pull i
 	if err != nil {
 		return nil, err
 	}
-	out = append(out, Check{Name: "checks green", OK: checks == github.ChecksSuccess, Detail: fmt.Sprintf("%s on %s", checks, short(head))})
+	out = append(out, Check{Name: CheckGreen, Head: head, OK: checks == github.ChecksSuccess, Detail: fmt.Sprintf("%s on %s", checks, short(head))})
 
 	var verdict, author, reviewer, model, session, state string
 	err = s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
@@ -84,6 +88,15 @@ func Gate(ctx context.Context, s *store.Store, gh GateReads, repo string, pull i
 	}
 	out = append(out, Check{Name: "blocking findings", OK: len(open) == 0,
 		Detail: or(strings.Join(open, ", "), "every one fixed, dropped or settled by the owner")})
+
+	var stuck bool
+	if err := s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select exists (select 1 from review_loops where repo = $1 and pull = $2 and stuck_at is not null)`,
+			repo, pull).Scan(&stuck)
+	}); err != nil {
+		return nil, err
+	}
+	out = append(out, Check{Name: "review loop not stopped", OK: !stuck, Detail: map[bool]string{true: "its review loop stopped for the owner", false: "not stopped"}[stuck]})
 
 	var requested bool
 	if err := s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {

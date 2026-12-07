@@ -1,11 +1,14 @@
 package dispatch
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/white07S/coordinator-core/internal/budget"
 )
@@ -324,5 +327,44 @@ func TestRepositoryShareWaitAndEnding(t *testing.T) {
 	starts = w.actions(w.sync(SyncRequest{}), "start")
 	if len(starts) != 1 || starts[0].Payload.Repo != w.repo {
 		t.Fatalf("repository waiting through the full machine lost: %+v", starts)
+	}
+}
+
+// A reader asking for the queue while a round admits sessions sees every repository's places,
+// not only those of the repository being admitted. The places here never fill.
+func TestQueueDuringRound(t *testing.T) {
+	w, other := twoRepos(t, 12)
+	for _, repo := range []string{w.repo, other} {
+		w.d.Places.Repo[repo] = map[string]int{"claude": 100, "codex": 100}
+	}
+	// The package's tests share a schema: hand out this one's starts, or the next test gets them.
+	defer w.sync(SyncRequest{})
+	done := make(chan error, 1)
+	go func() { done <- w.d.Round(context.Background()) }()
+	for {
+		err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+			queue, err := w.d.Queue(ctx, tx)
+			for _, q := range queue {
+				if (q.Repo == w.repo || q.Repo == other) && q.Hold == HoldPlace {
+					t.Errorf("%s#%d: %q with places free", q.Repo, q.Issue, q.Hold)
+				}
+			}
+			return err
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		default:
+			if t.Failed() {
+				<-done
+				return
+			}
+		}
 	}
 }
