@@ -532,8 +532,7 @@ func (d *Dispatcher) reviewsEnded(ctx context.Context) error {
 					 where id = $1::uuid and state = 'running'`, g.id)
 				return err
 			}
-			if _, err := tx.Exec(ctx, `update reviews set state = 'failed', token_hash = null,
-				failed_reason = 'its sessions ended without an answer' where id = $1::uuid and state = 'running'`, g.id); err != nil {
+			if err := reviews.Fail(ctx, tx, g.id); err != nil {
 				return err
 			}
 			if g.kind == "arbiter" {
@@ -590,7 +589,9 @@ func (d *Dispatcher) reviewNotices(ctx context.Context, reviewing bool) ([]notif
 			  from reviews r join claims c on c.id = r.claim_id and c.closed_at is null and c.state = 'review'
 			 where (r.state = 'waiting' and $2 and r.waiting_since < now() - make_interval(secs => $1))
 			    or (r.kind = 'review' and r.state = 'failed' and not exists (select 1 from reviews n where n.kind = 'review'
-			        and n.repo = r.repo and n.pull = r.pull and n.created_at > r.created_at))
+			        and n.repo = r.repo and n.pull = r.pull and n.created_at > r.created_at)
+			        -- a stopped loop has its own notice
+			        and not exists (select 1 from review_loops s where s.repo = r.repo and s.pull = r.pull and s.stuck_at is not null))
 			union all
 			select 'stuck', l.repo, c.issue, l.pull, '', 'stuck', 0, coalesce(l.stuck_reason, '')
 			  from review_loops l join claims c on c.repo = l.repo and c.pull_number = l.pull and c.closed_at is null and c.state = 'review'
@@ -619,10 +620,14 @@ func (d *Dispatcher) reviewNotices(ctx context.Context, reviewing bool) ([]notif
 					Body: "No review was posted for its current head, so the merge gate stays closed. A new push to the pull " +
 						"request queues a new review; or review it by hand."})
 			case "stuck":
+				next := "The comment on the pull request lists the open findings with the answers and the " +
+					"evidence. Decide each with /uphold n, /drop n or /spec <text>, then /review for one more round."
+				if why == reviews.UnprovenTests {
+					next = "No review was posted for the current head. /review reviews it again."
+				}
 				out = append(out, notify.Notice{Incident: fmt.Sprintf("review-stuck-%s-%d", slug, issue), Route: d.Route, Severity: "warning",
 					Title: fmt.Sprintf("The review loop of %s#%d (for #%d) stopped for the owner", repo, pull, issue),
-					Body: "Why: " + why + ". The comment on the pull request lists the open findings with the answers and the " +
-						"evidence. Decide each with /uphold n, /drop n or /spec <text>, then /review for one more round."})
+					Body:  "Why: " + why + ". " + next})
 			}
 		}
 		return rows.Err()

@@ -895,6 +895,23 @@ func TestCleanNeedsTests(t *testing.T) {
 	}
 }
 
+// The refusal for tests not shown lists what counts and says which part was missing.
+func TestUntestedRefusalSaysWhatCounts(t *testing.T) {
+	for checked, missing := range map[string]string{
+		"I read the code.":        "lacks a test command and an outcome line.",
+		"go test ./...: PASS":     "lacks an outcome line.",
+		"the suite says 3 passed": "lacks a test command.",
+	} {
+		err := untested(checked)
+		refused(t, err, checked)
+		for _, want := range []string{missing, forms(testCommands), forms(testOutcomes)} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%q: the refusal lacks %q: %v", checked, want, err)
+			}
+		}
+	}
+}
+
 // A review of a change with database-backed tests that did not run posts them by name as
 // skipped, with CI's result on the reviewed head.
 func TestSkippedTestsArePosted(t *testing.T) {

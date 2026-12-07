@@ -1357,7 +1357,11 @@ breaks a SPEC or RULE line is blocking (the prompt's first SEVERITY rule): a not
 clean verdict on a pull request that changes code (any file but prose, read when the review is
 queued, `reviews.changes_code`, migration 0031) needs the tests run: `checked` must name a test
 command and its outcome, and not say that nothing could run (`reviews.RanTests`), and `skipped`
-must be given (`[]` when no test was skipped). In round 2+ an OPEN
+must be given (`[]` when no test was skipped). The refusal for a missing test run says which part
+was missing and lists the accepted forms. When every session of a review ends with that as its
+last refusal (`sessions.tests_refused`, migration 0047), the failed review also stops the loop
+(`review:stuck`, one comment, the stuck notice in place of the failed one); `/review` sets the
+review aside and the same head is reviewed again, with no round added. In round 2+ an OPEN
 finding the reviewer lists by its id stays open, one it does not list is closed as fixed, a new
 blocking finding on a file outside the delta needs a reproducer, and a finding whose fingerprint
 (file, rule or proof, claim, as lower-case words) matches a SETTLED one is refused. Only then does
