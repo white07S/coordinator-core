@@ -62,6 +62,13 @@ both. Only the first line under the last "Blocked by" heading is read; a blocker
 neither mirrors nor has seen closed counts as open, and an issue naming itself in its text is
 ignored. Write "none" when nothing blocks it.
 
+**A blocker the coordinator cannot see.** An issue blocked by an issue in a repository the
+coordinator does not watch, named only in its text, stays blocked until a person removes the line
+or the repository is added. It is never unblocked on a guess. To free it, once you know the blocker
+is done, take it out of the "Blocked by" line (write "none" if it was the only one) and remove the
+`blocked` label if the issue has it. A GitHub "Blocked by" link, unlike the text, carries the
+blocker's state, so a linked blocker is seen closing.
+
 ## Backlog and Todo
 
 **Backlog** is "not approved yet": nothing there is handed out. **Todo** is "agents may take
