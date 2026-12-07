@@ -84,6 +84,8 @@ func (d *Dispatcher) reviewCandidates(ctx context.Context) ([]reviewCand, error)
 			 where c.closed_at is null and c.state = 'review' and c.pull_number is not null
 			   and not c.changes_requested and c.fix_base_sha is null and c.agent = any($1)
 			   and l.stuck_at is null
+			   -- the owner's /review asked for a fix: its round ends first
+			   and not coalesce(l.review_current and l.requested_at is not null, false)
 			   and not exists (select 1 from reviews v where v.kind = 'verify' and v.repo = c.repo and v.pull = c.pull_number
 			                     and v.state in ('waiting', 'running'))
 			   and not exists (select 1 from review_findings f where f.repo = c.repo and f.pull = c.pull_number
@@ -141,8 +143,8 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 		// A worker's: by the machine user, or opened by a maintainer for a handed-off claim (the
 		// pull request was paired with the claim by its branch).
 		worker := strings.EqualFold(pr.User.Login, d.WorkerLogin) || c.handoff
-		again := c.current && pr.Head.SHA == c.lastHead
-		if pr.State != "open" || !worker || pr.Head.SHA == "" || (pr.Head.SHA == c.lastHead && !again) {
+		unchanged := c.current && pr.Head.SHA == c.lastHead
+		if pr.State != "open" || !worker || pr.Head.SHA == "" || (pr.Head.SHA == c.lastHead && !unchanged) {
 			continue // not a worker's, no longer open, or its head was reviewed
 		}
 		var known, clean bool
@@ -159,6 +161,8 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 			errs = append(errs, err)
 			continue
 		}
+		// After the owner's /review a head with an earlier review (a failed one) is reviewed too.
+		again := unchanged || (c.current && known)
 		if known && !again {
 			continue
 		}
@@ -198,7 +202,7 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 		code := reviews.ChangesCode(files)
 		var delta []byte
 		switch {
-		case again:
+		case unchanged:
 			delta = []byte("[]")
 		case c.lastHead != "": // round 2+: what changed since the last reviewed head
 			files, err := d.GitHub.CompareFiles(ctx, github.Repo(c.repo), c.lastHead, pr.Head.SHA)

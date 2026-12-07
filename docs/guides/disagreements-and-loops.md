@@ -122,7 +122,7 @@ When the loop stops:
 | `/uphold 3` | F3 stands until it is fixed. Final for this pull request. |
 | `/drop 3` | F3 is dropped and never raised again. Final, also over an earlier `upheld`. |
 | `/spec <text>` | Amends the issue for this pull request: every later SPEC, for the reviewer and the arbiter, carries the text, wherever you wrote it. Findings waiting for you are open again with their dispute ended: the worker fixes them, or disputes them against the amended spec. |
-| `/review` | Only on a stopped loop: lifts the stop, removes `review:stuck` and allows one more round. If a fix is owed (an open blocking finding the worker has not answered, or one upheld since its answer), the worker is asked for a new head, which that round reviews. Otherwise the round reviews the current head, or a newer one if pushed, once its checks are green. |
+| `/review` | Only on a stopped loop: lifts the stop, removes `review:stuck` and allows one more round. The round reviews the current head, or a newer one if pushed, once its checks are green; it never waits for a new commit. If a fix is owed (an open blocking finding the worker has not answered, or one upheld since its answer), the worker is asked for it first and the round follows the end of that fix round, pushed or not. |
 
 An amendment recorded while the fix session runs reaches its next heartbeat. Amendments
 recorded before a restart are included in that restart's prompt. Heartbeats repeat all amendments

@@ -971,3 +971,82 @@ func TestGateRecorded(t *testing.T) {
 		t.Fatal("no merge gate recorded")
 	}
 }
+
+// /review on a stopped loop never waits for a new commit. With a finding unanswered the worker
+// gets a fix round, and the head is reviewed once it ends, pushed or not. With every finding
+// answered the head is reviewed right away, whatever an earlier fix round left behind.
+func TestReviewCommandNeverWaitsForAPush(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		answered, pushes bool
+	}{{"unanswered, nothing pushed", false, false}, {"unanswered, pushed without an answer", false, true},
+		{"answered", true, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, claim := reviewWorld(t)
+			ctx := context.Background()
+			var branch string
+			w.one(`select branch from claims where id = $1::uuid`, []any{&branch}, claim)
+			w.pulls.heads[branch] = sha("1")
+			var rid string
+			w.one(`insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, verdict)
+				values ($1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 'posted', 'changes') returning id::text`, []any{&rid}, w.repo, claim, sha("1"))
+			w.exec(`insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, fingerprint)
+				values ($1, 31, 1, $2::uuid, 1, 'blocking', 'b.go', 'x', 'rule', 'r', 'fp')`, w.repo, rid)
+			w.exec(`insert into review_loops (repo, pull, rounds, last_head, stuck_at, stuck_reason)
+				values ($1, 31, 1, $2, now(), 'no progress')`, w.repo, sha("1"))
+			if tc.answered { // an earlier fix round was abandoned and left its request on
+				w.exec(`update review_findings set answer = 'fixed', answer_commit = 'abcdef1', answered_at = now() where repo = $1`, w.repo)
+				w.exec(`update claims set changes_requested = true, fix_abandoned_at = now() where id = $1::uuid`, claim)
+			}
+			w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+			deliver, labelled := w.github(30, "changes-requested")
+			if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := reviews.Owner(ctx, tx, w.repo, 31, "review", "", "")
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			queued := func() (n int) {
+				w.one(`select count(*) from reviews where repo = $1 and kind = 'review' and round = 2`, []any{&n}, w.repo)
+				return n
+			}
+			if !tc.answered {
+				// Not before the fix round, even while the claim does not show the label yet.
+				w.d.reviewChecked = nil
+				if err := w.d.queueReviews(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if queued() != 0 {
+					t.Fatal("reviewed before the fix round")
+				}
+				deliver()
+				w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim) // the mirror
+				w.round()
+				starts := w.workStarts(w.sync(SyncRequest{}))
+				if len(starts) != 1 {
+					t.Fatalf("fix rounds %+v", starts)
+				}
+				w.sync(SyncRequest{Done: []DoneReport{{ID: starts[0].ID, OK: true}}})
+				if tc.pushes {
+					w.pulls.heads[branch], w.pulls.pr.Head.SHA, w.pulls.delta = sha("2"), sha("2"), []string{"b.go"}
+				}
+				w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: starts[0].SessionID, Alive: false}}})
+			}
+			w.d.reviewChecked = nil
+			w.round()
+			w.round()
+			deliver()
+			head := sha("1")
+			if tc.pushes {
+				head = sha("2")
+			}
+			var got string
+			w.one(`select head_sha from reviews where repo = $1 and kind = 'review' and round = 2`, []any{&got}, w.repo)
+			var requested bool
+			w.one(`select changes_requested from claims where id = $1::uuid`, []any{&requested}, claim)
+			if queued() != 1 || got != head || requested || labelled() {
+				t.Fatalf("queued %d on %s, requested %v, labelled %v", queued(), got, requested, labelled())
+			}
+		})
+	}
+}

@@ -1433,10 +1433,12 @@ finding. Once the last has answered, the detectors run and what follows happens 
 the verdicts). A verification that ends without a verdict stops the loop for the owner. No round
 is queued and no worker is resumed meanwhile.
 
-*One more round.* `/review` asks the worker for a new head (`changes-requested`) when a fix is
-owed: an open blocking finding it has not answered, or one upheld since it answered. Otherwise no
-push may ever come, so the round reviews the head as it is, or a newer one if pushed
-(`review_loops.review_current`).
+*One more round.* No push may ever come, so `/review` never waits for one: its round reviews the
+head as it is, or a newer one if pushed (`review_loops.review_current`), once its checks are
+green. When a fix is owed (an open blocking finding the worker has not answered, or one upheld
+since it answered), the worker is asked first (`changes-requested`) and the round follows the end
+of that fix round, whatever it pushed; an unsuccessful one has its request dropped. When none is
+owed, a request left over from an earlier round is dropped at once.
 
 *Reviewing again* (`coordinator review-again <repo> <pull> [all]`, on the owner's word: new rules, a
 stronger model, a review that failed). A failed review is set aside and its head reviewed again.

@@ -252,7 +252,8 @@ const unanswered = `exists (select 1 from review_findings u where u.repo = claim
 // branch's head is a commit made after that session started. A changes round is judged only when
 // its session is gone, as until then a push can be undone and a dispute overruled; it succeeds,
 // and `changes-requested` is removed, with such a head and every blocking finding answered. A
-// round whose session is gone without success is abandoned. Runs with the dispatcher off too.
+// round whose session is gone without success is abandoned (after the owner's /review its request
+// is dropped too, and the head is reviewed as it is). Runs with the dispatcher off too.
 func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 	type fix struct {
 		claim, session, repo, branch, base, reason string
@@ -300,6 +301,11 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 				if err := outbox.Enqueue(ctx, tx, outbox.Write{Repo: f.repo, Issue: *pull,
 					Key:     fmt.Sprintf("merge-base:%s#%d:%s:failed", f.repo, *pull, f.base),
 					Payload: outbox.Comment{Body: "The merge-of-base round ended without an updated head. It will not be retried automatically on this head; landing remains blocked."}}); err != nil {
+					return err
+				}
+			}
+			if f.reason == "changes" {
+				if err := reviews.FixRoundAbandoned(ctx, tx, f.repo, *pull); err != nil {
 					return err
 				}
 			}

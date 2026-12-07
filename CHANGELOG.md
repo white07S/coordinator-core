@@ -8,7 +8,7 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 Upgrading: run `coordinator migrate` before starting this version (migration 0048).
 
 - review: a finding answered fixed and quoted again is checked on its own before it can stop the
-  loop; `/review` with no fix owed reviews the current head instead of waiting for a new one;
+  loop; `/review` on a stopped loop never waits for a new commit (an owed fix round comes first);
   `review-again` no longer reopens findings an earlier round closed as fixed; the `review-stuck`
   notice lists the open findings.
 
