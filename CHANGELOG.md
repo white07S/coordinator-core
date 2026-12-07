@@ -5,6 +5,9 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- landing: update clean pull requests behind their base through a merge and an independent
+  delta review before fast-forward landing; merge-only reviews preserve the review-round budget.
+
 - review: deliver SPEC amendments and their source links through fix-session heartbeats and
   restart prompts; record deliveries and show which preceded each answer in later reviews.
 

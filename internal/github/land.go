@@ -15,9 +15,10 @@ type Signature struct {
 	Email string `json:"email"`
 }
 
-// Commit is a commit's id and who made it.
+// Commit is a commit's id, ordered parents, and who made it.
 type Commit struct {
 	SHA               string
+	Parents           []string
 	Author, Committer Signature
 }
 
@@ -47,7 +48,10 @@ func (c *Client) Compare(ctx context.Context, repo Repo, base, head string) (Com
 			Status  string `json:"status"`
 			Total   int    `json:"total_commits"`
 			Commits []struct {
-				SHA    string `json:"sha"`
+				SHA     string `json:"sha"`
+				Parents []struct {
+					SHA string `json:"sha"`
+				} `json:"parents"`
 				Commit struct {
 					Author    Signature `json:"author"`
 					Committer Signature `json:"committer"`
@@ -59,7 +63,11 @@ func (c *Client) Compare(ctx context.Context, repo Repo, base, head string) (Com
 		}
 		out.Status, out.Total = page.Status, page.Total
 		for _, x := range page.Commits {
-			out.Commits = append(out.Commits, Commit{SHA: x.SHA, Author: x.Commit.Author, Committer: x.Commit.Committer})
+			commit := Commit{SHA: x.SHA, Author: x.Commit.Author, Committer: x.Commit.Committer}
+			for _, p := range x.Parents {
+				commit.Parents = append(commit.Parents, p.SHA)
+			}
+			out.Commits = append(out.Commits, commit)
 		}
 		return true, nil
 	})

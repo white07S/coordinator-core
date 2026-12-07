@@ -382,6 +382,17 @@ func Owner(ctx context.Context, tx pgx.Tx, repo string, pull int, command, arg, 
 			return "", err
 		}
 		if tag.RowsAffected() == 0 {
+			var head string
+			if err := tx.QueryRow(ctx, `select coalesce((select last_head from review_loops where repo = $1 and pull = $2), '')`, repo, pull).Scan(&head); err != nil {
+				return "", err
+			}
+			clean, err := CleanHead(ctx, tx, repo, pull, head, "")
+			if err != nil {
+				return "", err
+			}
+			if clean {
+				return fmt.Sprintf("`/review`: the dispatcher checks #%d for a new merge-of-base head and queues a merge-only review once CI passes, without spending a round.", pull), nil
+			}
 			return fmt.Sprintf("`/review`: the review loop of #%d is not stopped; nothing to do.", pull), nil
 		}
 		if err := outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: pull, Payload: outbox.Label{Name: StuckLabel, Present: false}}); err != nil {

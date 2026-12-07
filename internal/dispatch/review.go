@@ -61,8 +61,8 @@ func scanCandidate(row pgx.Row) (candidate, error) {
 func (d *Dispatcher) resumeOne(ctx context.Context, provider string, w Worker, repo string) (bool, error) {
 	var cands []candidate
 	err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
-		// Changes requested first; then conflicts; then failed checks.
-		for _, q := range []struct{ sql, reason string }{{resumable, "changes"}, {conflicted, "conflict"}, {checksRed, "checks"}} {
+		// Changes requested first; then conflicts, failed checks and landing updates.
+		for _, q := range []struct{ sql, reason string }{{resumable, "changes"}, {conflicted, "conflict"}, {checksRed, "checks"}, {mergePending, "merge"}} {
 			rows, err := tx.Query(ctx, q.sql+` and ($3 = '' or lower(c.repo) = lower($3)) order by c.last_activity_at limit 20`, w.Agent, outbox.KindLabel, repo)
 			if err != nil {
 				return err
@@ -162,7 +162,7 @@ func (d *Dispatcher) resume(ctx context.Context, provider string, w Worker, c ca
 		s := string(b)
 		failures = &s
 	}
-	query := map[string]string{"changes": resumable, "conflict": conflicted, "checks": checksRed}[c.reason]
+	query := map[string]string{"changes": resumable, "conflict": conflicted, "checks": checksRed, "merge": mergePending}[c.reason]
 	started := false
 	err = d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// Still a candidate, under the claim's lock (the claim, then the session).
@@ -174,6 +174,12 @@ func (d *Dispatcher) resume(ctx context.Context, provider string, w Worker, c ca
 			return nil
 		} else if err != nil {
 			return err
+		}
+		if c.reason == "merge" {
+			var same bool
+			if err := tx.QueryRow(ctx, `select merge_requested_head = $2 from claims where id = $1::uuid`, c.claim, head.SHA).Scan(&same); err != nil || !same {
+				return err
+			}
 		}
 		if c.reason == "checks" { // red on the head just read, not an older one
 			var same bool
@@ -207,6 +213,7 @@ func (d *Dispatcher) resume(ctx context.Context, provider string, w Worker, c ca
 		// A changes round restarts the changes rounds' record; a conflict round keeps its own
 		// (conflict_round_ended_at), so neither hides the other's work.
 		if _, err := tx.Exec(ctx, `update claims set session_id = $2::uuid, fix_base_sha = $3, fix_reason = $4,
+			merge_attempted_head = case when $4 in ('merge', 'conflict') then merge_requested_head else merge_attempted_head end,
 			fix_pushed_at = case when $4 = 'changes' then null else fix_pushed_at end,
 			fix_abandoned_at = case when $4 = 'changes' then null else fix_abandoned_at end,
 			checks_rounds = checks_rounds + case when $4 = 'checks' then 1 else 0 end,
@@ -265,7 +272,7 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 		return d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var pull *int
 			err := tx.QueryRow(ctx, `update claims set fix_base_sha = null, fix_reason = null, fix_tokens_from = null,
-				fix_abandoned_at = case when $3 in ('conflict', 'checks') then fix_abandoned_at else now() end,
+				fix_abandoned_at = case when $3 in ('conflict', 'checks', 'merge') then fix_abandoned_at else now() end,
 				conflict_round_ended_at = case when $3 = 'conflict' then now() else conflict_round_ended_at end,
 				-- a checks round whose session never started is not a round: its count is given back and
 				-- its end not recorded, so the same red may start one again
@@ -277,6 +284,13 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 			}
 			if err != nil {
 				return err
+			}
+			if f.reason == "merge" {
+				if err := outbox.Enqueue(ctx, tx, outbox.Write{Repo: f.repo, Issue: *pull,
+					Key:     fmt.Sprintf("merge-base:%s#%d:%s:failed", f.repo, *pull, f.base),
+					Payload: outbox.Comment{Body: "The merge-of-base round ended without an updated head. It will not be retried automatically on this head; landing remains blocked."}}); err != nil {
+					return err
+				}
 			}
 			// Decisions on the review's findings that came while the worker was fixing.
 			return reviews.Reconcile(ctx, tx, f.repo, *pull, false) // never resumes: that would loop
@@ -302,7 +316,7 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 			}
 			continue
 		}
-		if f.reason == "conflict" || f.reason == "checks" {
+		if f.reason == "conflict" || f.reason == "checks" || f.reason == "merge" {
 			// Pushed: GitHub is asked again at once. Clean clears conflict_at; still conflicting keeps
 			// it (older than this push), so no new round starts and the notice says so. The checks
 			// are read again on the new head, where red is new evidence (a new round, within the

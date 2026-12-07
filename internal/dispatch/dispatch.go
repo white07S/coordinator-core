@@ -90,6 +90,7 @@ func (d *Dispatcher) rules(repo string) Rules {
 // review stage a pull request, a commit's checks and an issue's comments.
 type GitHubReads interface {
 	GetPull(ctx context.Context, repo github.Repo, number int) (github.Pull, error)
+	Compare(ctx context.Context, repo github.Repo, base, head string) (github.Comparison, error)
 	CompareFiles(ctx context.Context, repo github.Repo, base, head string) ([]string, error)
 	PullFiles(ctx context.Context, repo github.Repo, pr int) ([]string, error)
 	CheckState(ctx context.Context, repo github.Repo, sha string) (github.Checks, error)
@@ -594,8 +595,8 @@ func (d *Dispatcher) queueStart(ctx context.Context, tx pgx.Tx, sid string, revi
 	p.Worktree = fmt.Sprintf("%s-%d", p.Repo[strings.LastIndex(p.Repo, "/")+1:], p.Issue)
 	p.Remote = fmt.Sprintf("%s#%d", p.Repo[strings.LastIndex(p.Repo, "/")+1:], p.Issue)
 	switch {
-	case state == "review" && pull != nil && reason == "conflict":
-		p.Prompt = ConflictPrompt(p, d.rules(p.Repo), *pull)
+	case state == "review" && pull != nil && (reason == "conflict" || reason == "merge"):
+		p.Prompt = mergeBasePrompt(p, d.rules(p.Repo), *pull, reason == "conflict")
 	case state == "review" && pull != nil && reason == "checks":
 		p.Prompt = ChecksPrompt(p, d.rules(p.Repo), *pull, failures)
 	case state == "review" && pull != nil:

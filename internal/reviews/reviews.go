@@ -116,7 +116,7 @@ func RanTests(checked string) bool {
 type review struct {
 	id, repo, head, author, reviewer, model, session, state, spec, body, lastHead string
 	pull, issue, round                                                            int
-	answered, code                                                                bool
+	answered, code, mergeOnly                                                     bool
 	delta                                                                         []string
 }
 
@@ -125,10 +125,10 @@ func loadReview(ctx context.Context, tx pgx.Tx, id string) (review, error) {
 	var delta []byte
 	err := tx.QueryRow(ctx, `select id::text, repo, pull, issue, head_sha, author_provider, reviewer_provider, coalesce(model, ''),
 		       coalesce(session_id::text, ''), state, spec, pr_body, round, coalesce(last_head, ''), delta_files, answered_at is not null,
-		       changes_code
+		       changes_code, merge_only
 		  from reviews where id = $1::uuid and kind = 'review' for update`, id).
 		Scan(&r.id, &r.repo, &r.pull, &r.issue, &r.head, &r.author, &r.reviewer, &r.model, &r.session, &r.state, &r.spec, &r.body,
-			&r.round, &r.lastHead, &delta, &r.answered, &r.code)
+			&r.round, &r.lastHead, &delta, &r.answered, &r.code, &r.mergeOnly)
 	if err == nil && delta != nil {
 		err = json.Unmarshal(delta, &r.delta)
 	}
@@ -137,20 +137,20 @@ func loadReview(ctx context.Context, tx pgx.Tx, id string) (review, error) {
 
 // stored is a finding of the pull request as stored.
 type stored struct {
-	id, severity, file, claim, state, answer, decision, fingerprint string
-	n, line, round                                                  int
+	id, reviewID, severity, file, claim, state, answer, decision, fingerprint string
+	n, line, round                                                            int
 }
 
 func findings(ctx context.Context, tx pgx.Tx, repo string, pull int) ([]stored, error) {
 	rows, err := tx.Query(ctx, `select id::text, n, severity, file, coalesce(line, 0), claim, state, coalesce(answer, ''),
-		       coalesce(decision, ''), fingerprint, round
+		       coalesce(decision, ''), fingerprint, round, review_id::text
 		  from review_findings where repo = $1 and pull = $2 order by n for update`, repo, pull)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (stored, error) {
 		var f stored
-		return f, r.Scan(&f.id, &f.n, &f.severity, &f.file, &f.line, &f.claim, &f.state, &f.answer, &f.decision, &f.fingerprint, &f.round)
+		return f, r.Scan(&f.id, &f.n, &f.severity, &f.file, &f.line, &f.claim, &f.state, &f.answer, &f.decision, &f.fingerprint, &f.round, &f.reviewID)
 	})
 }
 
@@ -311,7 +311,7 @@ func check(r review, in Submission, all []stored) (checked, error) {
 			if err := checkProof(f, r); err != nil {
 				return c, fmt.Errorf("%w: %s: %v", ErrRefused, pos, err)
 			}
-			if r.round > 1 && !slices.Contains(r.delta, f.File) && f.Proof.Kind != "reproducer" {
+			if (r.round > 1 || r.mergeOnly) && !slices.Contains(r.delta, f.File) && f.Proof.Kind != "reproducer" {
 				return c, fmt.Errorf("%w: %s: %s did not change since the last reviewed commit; a new blocking finding on unchanged code needs a reproducer", ErrRefused, pos, f.File)
 			}
 		}
@@ -403,7 +403,7 @@ func apply(ctx context.Context, tx pgx.Tx, r review, in Submission) ([]string, e
 		next = max(next, f.n)
 	}
 	for _, f := range c.fresh {
-		if f.Severity == "blocking" && f.Line > 0 {
+		if !r.mergeOnly && f.Severity == "blocking" && f.Line > 0 {
 			for _, old := range all {
 				if old.state == "fixed" && old.line > 0 && old.file == f.File && abs(old.line-f.Line) <= 5 {
 					trips = append(trips, fmt.Sprintf("oscillation: a new finding at %s:%d is where F%d was fixed", f.File, f.Line, old.n))
@@ -562,9 +562,13 @@ func post(ctx context.Context, tx pgx.Tx, reviewID string, public func(repo stri
 		return err
 	}
 	var rounds, maxRounds int
-	if err := tx.QueryRow(ctx, `insert into review_loops (repo, pull, rounds, last_head) values ($1, $2, 1, $3)
-		on conflict (repo, pull) do update set rounds = review_loops.rounds + 1, last_head = excluded.last_head
-		returning rounds, max_rounds`, r.repo, r.pull, r.head).Scan(&rounds, &maxRounds); err != nil {
+	spent := 1
+	if r.mergeOnly {
+		spent = 0
+	}
+	if err := tx.QueryRow(ctx, `insert into review_loops (repo, pull, rounds, last_head) values ($1, $2, $4, $3)
+		on conflict (repo, pull) do update set rounds = review_loops.rounds + excluded.rounds, last_head = excluded.last_head
+		returning rounds, max_rounds`, r.repo, r.pull, r.head, spent).Scan(&rounds, &maxRounds); err != nil {
 		return err
 	}
 	if verdict == "changes" && rounds >= maxRounds && trips == "" {
@@ -629,7 +633,11 @@ func reviewBody(r review, verdict, checked, unclear string, notes []string, all 
 	if trips != "" {
 		head = "**Stopped for the owner**: " + trips + ". No further automatic rounds."
 	}
-	fmt.Fprintf(&b, "## Independent review, round %d, of %s\n\n%s\n\n", r.round, r.head, head)
+	if r.mergeOnly {
+		fmt.Fprintf(&b, "## Independent merge-only review of %s\n\nChanges since `%s`; no review round consumed.\n\n%s\n\n", r.head, r.lastHead, head)
+	} else {
+		fmt.Fprintf(&b, "## Independent review, round %d, of %s\n\n%s\n\n", r.round, r.head, head)
+	}
 	if public {
 		// Who reviewed (provider, model, session) stays in the coordinator's records.
 		b.WriteString("Read-only, from the issue's spec and the diff only.\n\n")
@@ -642,7 +650,7 @@ func reviewBody(r review, verdict, checked, unclear string, notes []string, all 
 		switch {
 		case f.open():
 			open = append(open, f)
-		case f.severity == "note" && f.round == r.round:
+		case f.severity == "note" && f.reviewID == r.id:
 			newNotes = append(newNotes, f)
 		}
 	}

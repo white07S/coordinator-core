@@ -130,14 +130,23 @@ func FixPrompt(p Payload, rules Rules, pull int, review []github.Feedback) strin
 // ConflictPrompt is the first message of a session that resolves its pull request's conflicts
 // with the base after another merge.
 func ConflictPrompt(p Payload, rules Rules, pull int) string {
+	return mergeBasePrompt(p, rules, pull, true)
+}
+
+// mergeBasePrompt keeps conflict resolution and landing updates on the same merge workflow.
+func mergeBasePrompt(p Payload, rules Rules, pull int, conflict bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are %s, restarted by the coordinator for %s#%d", p.Agent, p.Repo, p.Issue)
 	if p.Title != "" {
 		fmt.Fprintf(&b, " (%q)", p.Title)
 	}
-	fmt.Fprintf(&b, ": your pull request #%d now conflicts with its base branch, after another pull request was "+
+	why := "is behind its base branch"
+	if conflict {
+		why = "now conflicts with its base branch"
+	}
+	fmt.Fprintf(&b, ": your pull request #%d %s, after another pull request was "+
 		"merged. Your working directory is its worktree, on the branch %s, as you left it; do not make another.\n\n",
-		pull, p.Branch)
+		pull, why, p.Branch)
 	b.WriteString(publicBlock(p, rules))
 	b.WriteString(workAs(rules.Work, ":"))
 	fmt.Fprintf(&b, "1. Find the pull request's base branch (`gh pr view %d --repo %s --json baseRefName`), then fetch "+
