@@ -5,6 +5,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.2.1
+
 Upgrading: run `coordinator migrate` before starting this version (migrations 0046 and 0047).
 
 - claims: a Status or owner label changed by a bot, an app or a board workflow no longer
