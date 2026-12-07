@@ -44,8 +44,10 @@ const sessionRepo = `coalesce(s.repo, (select r.repo from reviews r where r.id =
 // review session): under its cap there, and under the machine's. Every session not confirmed
 // gone holds a place (a process may still run): a review session one of its repository's
 // reviewer places, any other a worker place; a worker session not yet given work counts in
-// every repository. With no provider, it ranks repositories for the next admission.
-func (d *Dispatcher) room(ctx context.Context, tx pgx.Tx, provider string, review bool) ([]string, error) {
+// every repository. only, if set, is the one repository asked about (an admission's); it is a
+// parameter so that a reader never sees an admission in progress. With no provider, it ranks
+// repositories for the next admission.
+func (d *Dispatcher) room(ctx context.Context, tx pgx.Tx, provider, only string, review bool) ([]string, error) {
 	var all int
 	if err := tx.QueryRow(ctx, `select count(*) from sessions where started_by = 'dispatcher' and gone_at is null`).Scan(&all); err != nil {
 		return nil, err
@@ -66,7 +68,7 @@ func (d *Dispatcher) room(ctx context.Context, tx pgx.Tx, provider string, revie
 	}
 	var out []string
 	for repo, c := range caps {
-		if d.placeRepo != "" && !strings.EqualFold(repo, d.placeRepo) {
+		if only != "" && !strings.EqualFold(repo, only) {
 			continue
 		}
 		if holding(held, repo) < c[provider] {
@@ -195,7 +197,7 @@ func lower(repos []string) []string {
 // roomIn says whether one more session of the provider fits in the repository (review: a
 // review session).
 func (d *Dispatcher) roomIn(ctx context.Context, tx pgx.Tx, provider, repo string, review bool) (bool, error) {
-	repos, err := d.room(ctx, tx, provider, review)
+	repos, err := d.room(ctx, tx, provider, repo, review)
 	return slices.ContainsFunc(repos, func(r string) bool { return strings.EqualFold(r, repo) }), err
 }
 
@@ -212,8 +214,8 @@ func (d *Dispatcher) clearOf(ctx context.Context, tx pgx.Tx, claim string) (bool
 
 // within is claim_next's limit for a new session of the provider: the repositories with room
 // (none: nothing starts), and no issue beside running work its Touches overlap.
-func (d *Dispatcher) within(ctx context.Context, tx pgx.Tx, provider string) (*claims.Within, error) {
-	repos, err := d.room(ctx, tx, provider, false)
+func (d *Dispatcher) within(ctx context.Context, tx pgx.Tx, provider, only string) (*claims.Within, error) {
+	repos, err := d.room(ctx, tx, provider, only, false)
 	if err != nil {
 		return nil, err
 	}

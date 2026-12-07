@@ -42,7 +42,7 @@ func (d *Dispatcher) pauseForUrgent(ctx context.Context, provider string, w Work
 	held := false
 	err := d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// Urgent work the agent could start where it has a place: it gets that place as it is.
-		within, err := d.within(ctx, tx, provider)
+		within, err := d.within(ctx, tx, provider, "")
 		if err != nil {
 			return err
 		}
@@ -155,12 +155,12 @@ func (d *Dispatcher) pauseForUrgent(ctx context.Context, provider string, w Work
 // resumePaused gives one paused claim of the agent a new session, when its old session is gone,
 // there is room and routine budget (the caller resumes only while no urgent work waits). Resumed
 // reports whether it did.
-func (d *Dispatcher) resumePaused(ctx context.Context, provider string, w Worker) (bool, error) {
+func (d *Dispatcher) resumePaused(ctx context.Context, provider string, w Worker, repo string) (bool, error) {
 	resumed := false
 	err := d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// A paused claim whose session is gone, of an issue still in the write scope (one taken
 		// out of it waits, its lease kept, for the owner's /release or the scope).
-		rooms, err := d.room(ctx, tx, provider, false)
+		rooms, err := d.room(ctx, tx, provider, repo, false)
 		if err != nil {
 			return err
 		}

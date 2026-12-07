@@ -310,13 +310,13 @@ type waitingReview struct {
 
 // startReview starts one waiting review or arbitration of this provider, if it has budget and a
 // free place. Never one by the author's own provider: without the other, it waits.
-func (d *Dispatcher) startReview(ctx context.Context, provider string, w Worker) (bool, error) {
+func (d *Dispatcher) startReview(ctx context.Context, provider string, w Worker, repo string) (bool, error) {
 	var r waitingReview
 	err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		// The first that may start: a review waits while its pull request is busy (a fix or
 		// conflict round under way or asked for, a dispute open), and does not hold up the others;
 		// nor does one in a repository with no place for the provider.
-		rooms, err := d.room(ctx, tx, provider, true)
+		rooms, err := d.room(ctx, tx, provider, repo, true)
 		if err != nil {
 			return err
 		}

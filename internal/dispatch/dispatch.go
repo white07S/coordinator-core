@@ -135,7 +135,6 @@ type Dispatcher struct {
 
 	// Admission state belongs to the single Round goroutine. Each attempt is restricted
 	// to one repository; an unsuccessful repository lends its share for this round.
-	placeRepo    string
 	placeSkipped map[string]bool
 	placeWaiting map[string]time.Time
 	placeCredit  map[string]float64
@@ -429,7 +428,7 @@ func (d *Dispatcher) startAll(ctx context.Context, work bool) (paused []string, 
 		urgent[p] = waiting
 	}
 	d.placeSkipped = map[string]bool{}
-	defer func() { d.placeRepo, d.placeSkipped = "", nil }()
+	defer func() { d.placeSkipped = nil }()
 	if d.placeWaiting == nil {
 		d.placeWaiting = map[string]time.Time{}
 	}
@@ -439,20 +438,20 @@ func (d *Dispatcher) startAll(ctx context.Context, work bool) (paused []string, 
 	for {
 		var repos []string
 		err := d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-			repos, err = d.room(ctx, tx, "", false)
+			repos, err = d.room(ctx, tx, "", "", false)
 			return err
 		})
 		if err != nil || len(repos) == 0 {
 			errs = append(errs, err)
 			break
 		}
-		d.placeRepo = repos[0]
+		repo := repos[0]
 		started := false
 		for _, p := range providers {
 			if slices.Contains(paused, p) {
 				continue
 			}
-			started, err = d.startInRepository(ctx, p, d.Workers[p], work, urgent[p])
+			started, err = d.startInRepository(ctx, p, d.Workers[p], repo, work, urgent[p])
 			if err != nil {
 				errs = append(errs, err)
 			}
@@ -461,21 +460,20 @@ func (d *Dispatcher) startAll(ctx context.Context, work bool) (paused []string, 
 			}
 		}
 		if started {
-			d.placeWaiting[d.placeRepo] = time.Now()
+			d.placeWaiting[repo] = time.Now()
 			// Carry unserved fractions forward so whole-place rounding does not
 			// repeatedly favor the same repository.
 			for repo, share := range d.placeShare {
 				d.placeCredit[repo] += share
 			}
 			if len(d.placeShare) > 0 {
-				d.placeCredit[d.placeRepo]--
+				d.placeCredit[repo]--
 			}
 		} else {
-			d.placeSkipped[d.placeRepo] = true
-			delete(d.placeWaiting, d.placeRepo)
-			delete(d.placeCredit, d.placeRepo)
+			d.placeSkipped[repo] = true
+			delete(d.placeWaiting, repo)
+			delete(d.placeCredit, repo)
 		}
-		d.placeRepo = ""
 	}
 	return paused, errors.Join(errs...)
 }
@@ -494,9 +492,9 @@ func pausedAfterFailure(ctx context.Context, tx pgx.Tx, agent string) (paused bo
 }
 
 // startInRepository tries the existing work priorities for one admission. All paths
-// ask room, which restricts them to the repository selected by the place policy.
-func (d *Dispatcher) startInRepository(ctx context.Context, provider string, w Worker, work, urgent bool) (bool, error) {
-	var attempts []func(context.Context, string, Worker) (bool, error)
+// are restricted to repo, the one the place policy selected.
+func (d *Dispatcher) startInRepository(ctx context.Context, provider string, w Worker, repo string, work, urgent bool) (bool, error) {
+	var attempts []func(context.Context, string, Worker, string) (bool, error)
 	if !urgent {
 		if work {
 			attempts = append(attempts, d.resumePaused, d.resumeOne)
@@ -508,7 +506,7 @@ func (d *Dispatcher) startInRepository(ctx context.Context, provider string, w W
 	}
 	var errs []error
 	for _, attempt := range attempts {
-		started, err := attempt(ctx, provider, w)
+		started, err := attempt(ctx, provider, w, repo)
 		errs = append(errs, err)
 		if started {
 			return true, errors.Join(errs...)
@@ -521,13 +519,13 @@ func (d *Dispatcher) startInRepository(ctx context.Context, provider string, w W
 // the session row first (intent before effect, DESIGN §6), then the claim, then the start for
 // the runner. The claim goes through claim_next, so the budget, the logins, the write scope and
 // the assignment rules decide as for any agent.
-func (d *Dispatcher) startOne(ctx context.Context, provider string, w Worker) (bool, error) {
+func (d *Dispatcher) startOne(ctx context.Context, provider string, w Worker, repo string) (bool, error) {
 	var sid string
 	var within *claims.Within
 	err := d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// The repositories with a place for it, counted before its own row exists.
 		var err error
-		if within, err = d.within(ctx, tx, provider); err != nil || len(within.Repos) == 0 {
+		if within, err = d.within(ctx, tx, provider, repo); err != nil || len(within.Repos) == 0 {
 			return err
 		}
 		return tx.QueryRow(ctx, `insert into sessions (agent, provider, started_by, state, last_seen_at)

@@ -43,7 +43,7 @@ func (d *Dispatcher) Queue(ctx context.Context, tx pgx.Tx) ([]claims.Queued, err
 		if err != nil {
 			return nil, err
 		}
-		rooms, err := d.room(ctx, tx, provider, false)
+		rooms, err := d.room(ctx, tx, provider, "", false)
 		if err != nil {
 			return nil, err
 		}
