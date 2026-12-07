@@ -424,14 +424,24 @@ func resort(in Submission, all []stored) checked {
 	return c
 }
 
+// applied is what a round's review did to the findings, for the detectors.
+type applied struct {
+	requoted    []stored // answered fixed and kept open: each is verified before it counts
+	oscillation []string
+	noProgress  bool // round 2+: it closed none of the open findings
+}
+
+const noProgress = "no progress: this round closed none of the open findings"
+
 // apply makes a posted review's round count: OPEN findings it did not keep are fixed, its new
-// findings are numbered, and the detectors say whether the loop must stop (round 2+): a finding
-// answered fixed still open (repetition), a new finding where one was fixed in an earlier round
-// (oscillation), a round closing none of the open findings (no progress).
-func apply(ctx context.Context, tx pgx.Tx, r review, in Submission) ([]string, error) {
+// findings are numbered, and it says what the detectors (round 2+) need: the findings answered
+// fixed that it kept (repetition, once verified), a new finding where one was fixed in an earlier
+// round (oscillation), a round closing none of the open findings (no progress).
+func apply(ctx context.Context, tx pgx.Tx, r review, in Submission) (applied, error) {
+	var out applied
 	all, err := findings(ctx, tx, r.repo, r.pull)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	c, err := check(r, in, all)
 	if err != nil {
@@ -440,7 +450,6 @@ func apply(ctx context.Context, tx pgx.Tx, r review, in Submission) ([]string, e
 		// one settled meanwhile is not raised again, the rest are new.
 		c = resort(in, all)
 	}
-	var trips []string
 	closed, wasOpen := 0, 0
 	for _, f := range all {
 		// What a round can close: open blocking findings of earlier rounds (one waiting for the
@@ -451,18 +460,16 @@ func apply(ctx context.Context, tx pgx.Tx, r review, in Submission) ([]string, e
 		wasOpen++
 		if c.kept[f.n] {
 			if f.answer == "fixed" {
-				trips = append(trips, fmt.Sprintf("repetition: F%d was answered fixed and is still open", f.n))
+				out.requoted = append(out.requoted, f)
 			}
 			continue
 		}
 		closed++
 		if _, err := tx.Exec(ctx, `update review_findings set state = 'fixed', closed_round = $2 where id = $1::uuid`, f.id, r.round); err != nil {
-			return nil, err
+			return out, err
 		}
 	}
-	if r.round > 1 && wasOpen > 0 && closed == 0 {
-		trips = append(trips, "no progress: this round closed none of the open findings")
-	}
+	out.noProgress = r.round > 1 && wasOpen > 0 && closed == 0
 	next := 0
 	for _, f := range all {
 		next = max(next, f.n)
@@ -471,7 +478,7 @@ func apply(ctx context.Context, tx pgx.Tx, r review, in Submission) ([]string, e
 		if !r.mergeOnly && f.Severity == "blocking" && f.Line > 0 {
 			for _, old := range all {
 				if old.state == "fixed" && old.line > 0 && old.file == f.File && abs(old.line-f.Line) <= 5 {
-					trips = append(trips, fmt.Sprintf("oscillation: a new finding at %s:%d is where F%d was fixed", f.File, f.Line, old.n))
+					out.oscillation = append(out.oscillation, fmt.Sprintf("oscillation: a new finding at %s:%d is where F%d was fixed", f.File, f.Line, old.n))
 				}
 			}
 		}
@@ -494,10 +501,10 @@ func apply(ctx context.Context, tx pgx.Tx, r review, in Submission) ([]string, e
 			$10, $11, $12, nullif($13, ''), $14)`,
 			r.repo, r.pull, next, r.id, r.round, f.Severity, f.File, f.Line, claim, kind, quote, command, f.SuggestedFix,
 			Fingerprint(f.File, f.Proof, f.Claim)); err != nil {
-			return nil, err
+			return out, err
 		}
 	}
-	return trips, nil
+	return out, nil
 }
 
 // checkProof: a blocking finding's proof, as the prompt demands it. A SPEC quote must be in the
@@ -571,10 +578,9 @@ func ReproducerArgs(command string) ([]string, error) {
 	return nil, errors.New("a reproducer must be a test command that fails while the finding holds (go test, go vet, cargo test, cargo clippy, just test, uv run pytest, npm test); quote anything else")
 }
 
-// post closes a review's round: the loop counts it and checks its limits, and the review goes
-// on the pull request with what follows from it: review:clean (clean), changes-requested on the
-// issue (changes: the same worker is resumed), or, when the loop stops, review:stuck and one
-// comment for the owner instead of another round.
+// post closes a review's round: the loop counts it, and the review goes on the pull request with
+// what follows from it (follow). A round that kept a finding answered fixed posts only the review
+// and queues a verification of each such finding; what follows waits for them (conclude).
 func post(ctx context.Context, tx pgx.Tx, reviewID string, public func(repo string) bool) error {
 	r, err := loadReview(ctx, tx, reviewID)
 	if err != nil {
@@ -609,11 +615,10 @@ func post(ctx context.Context, tx pgx.Tx, reviewID string, public func(repo stri
 	if err := json.Unmarshal(sub, &in); err != nil {
 		return err
 	}
-	tripList, err := apply(ctx, tx, r, in)
+	done, err := apply(ctx, tx, r, in)
 	if err != nil {
 		return err
 	}
-	trips := strings.Join(tripList, "; ")
 	// The verdict as it stands once applied (a decision meanwhile may have settled what it kept).
 	var stillOpen bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from review_findings where repo = $1 and pull = $2 and severity = 'blocking'
@@ -636,20 +641,48 @@ func post(ctx context.Context, tx pgx.Tx, reviewID string, public func(repo stri
 		returning rounds, max_rounds`, r.repo, r.pull, r.head, spent).Scan(&rounds, &maxRounds); err != nil {
 		return err
 	}
-	if verdict == "changes" && rounds >= maxRounds && trips == "" {
-		trips = fmt.Sprintf("the review loop reached its %d rounds with findings still open", maxRounds)
+	verifying := len(done.requoted) > 0
+	var tripList []string
+	if done.noProgress && !verifying {
+		tripList = append(tripList, noProgress)
 	}
-	if _, err := tx.Exec(ctx, `update reviews set state = 'posted', posted_at = now(), token_hash = null, reason = nullif($2, '')
-		 where id = $1::uuid`, reviewID, trips); err != nil {
+	// While verifying, only what the verdicts cannot change is kept, for conclude.
+	trips := strings.Join(append(tripList, done.oscillation...), "; ")
+	if !verifying && verdict == "changes" && rounds >= maxRounds && trips == "" {
+		trips = roundsOut(maxRounds)
+	}
+	if _, err := tx.Exec(ctx, `update reviews set state = 'posted', posted_at = now(), token_hash = null, reason = nullif($2, ''),
+		progressed = $3 where id = $1::uuid`, reviewID, trips, !done.noProgress); err != nil {
 		return err
 	}
 	all, err := findings(ctx, tx, r.repo, r.pull)
 	if err != nil {
 		return err
 	}
-	writes := []outbox.Write{{Repo: r.repo, Issue: r.pull, Key: "review:" + reviewID,
-		Payload: outbox.PullReview{Commit: r.head, Body: reviewBody(r, verdict, checked, unclear, in.Skipped, noteList, all, trips,
-			public != nil && public(r.repo))}}}
+	shown := trips
+	if verifying {
+		shown = ""
+	}
+	review := outbox.Write{Repo: r.repo, Issue: r.pull, Key: "review:" + reviewID,
+		Payload: outbox.PullReview{Commit: r.head, Body: reviewBody(r, verdict, checked, unclear, in.Skipped, noteList, all,
+			done.requoted, shown, public != nil && public(r.repo))}}
+	if verifying {
+		if err := queueVerifications(ctx, tx, r, done.requoted); err != nil {
+			return err
+		}
+		return outbox.Enqueue(ctx, tx, review)
+	}
+	return follow(ctx, tx, r, trips, verdict == "clean", stillOpen, review)
+}
+
+func roundsOut(max int) string {
+	return fmt.Sprintf("the review loop reached its %d rounds with findings still open", max)
+}
+
+// follow does what a round's outcome asks, after the writes given: review:clean (clean),
+// changes-requested on the issue (changes: the same worker is resumed), or, when a detector or
+// the round limit tripped, review:stuck and one comment for the owner instead of another round.
+func follow(ctx context.Context, tx pgx.Tx, r review, trips string, clean, stillOpen bool, writes ...outbox.Write) error {
 	switch {
 	case trips != "":
 		if _, err := tx.Exec(ctx, `update review_loops set stuck_at = now(), stuck_reason = $3 where repo = $1 and pull = $2`,
@@ -661,11 +694,11 @@ func post(ctx context.Context, tx pgx.Tx, reviewID string, public func(repo stri
 			return err
 		}
 		writes = append(writes, outbox.Write{Repo: r.repo, Issue: r.pull, Payload: outbox.Label{Name: StuckLabel, Present: true}},
-			outbox.Write{Repo: r.repo, Issue: r.pull, Key: "review:" + reviewID + ":stuck", Payload: outbox.Comment{Body: comment}})
-	case verdict == "clean" && !stillOpen: // ready only with nothing open (a finding may wait for the owner)
+			outbox.Write{Repo: r.repo, Issue: r.pull, Key: "review:" + r.id + ":stuck", Payload: outbox.Comment{Body: comment}})
+	case clean && !stillOpen: // ready only with nothing open (a finding may wait for the owner)
 		writes = append(writes, outbox.Write{Repo: r.repo, Issue: r.pull, Payload: outbox.Label{Name: Label, Present: true}})
 	}
-	if err := outbox.Enqueue(ctx, tx, writes...); err != nil || trips != "" || verdict == "clean" {
+	if err := outbox.Enqueue(ctx, tx, writes...); err != nil || trips != "" || clean {
 		return err
 	}
 	// The review first, then the request; a label the owner put on meanwhile stays the owner's.
@@ -690,11 +723,19 @@ func resumeWorker(ctx context.Context, tx pgx.Tx, repo string, pull int) error {
 // findings still open (numbered for the worker's answers and the owner's commands), the notes,
 // the tests it could not run (with CI's result on that head), what it ran, and the description's
 // unsupported claims.
-func reviewBody(r review, verdict, checked, unclear string, skipped, notes []string, all []stored, trips string, public bool) string {
+func reviewBody(r review, verdict, checked, unclear string, skipped, notes []string, all, verifying []stored, trips string, public bool) string {
 	var b strings.Builder
 	head := "**Clean**: no open blocking finding."
 	if verdict == "changes" {
 		head = "**Changes requested**: the worker answers each blocking finding (fixed, or disputed with evidence)."
+	}
+	if len(verifying) > 0 {
+		names := make([]string, len(verifying))
+		for i, f := range verifying {
+			names[i] = fmt.Sprintf("F%d", f.n)
+		}
+		head = "**Verifying**: " + strings.Join(names, ", ") + " was answered fixed and is quoted again. Each is checked on " +
+			"its own before anything follows."
 	}
 	if trips != "" {
 		head = "**Stopped for the owner**: " + trips + ". No further automatic rounds."
@@ -820,16 +861,19 @@ func noteRefusal(ctx context.Context, s *store.Store, reviewID string, untested 
 // whose every session was last refused for tests not shown also stops its pull request's loop for
 // the owner: another session would not do better unaided.
 func Fail(ctx context.Context, tx pgx.Tx, reviewID string) error {
-	var repo string
+	var repo, kind string
 	var pull int
 	var unproven bool
 	err := tx.QueryRow(ctx, `update reviews r set state = 'failed', token_hash = null,
 			failed_reason = case when u.unproven then $2 else 'its sessions ended without an answer' end
 		  from (select coalesce(bool_and(tests_refused), false) as unproven from sessions where review_id = $1::uuid) u
 		 where r.id = $1::uuid and r.state = 'running'
-		returning r.repo, r.pull, u.unproven`, reviewID, UnprovenTests).Scan(&repo, &pull, &unproven)
+		returning r.repo, r.pull, r.kind, u.unproven`, reviewID, UnprovenTests).Scan(&repo, &pull, &kind, &unproven)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
+	}
+	if err == nil && kind == "verify" {
+		return VerificationFailed(ctx, tx, reviewID)
 	}
 	if err != nil || !unproven {
 		return err

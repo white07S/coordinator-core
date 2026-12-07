@@ -14,3 +14,9 @@ var Reviewer string
 //
 //go:embed arbiter.txt
 var Arbiter string
+
+// Verifier is the instructions of the session that checks a finding quoted again after the
+// worker answered it fixed.
+//
+//go:embed verifier.txt
+var Verifier string

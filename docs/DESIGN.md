@@ -1319,8 +1319,8 @@ Every MCP server Codex is configured with is turned off for it but
 The review endpoint `/review` is an MCP server apart from `/mcp`: its bearer token is a running
 review's own (only its hash kept; valid only while the review runs, its session is not gone and
 its claim is open; removed from the dispatch row once the start is done), and it reaches one
-tool: `submit_review` for a reviewer, `submit_arbitration` for an arbiter. No issue, claim, board
-or other review is reachable.
+tool: `submit_review` for a reviewer, `submit_arbitration` for an arbiter, `submit_verification`
+for a verifier. No issue, claim, board or other review is reachable.
 
 *Running the pull request's code.* Tests are the pull request's code; a reviewer runs them as the
 owner's user, the same trust as the worker session that wrote them (which already runs as
@@ -1416,15 +1416,27 @@ A review waits while its pull request is busy (a fix or conflict round under way
 a dispute open) and does not hold up the others; a conflict round waits while the review runs.
 
 *Loops (case 2).* At most 3 rounds per pull request (`review_loops`). Detectors, checked when a
-round's review is posted: repetition (a finding answered fixed is still open), oscillation (a new
+round's review is posted: repetition (a finding answered fixed is verified still open), oscillation (a new
 blocking finding within 5 lines of one fixed in an earlier round: a fix undone, or asked to be
 undone), no progress (a round closing none of the open findings), and the rounds
 running out. Any trip stops the loop: `review:stuck` on the pull request, the notice
 `review-stuck-<repo>-<n>`, one comment for the owner with each open finding, the worker's
 answer, the evidence and the arbiter's view, and no changes requested and no further automatic
-rounds. The owner decides with the commands above; `/review` grants one more round: with
-blocking findings still open it asks the worker for a new head (`changes-requested`), which that
-round reviews.
+rounds. The owner decides with the commands above; `/review` grants one more round.
+
+*Verifying a re-quote.* A reviewer that does not find a fix quotes the finding again, so a round
+that keeps a finding answered fixed decides nothing yet. Its review is posted, and one fresh
+session of the reviewer's provider per such finding (`reviews.kind = 'verify'`,
+`prompts/verifier.txt`) gets the SPEC, the DIFF at the reviewed head, the RULES, the finding and
+the answer, and returns `still_open` with the file and line there, or `fixed`, which closes the
+finding. Once the last has answered, the detectors run and what follows happens (a comment lists
+the verdicts). A verification that ends without a verdict stops the loop for the owner. No round
+is queued and no worker is resumed meanwhile.
+
+*One more round.* `/review` asks the worker for a new head (`changes-requested`) when a fix is
+owed: an open blocking finding it has not answered, or one upheld since it answered. Otherwise no
+push may ever come, so the round reviews the head as it is, or a newer one if pushed
+(`review_loops.review_current`).
 
 *Reviewing again* (`coordinator review-again <repo> <pull> [all]`, on the owner's word: new rules, a
 stronger model, a review that failed). A failed review is set aside and its head reviewed again.
@@ -1432,7 +1444,8 @@ Otherwise the review of the loop's last reviewed head is set aside and its round
 while a review is under way, nor twice before its new review: a set-aside review newer than every
 live posted one refuses it): the findings it raised are withdrawn (kept with their numbers, as the
 posted review named them; neither open nor settled, so the new review may raise them again),
-refused when one was answered, decided or judged (those stand); those it closed are open again;
+refused when one was answered, decided or judged (those stand); findings of earlier rounds stay
+as they are, and one closed as fixed stays fixed;
 the loop has one round less; a stop it caused is lifted. With `all`, every review of the pull
 request is set aside, every finding withdrawn and the loop starts over (a review from scratch).
 The labels come off (review:clean, review:stuck, and the changes asked for while still the review

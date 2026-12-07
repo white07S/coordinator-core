@@ -31,7 +31,24 @@ been decided cannot be disputed again: the worker must fix it. Notes are never a
 never block.
 
 "Fixed" is a claim, not a decision: the next round's reviewer looks at the new head and either
-closes the finding (it does not list it again) or keeps it open.
+closes the finding (it does not list it again) or keeps it open, and then the finding is
+[verified](#verifying-a-finding-quoted-again). A `fixed` answer may also give a reason and the
+test that shows the fix; the verifier gets them.
+
+## Verifying a finding quoted again
+
+A reviewer that does not find the change that answers a finding quotes it again, so a quote alone
+does not count as a repeat. One fresh session of the reviewer's provider checks that one finding
+on the reviewed commit, with the answer:
+
+| Verdict | Effect |
+|---|---|
+| `fixed` | The finding is closed. With nothing else open, the pull request gets `review:clean`; otherwise the loop goes on. |
+| `still_open`, with file and line | A confirmed repeat: the loop stops (`repetition`). |
+| none (its sessions ended or reached the token ceiling) | The loop stops for you. |
+
+Until every verification of a round has answered, no round is queued, no changes are requested
+and no stop is declared. Your `/uphold` or `/drop` meanwhile wins over a verdict.
 
 ## How a dispute is settled
 
@@ -82,7 +99,7 @@ coordinator checks four things; any one of them stops the loop:
 
 | Detector | Trips when |
 |---|---|
-| `repetition` | A finding the worker answered `fixed` is still open. |
+| `repetition` | A finding the worker answered `fixed` is still open, as [verified](#verifying-a-finding-quoted-again). |
 | `oscillation` | A new blocking finding is within 5 lines of one fixed in an earlier round, in the same file: a fix undone, or asked to be undone. |
 | `no progress` | A round from the second on closes none of the open findings. |
 | Rounds | The 3rd round still has blocking findings open ("the review loop reached its 3 rounds with findings still open"). |
@@ -92,7 +109,8 @@ When the loop stops:
 - the posted review is headed **Stopped for the owner**, with the reason;
 - the pull request gets `review:stuck`;
 - the notice `review-stuck-<owner>-<repo>-<issue>` fires (for example
-  `review-stuck-acme-shop-12`);
+  `review-stuck-acme-shop-12`), naming the pull request, the reason and the open findings, and
+  ends when the loop resumes;
 - one comment lists each open finding with its proof, the worker's answer and evidence, and any
   decision with its reason;
 - no changes are requested and no further rounds run until you act.
@@ -104,7 +122,7 @@ When the loop stops:
 | `/uphold 3` | F3 stands until it is fixed. Final for this pull request. |
 | `/drop 3` | F3 is dropped and never raised again. Final, also over an earlier `upheld`. |
 | `/spec <text>` | Amends the issue for this pull request: every later SPEC, for the reviewer and the arbiter, carries the text, wherever you wrote it. Findings waiting for you are open again with their dispute ended: the worker fixes them, or disputes them against the amended spec. |
-| `/review` | Only on a stopped loop: lifts the stop, removes `review:stuck` and allows one more round. With blocking findings open, the worker is asked for a new head, which that round reviews. |
+| `/review` | Only on a stopped loop: lifts the stop, removes `review:stuck` and allows one more round. If a fix is owed (an open blocking finding the worker has not answered, or one upheld since its answer), the worker is asked for a new head, which that round reviews. Otherwise the round reviews the current head, or a newer one if pushed, once its checks are green. |
 
 An amendment recorded while the fix session runs reaches its next heartbeat. Amendments
 recorded before a restart are included in that restart's prompt. Heartbeats repeat all amendments
@@ -129,7 +147,7 @@ does not override it.
 | `review:stuck` with `no progress` | The worker could not close any finding. Decide each open one, or `/spec <text>` if the spec asks for something unclear; then `/review`. If the issue is too big, close the pull request and split the issue. |
 | `review:stuck` with `the reviewer's test output was not accepted` | No review was posted: no session showed a test command and its outcome line. Check that the tests can run where reviews run, then `/review` to review the same head again. |
 | `review:stuck` after 3 rounds | Decide what is left; `/review` grants one more round. |
-| Every open finding dropped by you | Run `coordinator review-gate`: it can pass on the current head without another round. |
+| Every open finding dropped by you | Run `coordinator review-gate`: it can pass on the current head without another round. `/review` reviews that head once more. |
 | You want the work done differently altogether | Put `changes-requested` on the issue and say what you want in a comment, or close the pull request (its claim is released and the issue goes back to Todo). |
 
 To have a head reviewed afresh rather than continue the loop (new rules, a stronger model), use

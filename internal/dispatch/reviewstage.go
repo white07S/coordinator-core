@@ -29,14 +29,15 @@ import (
 // reviews package's. The worker answers each blocking finding (fixed, or disputed); a disputed
 // finding is settled before the next round: by its reproducer, which the runner runs on the
 // head (fails: it stands; passes: dropped), or else by one fresh arbiter of the reviewer's
-// provider. While the other provider cannot take a session (its budget, its login, no free
+// provider. A finding answered fixed that the next round quotes again is checked alone by one
+// more session of the reviewer's provider before anything follows. While the other provider cannot take a session (its budget, its login, no free
 // place) it waits; after waitNotice the owner hears. A loop that stopped (stuck) gets no rounds
 // until the owner's /review.
 
 // ReviewSpec is what a reviewer's or arbiter's runner needs besides the payload's common fields.
 type ReviewSpec struct {
 	ID    string `json:"id"`
-	Kind  string `json:"kind"` // review or arbiter
+	Kind  string `json:"kind"` // review, arbiter or verify
 	Pull  int    `json:"pull"`
 	Head  string `json:"head"`
 	Base  string `json:"base"`
@@ -65,7 +66,8 @@ func otherProvider(author string) string {
 }
 
 // reviewCandidates are the worker pull requests the stage looks at: their claim in review, no
-// fix round under way or asked for, the loop not stopped, no dispute or owner question pending.
+// fix round under way or asked for, the loop not stopped, no dispute, owner question or
+// verification pending.
 func (d *Dispatcher) reviewCandidates(ctx context.Context) ([]reviewCand, error) {
 	agents := make([]string, 0, len(d.Workers))
 	for _, w := range d.Workers {
@@ -75,12 +77,15 @@ func (d *Dispatcher) reviewCandidates(ctx context.Context) ([]reviewCand, error)
 	err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			select c.id::text, c.repo, c.issue, c.pull_number, a.provider, coalesce(c.branch, ''),
-			       coalesce(l.rounds, 0), coalesce(l.max_rounds, 3), coalesce(l.last_head, ''), c.handoff_sha is not null
+			       coalesce(l.rounds, 0), coalesce(l.max_rounds, 3), coalesce(l.last_head, ''), c.handoff_sha is not null,
+			       coalesce(l.review_current, false)
 			  from claims c join agents a on a.name = c.agent
 			  left join review_loops l on l.repo = c.repo and l.pull = c.pull_number
 			 where c.closed_at is null and c.state = 'review' and c.pull_number is not null
 			   and not c.changes_requested and c.fix_base_sha is null and c.agent = any($1)
 			   and l.stuck_at is null
+			   and not exists (select 1 from reviews v where v.kind = 'verify' and v.repo = c.repo and v.pull = c.pull_number
+			                     and v.state in ('waiting', 'running'))
 			   and not exists (select 1 from review_findings f where f.repo = c.repo and f.pull = c.pull_number
 			                     and f.severity = 'blocking' and (f.state = 'spec_unclear'
 			                          or (f.state = 'open' and f.answer = 'disputed' and f.decision is null)))
@@ -90,7 +95,7 @@ func (d *Dispatcher) reviewCandidates(ctx context.Context) ([]reviewCand, error)
 		}
 		list, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (reviewCand, error) {
 			var c reviewCand
-			return c, r.Scan(&c.claim, &c.repo, &c.issue, &c.pull, &c.author, &c.branch, &c.rounds, &c.maxRounds, &c.lastHead, &c.handoff)
+			return c, r.Scan(&c.claim, &c.repo, &c.issue, &c.pull, &c.author, &c.branch, &c.rounds, &c.maxRounds, &c.lastHead, &c.handoff, &c.current)
 		})
 		return err
 	})
@@ -101,9 +106,11 @@ type reviewCand struct {
 	claim, repo, author, branch, lastHead string
 	issue, pull, rounds, maxRounds        int
 	handoff                               bool // its pull request was opened by a maintainer, as the owner
+	current                               bool // the owner's /review: the last reviewed head may be reviewed again
 }
 
-// queueReviews queues the next round for each candidate whose head is new and green.
+// queueReviews queues the next round for each candidate whose head is due (new, or the last
+// reviewed one after the owner's /review) and green.
 func (d *Dispatcher) queueReviews(ctx context.Context) error {
 	if d.WorkerLogin == "" {
 		return nil // no machine user: no worker pull requests to tell apart
@@ -134,7 +141,8 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 		// A worker's: by the machine user, or opened by a maintainer for a handed-off claim (the
 		// pull request was paired with the claim by its branch).
 		worker := strings.EqualFold(pr.User.Login, d.WorkerLogin) || c.handoff
-		if pr.State != "open" || !worker || pr.Head.SHA == "" || pr.Head.SHA == c.lastHead {
+		again := c.current && pr.Head.SHA == c.lastHead
+		if pr.State != "open" || !worker || pr.Head.SHA == "" || (pr.Head.SHA == c.lastHead && !again) {
 			continue // not a worker's, no longer open, or its head was reviewed
 		}
 		var known, clean bool
@@ -151,11 +159,11 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 			errs = append(errs, err)
 			continue
 		}
-		if known {
+		if known && !again {
 			continue
 		}
 		mergeOnly := false
-		if clean {
+		if clean && !again {
 			mergeOnly, err = reviews.BaseMerge(ctx, d.GitHub, github.Repo(c.repo), c.lastHead, pr.Head.SHA, pr.Base.Ref)
 			if err != nil {
 				errs = append(errs, err)
@@ -189,7 +197,10 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 		}
 		code := reviews.ChangesCode(files)
 		var delta []byte
-		if c.lastHead != "" { // round 2+: what changed since the last reviewed head
+		switch {
+		case again:
+			delta = []byte("[]")
+		case c.lastHead != "": // round 2+: what changed since the last reviewed head
 			files, err := d.GitHub.CompareFiles(ctx, github.Repo(c.repo), c.lastHead, pr.Head.SHA)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s#%d: comparing with the last reviewed head: %w", c.repo, c.pull, err))
@@ -221,12 +232,23 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 					return err
 				}
 			}
+			if again { // the earlier review of this head makes way for the new one
+				if _, err := tx.Exec(ctx, `update reviews set state = 'superseded', failed_reason = 'reviewed again'
+					 where kind = 'review' and repo = $1 and pull = $2 and head_sha = $3 and state in ('posted', 'failed')`,
+					c.repo, c.pull, pr.Head.SHA); err != nil {
+					return err
+				}
+			}
 			tag, err := tx.Exec(ctx, `insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider,
 				reviewer_provider, pr_body, round, last_head, delta_files, changes_code, check_runs, merge_only)
 				values ($1, $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10, nullif($11, ''), $12::jsonb, $13, $14::jsonb, $15)
 				on conflict do nothing`,
 				c.repo, c.pull, c.issue, c.claim, pr.Head.SHA, pr.Base.Ref, c.author, reviewer, pr.Body, round, c.lastHead, nullJSON(delta), code, string(ci), mergeOnly)
 			if err != nil || tag.RowsAffected() == 0 {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `update review_loops set review_current = false where repo = $1 and pull = $2`,
+				c.repo, c.pull); err != nil {
 				return err
 			}
 			// An older head's waiting or running review is moot; so is a clean mark on the PR. (A new
@@ -343,7 +365,7 @@ type waitingReview struct {
 	mergeOnly                                                 bool
 }
 
-// startReview starts one waiting review or arbitration of this provider, if it has budget and a
+// startReview starts one waiting review, arbitration or verification of this provider, if it has budget and a
 // free place. Never one by the author's own provider: without the other, it waits.
 func (d *Dispatcher) startReview(ctx context.Context, provider string, w Worker, repo string) (bool, error) {
 	var r waitingReview
@@ -429,8 +451,12 @@ func (d *Dispatcher) startReview(ctx context.Context, provider string, w Worker,
 		}
 		spec := reviews.Spec(body, append(d.ownersComments(comments), amendments...))
 		var prompt string
-		if r.kind == "arbiter" {
-			if prompt, err = reviews.ArbiterPrompt(ctx, tx, r.finding, spec, r.base, r.head, d.ReviewRules,
+		if r.kind != "review" { // one finding: an arbitration or a verification
+			one := reviews.ArbiterPrompt
+			if r.kind == "verify" {
+				one = reviews.VerifierPrompt
+			}
+			if prompt, err = one(ctx, tx, r.finding, spec, r.base, r.head, d.ReviewRules,
 				d.Claims.IsPublic(r.repo), d.PublicRules); err != nil {
 				return err
 			}
@@ -615,7 +641,7 @@ func (d *Dispatcher) reviewNotices(ctx context.Context, reviewing bool) ([]notif
 	err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			select r.kind, r.repo, r.issue, r.pull, r.reviewer_provider, r.state, extract(epoch from now() - r.waiting_since)::float8,
-			       coalesce(r.failed_reason, '')
+			       coalesce(r.failed_reason, ''), ''
 			  from reviews r join claims c on c.id = r.claim_id and c.closed_at is null and c.state = 'review'
 			 where (r.state = 'waiting' and $2 and r.waiting_since < now() - make_interval(secs => $1))
 			    or (r.kind = 'review' and r.state = 'failed' and not exists (select 1 from reviews n where n.kind = 'review'
@@ -623,7 +649,11 @@ func (d *Dispatcher) reviewNotices(ctx context.Context, reviewing bool) ([]notif
 			        -- a stopped loop has its own notice
 			        and not exists (select 1 from review_loops s where s.repo = r.repo and s.pull = r.pull and s.stuck_at is not null))
 			union all
-			select 'stuck', l.repo, c.issue, l.pull, '', 'stuck', 0, coalesce(l.stuck_reason, '')
+			select 'stuck', l.repo, c.issue, l.pull, '', 'stuck', 0, coalesce(l.stuck_reason, ''),
+			       coalesce((select string_agg('F' || f.n || ' ' || case when f.file = '' then '' else f.file ||
+			                                   coalesce(':' || f.line, '') || ': ' end || left(f.claim, 200), '; ' order by f.n)
+			                   from review_findings f where f.repo = l.repo and f.pull = l.pull and f.severity = 'blocking'
+			                    and f.state in ('open', 'spec_unclear')), '')
 			  from review_loops l join claims c on c.repo = l.repo and c.pull_number = l.pull and c.closed_at is null and c.state = 'review'
 			 where l.stuck_at is not null`, waitNotice.Seconds(), reviewing)
 		if err != nil {
@@ -631,13 +661,16 @@ func (d *Dispatcher) reviewNotices(ctx context.Context, reviewing bool) ([]notif
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var kind, repo, provider, state, why string
+			var kind, repo, provider, state, why, open string
 			var issue, pull int
 			var age float64
-			if err := rows.Scan(&kind, &repo, &issue, &pull, &provider, &state, &age, &why); err != nil {
+			if err := rows.Scan(&kind, &repo, &issue, &pull, &provider, &state, &age, &why, &open); err != nil {
 				return err
 			}
 			slug := strings.ReplaceAll(repo, "/", "-")
+			if kind == "verify" {
+				kind = "verification"
+			}
 			switch state {
 			case "waiting":
 				out = append(out, notify.Notice{Incident: fmt.Sprintf("review-waiting-%s-%d", slug, issue), Route: d.Route, Severity: "warning",
@@ -655,9 +688,13 @@ func (d *Dispatcher) reviewNotices(ctx context.Context, reviewing bool) ([]notif
 				if why == reviews.UnprovenTests {
 					next = "No review was posted for the current head. /review reviews it again."
 				}
+				findings := ""
+				if open != "" {
+					findings = "Open findings: " + open + ". "
+				}
 				out = append(out, notify.Notice{Incident: fmt.Sprintf("review-stuck-%s-%d", slug, issue), Route: d.Route, Severity: "warning",
 					Title: fmt.Sprintf("The review loop of %s#%d (for #%d) stopped for the owner", repo, pull, issue),
-					Body:  "Why: " + why + ". " + next})
+					Body:  "Why: " + why + ". " + findings + next})
 			}
 		}
 		return rows.Err()

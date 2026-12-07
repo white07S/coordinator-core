@@ -2,10 +2,14 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +18,7 @@ import (
 	"github.com/white07S/coordinator-core/internal/budget"
 	"github.com/white07S/coordinator-core/internal/github"
 	"github.com/white07S/coordinator-core/internal/github/fake"
+	"github.com/white07S/coordinator-core/internal/notify"
 	"github.com/white07S/coordinator-core/internal/outbox"
 	"github.com/white07S/coordinator-core/internal/reviews"
 	"github.com/white07S/coordinator-core/internal/switches"
@@ -356,6 +361,141 @@ func TestUnprovenReviewStopsTheLoop(t *testing.T) {
 	if live != 1 {
 		t.Fatalf("%d reviews of the head after /review", live)
 	}
+}
+
+// A finding answered fixed and quoted again is verified by one more session of the reviewer's
+// provider. A stop is one review-stuck notice on its route, with the pull request, the reason and
+// the findings, ended when the loop resumes. /review then reviews the unchanged head once; with a
+// newer head it reviews that one.
+func TestVerifyStopNoticeAndReviewAgain(t *testing.T) {
+	for _, newHead := range []bool{false, true} {
+		t.Run(fmt.Sprintf("new head %v", newHead), func(t *testing.T) {
+			w, claim := reviewWorld(t)
+			ctx := context.Background()
+			// The real notifier, against a stand-in for Alertmanager.
+			var mu sync.Mutex
+			var posted []alert
+			srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				var got []alert
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Error(err)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				for _, a := range got {
+					if strings.Contains(a.Labels["incident"], strings.ReplaceAll(w.repo, "/", "-")) {
+						posted = append(posted, a)
+					}
+				}
+			}))
+			t.Cleanup(srv.Close)
+			w.d.Incidents = &notify.Incidents{Notifier: notify.Alertmanager{URL: srv.URL, Service: "coordinator"}}
+			// gone ends a session that has been up long enough not to count as dying at once.
+			gone := func(a Action) {
+				t.Helper()
+				w.exec(`update dispatches set done_at = now() - interval '10 minutes' where session_id = $1::uuid`, a.SessionID)
+				w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: a.SessionID, Alive: false}}})
+			}
+			submit := func(a Action, sub reviews.Submission) {
+				t.Helper()
+				w.sync(SyncRequest{Done: []DoneReport{{ID: a.ID, OK: true}}})
+				for _, in := range []reviews.Submission{sub, {Stage: "notes"}} {
+					if _, err := reviews.Submit(ctx, w.s, a.Payload.Review.ID, in, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				gone(a)
+			}
+			next := func() Action {
+				t.Helper()
+				w.d.reviewChecked = nil
+				w.round()
+				a, ok := w.reviewStart()
+				if !ok {
+					t.Fatal("nothing started")
+				}
+				return a
+			}
+			submit(next(), reviews.Submission{Verdict: "changes", Findings: []reviews.Finding{{Severity: "blocking", File: "x.go", Line: 3,
+				Claim: "Adds nothing.", Proof: &reviews.Proof{Kind: "rule", Quote: "it adds"}}}})
+			// The worker answers fixed and pushes.
+			w.exec(`update review_findings set answer = 'fixed', answer_commit = 'abcdef1', answer_evidence = 'go test -run TestAdds',
+				answered_at = now() where repo = $1`, w.repo)
+			w.exec(`update claims set changes_requested = false where id = $1::uuid`, claim)
+			w.pulls.pr.Head.SHA, w.pulls.delta = sha("2"), []string{"x.go"}
+			submit(next(), reviews.Submission{Verdict: "changes", Findings: []reviews.Finding{{ID: "F1", Severity: "blocking", Claim: "Still."}}})
+
+			v := next()
+			if v.Payload.Review.Kind != "verify" || v.Payload.Provider != "codex" || v.Payload.Review.Head != sha("2") {
+				t.Fatalf("verification %+v", v.Payload.Review)
+			}
+			for _, want := range []string{"Adds nothing.", "abcdef1", "go test -run TestAdds", "submit_verification"} {
+				if !strings.Contains(v.Payload.Prompt, want) {
+					t.Errorf("prompt lacks %q", want)
+				}
+			}
+			w.sync(SyncRequest{Done: []DoneReport{{ID: v.ID, OK: true}}})
+			if _, err := reviews.Verify(ctx, w.s, v.Payload.Review.ID, reviews.Verification{Verdict: "still_open", File: "x.go", Line: 7, Reason: "It does not add."}); err != nil {
+				t.Fatal(err)
+			}
+			gone(v)
+			w.round()
+			w.round()
+			incident := "review-stuck-" + strings.ReplaceAll(w.repo, "/", "-") + "-30"
+			mu.Lock()
+			if len(posted) == 0 {
+				t.Fatal("no notice reached the notifier")
+			}
+			for _, a := range posted {
+				if a.Labels["incident"] != incident || a.Labels["route"] != "ops" || a.Labels["service"] != "coordinator" || !a.EndsAt.After(time.Now()) {
+					t.Fatalf("alert %+v", a)
+				}
+			}
+			title, body := posted[0].Annotations["title"], posted[0].Annotations["body"]
+			if !strings.Contains(title, w.repo+"#31") || !strings.Contains(body, "repetition: F1") || !strings.Contains(body, "F1 x.go:7: Adds nothing.") {
+				t.Fatalf("notice %q %q", title, body)
+			}
+			posted = nil
+			mu.Unlock()
+
+			if newHead {
+				w.pulls.pr.Head.SHA = sha("3")
+			}
+			if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+				reply, err := reviews.Owner(ctx, tx, w.repo, 31, "review", "", "")
+				if err == nil && !strings.Contains(reply, "current head") {
+					t.Errorf("reply %q", reply)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			a := next()
+			want := sha("2")
+			if newHead {
+				want = sha("3")
+			}
+			if a.Payload.Review.Kind != "review" || a.Payload.Review.Head != want {
+				t.Fatalf("after /review: %+v", a.Payload.Review)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(posted) != 1 || posted[0].Labels["incident"] != incident || posted[0].EndsAt.After(time.Now()) {
+				t.Fatalf("the notice was not ended once: %+v", posted)
+			}
+			var queued int
+			w.one(`select count(*) from reviews where repo = $1 and kind = 'review' and round = 3`, []any{&queued}, w.repo)
+			if queued != 1 {
+				t.Fatalf("%d rounds queued", queued)
+			}
+		})
+	}
+}
+
+type alert struct {
+	Labels      map[string]string `json:"labels"`
+	Annotations map[string]string `json:"annotations"`
+	EndsAt      time.Time         `json:"endsAt"`
 }
 
 // A start queued for a review is not cancelled for having no claim; its session is not deleted

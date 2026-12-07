@@ -21,7 +21,7 @@ type WorkerAnswer struct {
 	Answer   string `json:"answer" jsonschema:"fixed or disputed"`
 	Commit   string `json:"commit,omitempty" jsonschema:"fixed: the commit that fixes it"`
 	Reason   string `json:"reason,omitempty" jsonschema:"disputed: why the finding is wrong"`
-	Evidence string `json:"evidence,omitempty" jsonschema:"disputed: the test, the command and its output, or the SPEC or RULE line"`
+	Evidence string `json:"evidence,omitempty" jsonschema:"disputed: the test, the command and its output, or the SPEC or RULE line; fixed: optionally the test that shows it"`
 }
 
 var commitLike = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
@@ -110,14 +110,19 @@ func decide(ctx context.Context, tx pgx.Tx, findingID, verdict, by, reason strin
 // is ready for the gate. After a decision (resume), blocking findings left and no dispute pending,
 // while the worker is not fixing: it is resumed, once per decision (its round's end no longer bars
 // a new one). After a round's end (not resume) it never resumes: that would loop. Not while
-// stuck: the owner decides there.
+// stuck (the owner decides there), nor while a finding is being verified (conclude follows).
 func Reconcile(ctx context.Context, tx pgx.Tx, repo string, pull int, resume bool) error {
 	var stuck bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from review_loops where repo = $1 and pull = $2 and stuck_at is not null)`,
 		repo, pull).Scan(&stuck); err != nil {
 		return err
 	}
-	if stuck {
+	var verifying bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from reviews where kind = 'verify' and repo = $1 and pull = $2
+		and state in ('waiting', 'running'))`, repo, pull).Scan(&verifying); err != nil {
+		return err
+	}
+	if stuck || verifying {
 		return nil
 	}
 	var all, open, unclear, pending int
@@ -414,26 +419,35 @@ func Owner(ctx context.Context, tx pgx.Tx, repo string, pull int, command, arg, 
 		if err := outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: pull, Payload: outbox.Label{Name: StuckLabel, Present: false}}); err != nil {
 			return "", err
 		}
-		// The round comes with a new head: blocking findings still open ask the worker for one.
-		var open, issue int
-		if err := tx.QueryRow(ctx, `select count(*) from review_findings where repo = $1 and pull = $2 and severity = 'blocking'
-			and state = 'open'`, repo, pull).Scan(&open); err != nil {
+		// A fix is owed for a finding the worker has not answered, or upheld since it answered: it
+		// is asked for a new head, which the round reviews. Otherwise nothing may ever be pushed, so
+		// the round reviews the head as it is, or a newer one.
+		var open, owed, issue int
+		if err := tx.QueryRow(ctx, `select count(*), count(*) filter (where answer is null
+			  or (decision = 'upheld' and answered_at < decided_at))
+			  from review_findings where repo = $1 and pull = $2 and severity = 'blocking' and state = 'open'`,
+			repo, pull).Scan(&open, &owed); err != nil {
 			return "", err
 		}
 		if err := tx.QueryRow(ctx, `select coalesce((select issue from claims where repo = $1 and pull_number = $2 and closed_at is null
 			and state = 'review' limit 1), 0)`, repo, pull).Scan(&issue); err != nil {
 			return "", err
 		}
-		if open > 0 && issue > 0 {
+		if owed > 0 && issue > 0 {
 			if err := requestChanges(ctx, tx, repo, issue, pull, false, ""); err != nil {
 				return "", err
 			}
 			return fmt.Sprintf("`/review`: the review loop of #%d resumes for one more round: the worker fixes the %d open finding(s), and its new head is reviewed.", pull, open), nil
 		}
-		if err := Reconcile(ctx, tx, repo, pull, true); err != nil {
+		if _, err := tx.Exec(ctx, `update review_loops set review_current = true where repo = $1 and pull = $2`, repo, pull); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("`/review`: the review loop of #%d resumes for one more round, on its next head.", pull), nil
+		if open == 0 {
+			if err := Reconcile(ctx, tx, repo, pull, true); err != nil {
+				return "", err
+			}
+		}
+		return fmt.Sprintf("`/review`: the review loop of #%d resumes for one more round, on its current head (or a newer one, if pushed) once its checks are green.", pull), nil
 	}
 	return "", fmt.Errorf("reviews: unknown owner command %q", command)
 }
@@ -441,7 +455,9 @@ func Owner(ctx context.Context, tx pgx.Tx, repo string, pull int, command, arg, 
 // StuckSummary is the one comment for the owner when a loop stops: why, and each open finding
 // with the worker's answer, the evidence and the arbiter's view.
 func StuckSummary(ctx context.Context, tx pgx.Tx, repo string, pull int, why string) (string, error) {
-	rows, err := tx.Query(ctx, `select f.n, f.file, coalesce(f.line, 0), f.claim, coalesce(f.proof_kind, ''), coalesce(f.proof, ''),
+	rows, err := tx.Query(ctx, `select coalesce((select v.reason from reviews v where v.kind = 'verify' and v.finding_id = f.id
+		         and v.verdict = 'still_open' order by v.posted_at desc limit 1), ''),
+		       f.n, f.file, coalesce(f.line, 0), f.claim, coalesce(f.proof_kind, ''), coalesce(f.proof, ''),
 		       coalesce(f.answer, ''), coalesce(f.answer_reason, ''), coalesce(f.answer_evidence, ''), coalesce(f.decision, ''),
 		       coalesce(f.decided_by, ''), coalesce(f.decision_reason, ''), f.state
 		  from review_findings f where f.repo = $1 and f.pull = $2 and f.severity = 'blocking' and f.state in ('open', 'spec_unclear')
@@ -454,8 +470,8 @@ func StuckSummary(ctx context.Context, tx pgx.Tx, repo string, pull int, why str
 	fmt.Fprintf(&b, "**The review loop of this pull request stopped for the owner:** %s. No further automatic rounds.\n\n", why)
 	for rows.Next() {
 		var n, line int
-		var file, claim, kind, proof, answer, reason, evidence, decision, by, view, state string
-		if err := rows.Scan(&n, &file, &line, &claim, &kind, &proof, &answer, &reason, &evidence, &decision, &by, &view, &state); err != nil {
+		var verified, file, claim, kind, proof, answer, reason, evidence, decision, by, view, state string
+		if err := rows.Scan(&verified, &n, &file, &line, &claim, &kind, &proof, &answer, &reason, &evidence, &decision, &by, &view, &state); err != nil {
 			return "", err
 		}
 		fmt.Fprintf(&b, "**F%d** %s%s\n- Proof (%s): %s\n", n, where(file, line), claim, kind, oneLine(proof))
@@ -466,6 +482,9 @@ func StuckSummary(ctx context.Context, tx pgx.Tx, repo string, pull int, why str
 			b.WriteString("- The worker: fixed\n")
 		default:
 			fmt.Fprintf(&b, "- The worker disputes it: %s Evidence: %s\n", oneLine(reason), oneLine(evidence))
+		}
+		if verified != "" {
+			fmt.Fprintf(&b, "- Verified still open: %s\n", oneLine(verified))
 		}
 		if decision != "" || state == "spec_unclear" {
 			fmt.Fprintf(&b, "- Decided: %s by %s. %s\n", or(decision, "spec unclear"), or(by, "the arbiter"), oneLine(view))

@@ -5,6 +5,13 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+Upgrading: run `coordinator migrate` before starting this version (migration 0048).
+
+- review: a finding answered fixed and quoted again is checked on its own before it can stop the
+  loop; `/review` with no fix owed reviews the current head instead of waiting for a new one;
+  `review-again` no longer reopens findings an earlier round closed as fixed; the `review-stuck`
+  notice lists the open findings.
+
 ## v0.2.1
 
 Upgrading: run `coordinator migrate` before starting this version (migrations 0046 and 0047).

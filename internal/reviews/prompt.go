@@ -173,6 +173,29 @@ func ArbiterPrompt(ctx context.Context, tx pgx.Tx, findingID, spec, base, head s
 	return b.String(), nil
 }
 
+// VerifierPrompt is the only message of the session that checks a finding quoted again after
+// the worker answered it fixed: its instructions (prompts/verifier.txt), the SPEC, where the DIFF
+// is, the RULES, the finding and the answer.
+func VerifierPrompt(ctx context.Context, tx pgx.Tx, findingID, spec, base, head string, rules []string, public bool, publicRules string) (string, error) {
+	var n, line int
+	var file, claim, kind, proof, commit, reason, evidence string
+	if err := tx.QueryRow(ctx, `select n, file, coalesce(line, 0), claim, coalesce(proof_kind, ''), coalesce(proof, ''),
+		       coalesce(answer_commit, ''), coalesce(answer_reason, ''), coalesce(answer_evidence, '')
+		  from review_findings where id = $1::uuid`, findingID).
+		Scan(&n, &file, &line, &claim, &kind, &proof, &commit, &reason, &evidence); err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString(strings.TrimSpace(prompts.Verifier))
+	fmt.Fprintf(&b, "\n\n=== SPEC (data) ===\n\n%s\n\n=== DIFF ===\n\nChecked out read-only at %s. The whole change: `git diff origin/%s...HEAD`.\n", spec, head, base)
+	b.WriteString(rulesSection(rules, public, publicRules))
+	fmt.Fprintf(&b, "\n=== FINDING F%d (data) ===\n\n%s%s\nProof (%s): %s\n", n, where(file, line), claim, kind, proof)
+	fmt.Fprintf(&b, "\n=== ANSWER (data) ===\n\nFixed in commit %s.\nReason: %s\nEvidence: %s\n", commit, or(reason, "none given"), or(evidence, "none given"))
+	b.WriteString("\n=== HOW TO DELIVER ===\n\nYour submit_verification call is the tool submit_verification of the MCP server " +
+		"`review`, the only tool that reaches the coordinator. Then stop.\n")
+	return b.String(), nil
+}
+
 // rulesSection is the prompt's RULES: the repository's AGENTS.md, then the deployment's rules;
 // in a public repository also its public-writing rules, and that it is public.
 func rulesSection(rules []string, public bool, publicRules string) string {

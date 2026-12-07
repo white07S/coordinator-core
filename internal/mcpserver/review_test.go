@@ -88,6 +88,19 @@ func TestReviewEndpoint(t *testing.T) {
 	if tools, err := as.ListTools(context.Background(), nil); err != nil || len(tools.Tools) != 1 || tools.Tools[0].Name != "submit_arbitration" {
 		t.Fatalf("arbiter tools %+v %v", tools, err)
 	}
+	// A verifier's token reaches submit_verification alone.
+	h3 := sha256.Sum256([]byte("verify-token"))
+	exec(t, s, `insert into reviews (kind, repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, token_hash, finding_id, session_id)
+		select 'verify', repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, 'running', $2, finding_id, session_id
+		  from reviews where repo = $1 and kind = 'arbiter'`, repo, h3[:])
+	vs, err := dial("verify-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vs.Close()
+	if tools, err := vs.ListTools(context.Background(), nil); err != nil || len(tools.Tools) != 1 || tools.Tools[0].Name != "submit_verification" {
+		t.Fatalf("verifier tools %+v %v", tools, err)
+	}
 	if cs2, err := dial("review-token"); err == nil {
 		cs2.Close()
 		t.Fatal("the token works after the review is posted")

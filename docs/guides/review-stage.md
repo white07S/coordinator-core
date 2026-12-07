@@ -146,7 +146,7 @@ user can read. What it is given:
 - its environment has no GitHub token, no git credentials and no SSH agent, so it cannot push,
   comment or open anything;
 - its only connection to the coordinator is the MCP server `review`, whose one tool is
-  `submit_review` (`submit_arbitration` for an arbiter), with a token valid only while that review
+  `submit_review` (`submit_arbitration` for an arbiter, `submit_verification` for a verifier), with a token valid only while that review
   runs;
 - a Claude reviewer has only the Read, Grep, Glob and Bash tools and none of the user's or the pull
   request's settings; every MCP server but `review` is turned off for a Codex reviewer;
@@ -156,6 +156,15 @@ It is not sandboxed: a Claude reviewer runs with its permission prompts skipped 
 reviewer with full access, and it runs the pull request's tests as the runner's user, the same
 trust as the worker that wrote them; what that user can read or change, it can. Reproducers in disputes run in a sandbox (`bwrap`: no network, the
 worktree the only writable place).
+
+## Verifying a finding quoted again
+
+When a round keeps open a finding the worker answered `fixed`, the review is posted headed
+**Verifying** and nothing follows yet. One more session of the reviewer's provider checks that
+finding alone on the reviewed commit, with the worker's answer and any test it names
+([`prompts/verifier.txt`](../../prompts/verifier.txt)), and answers `still_open` (with file and
+line) or `fixed`. A comment lists the verdicts, and the loop goes on
+([Disagreements and loops](disagreements-and-loops.md#verifying-a-finding-quoted-again)).
 
 ## What you see on the pull request
 
@@ -213,7 +222,7 @@ It is read-only. It prints one line per check and exits with an error unless all
 | You want | Do |
 |---|---|
 | One more round after the loop stopped | Comment `/review` on the pull request or its issue ([Disagreements and loops](disagreements-and-loops.md)). It does nothing on a loop that is not stopped. |
-| The last head reviewed again (new rules, a stronger model, a failed review) | `coordinator review-again acme/shop 34`: the last review is set aside and its round undone; findings it raised are withdrawn (it may raise them again), those it closed are open again. |
+| The last head reviewed again (new rules, a stronger model, a failed review) | `coordinator review-again acme/shop 34`: the last review is set aside and its round undone; findings it raised are withdrawn (it may raise them again); findings of earlier rounds stay as they are, and one closed as fixed stays fixed. |
 | A review from scratch | `coordinator review-again acme/shop 34 all`: every review set aside, every finding withdrawn, the loop starts over. |
 
 `review-again` is refused while a review or arbitration runs, and for a finding that was already

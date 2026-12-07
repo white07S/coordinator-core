@@ -323,7 +323,38 @@ func TestLoop(t *testing.T) {
 		}
 		w.review(w.running("bbb222", "t2", 2, `["internal/pricing/rates.go"]`),
 			Submission{Verdict: "changes", Findings: []Finding{{ID: "F1", Severity: "blocking", Claim: "Still names the customer."}}})
-		w.stuck(t, "repetition: F1 was answered fixed and is still open")
+		w.notStuck(t) // verified first
+		_, err := Verify(context.Background(), w.s, w.verifying(), Verification{Verdict: "still_open", Reason: "Line 4 names it."})
+		refused(t, err, "still_open without file and line")
+		w.verify(Verification{Verdict: "still_open", File: "internal/pricing/rates.go", Line: 4, Reason: "Line 4 names it."})
+		w.stuck(t, "repetition: F1 was answered fixed and is still open; no progress")
+		var line int
+		w.one(`select line from review_findings where repo = $1 and n = 1`, []any{&line}, w.repo)
+		if line != 4 {
+			t.Fatalf("F1 at line %d", line)
+		}
+	})
+	t.Run("a re-quote verified fixed", func(t *testing.T) {
+		w := newWorld(t)
+		w.requoted(t)
+		w.notStuck(t)
+		w.verify(Verification{Verdict: "fixed", Reason: "The name is gone; TestDocs passes."})
+		w.notStuck(t)
+		if st, _, _ := w.finding(1); st != "fixed" {
+			t.Fatalf("F1 %s", st)
+		}
+		var verdict string
+		w.one(`select verdict from reviews where repo = $1 and head_sha = 'bbb222' and kind = 'review'`, []any{&verdict}, w.repo)
+		if got := w.outbox(); verdict != "clean" || got[len(got)-1] != "label #8 review:cleantrue" {
+			t.Fatalf("verdict %s, outbox %q", verdict, got)
+		}
+	})
+	t.Run("a verification without a verdict", func(t *testing.T) {
+		w := newWorld(t)
+		w.requoted(t)
+		id := w.verifying()
+		inTx(t, w.s, func(ctx context.Context, tx pgx.Tx) error { return Fail(ctx, tx, id) })
+		w.stuck(t, "its verification ended without a verdict")
 	})
 	t.Run("no progress, and /review", func(t *testing.T) {
 		w := newWorld(t)
@@ -379,6 +410,43 @@ func TestLoop(t *testing.T) {
 		w.review(w.running("ccc333", "t3", 3, `["f2.rs"]`), Submission{Verdict: "changes", Findings: []Finding{f(3)}})
 		w.stuck(t, "the review loop reached its 3 rounds")
 	})
+}
+
+// requoted: F1 raised, answered fixed, and quoted again by round 2.
+func (w *world) requoted(t *testing.T) {
+	t.Helper()
+	w.review(w.running("aaa111", "t1", 1, ""), Submission{Verdict: "changes", Findings: []Finding{leak}})
+	if err := AnswerFindings(context.Background(), w.s, w.agent, w.claim, 5,
+		[]WorkerAnswer{{Finding: "F1", Answer: "fixed", Commit: "bbb2222", Evidence: "go test ./docs -run TestDocs"}}); err != nil {
+		t.Fatal(err)
+	}
+	w.review(w.running("bbb222", "t2", 2, `["internal/pricing/rates.go"]`),
+		Submission{Verdict: "changes", Findings: []Finding{{ID: "F1", Severity: "blocking", Claim: "Still names the customer."}}})
+}
+
+// verifying is the queued verification, given a running session.
+func (w *world) verifying() string {
+	w.t.Helper()
+	var id string
+	w.one(`update reviews set state = 'running', session_id = $2::uuid where repo = $1 and kind = 'verify'
+		and state in ('waiting', 'running') returning id::text`, []any{&id}, w.repo, w.session())
+	return id
+}
+
+func (w *world) verify(in Verification) {
+	w.t.Helper()
+	if _, err := Verify(context.Background(), w.s, w.verifying(), in); err != nil {
+		w.t.Fatalf("verify: %v", err)
+	}
+}
+
+func (w *world) notStuck(t *testing.T) {
+	t.Helper()
+	var stuck bool
+	w.one(`select stuck_at is not null from review_loops where repo = $1 and pull = 8`, []any{&stuck}, w.repo)
+	if stuck {
+		t.Fatal("the loop stopped")
+	}
 }
 
 // stuck: the loop stopped for the owner with this reason: review:stuck on the pull request and
@@ -821,7 +889,7 @@ func TestAgainNeverTwice(t *testing.T) {
 	if rounds != 1 || last != "aaa111" {
 		t.Fatalf("rounds %d, last head %s", rounds, last)
 	}
-	if st, _, _ := w.finding(1); st != "open" { // the round undone had closed it
+	if st, _, _ := w.finding(1); st != "fixed" { // the round undone had closed it: fixed stays fixed
 		t.Fatalf("F1 %s", st)
 	}
 }
@@ -973,7 +1041,7 @@ func TestCIResultNeedsASuccessfulRun(t *testing.T) {
 		{[]github.CheckRun{run("success"), run("failure")}, false},
 		{[]github.CheckRun{run("success"), run("skipped")}, true},
 	} {
-		body := reviewBody(review{head: "abc", checks: c.runs}, "clean", "", "", []string{"TestOrderIsStored"}, nil, nil, "", true)
+		body := reviewBody(review{head: "abc", checks: c.runs}, "clean", "", "", []string{"TestOrderIsStored"}, nil, nil, nil, "", true)
 		if got := strings.Contains(body, "CI succeeded"); got != c.want {
 			t.Errorf("%v: says CI succeeded: %v, want %v:\n%s", c.runs, got, c.want, body)
 		}

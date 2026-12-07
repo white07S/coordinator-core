@@ -16,8 +16,9 @@ import (
 //   - a review that failed is set aside, and its head is reviewed again (no round to undo);
 //   - otherwise the posted review of the loop's last reviewed head is set aside and its round
 //     undone: the findings it raised are withdrawn (kept with their numbers, as the posted review
-//     named them; neither open nor settled, so the new review may raise them again), the ones it
-//     closed are open again, the loop has one round less, a stop it caused is lifted;
+//     named them; neither open nor settled, so the new review may raise them again), the loop has
+//     one round less, a stop it caused is lifted. Findings of earlier rounds stay as they are:
+//     what was closed as fixed stays fixed;
 //   - with all, every review of the pull request is set aside and the loop starts over: every
 //     finding withdrawn, no round, no last reviewed head (a review from scratch).
 //
@@ -116,10 +117,6 @@ func Again(ctx context.Context, s *store.Store, repo string, pull int, all bool)
 			if _, err := tx.Exec(ctx, `update review_findings set state = 'withdrawn' where review_id = $1::uuid`, id); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `update review_findings set state = 'open', closed_round = null
-				 where repo = $1 and pull = $2 and state = 'fixed' and closed_round = $3 and not $4`, repo, pull, round, mergeOnly); err != nil {
-				return err
-			}
 			ours = requestedBy != nil && *requestedBy == id
 			decrement := "1"
 			if mergeOnly {
@@ -163,7 +160,7 @@ func standing(ctx context.Context, tx pgx.Tx, where string, args ...any) error {
 // undoLoop moves the loop back (set: the rounds and last head), lifts a stop, and takes back the
 // changes request when it is the review stage's own (ours).
 func undoLoop(ctx context.Context, tx pgx.Tx, repo string, pull int, set string, ours bool) error {
-	_, err := tx.Exec(ctx, `update review_loops set `+set+`, stuck_at = null, stuck_reason = null,
+	_, err := tx.Exec(ctx, `update review_loops set `+set+`, stuck_at = null, stuck_reason = null, review_current = false,
 		requested_at = case when $3 then null else requested_at end,
 		requested_seen = case when $3 then false else requested_seen end,
 		requested_by = case when $3 then null else requested_by end

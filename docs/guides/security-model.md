@@ -52,7 +52,7 @@ environment (`runner.ReviewEnv`) has no GitHub token, no git credential helper, 
 system git configuration, no SSH agent, and points `gh` at a configuration folder that does not
 exist, so the owner's login on disk is not read. It reaches one MCP server, `review`, at
 `/review`, with a token made for that review alone and valid only while the review runs; that
-server offers one tool, `submit_review` to a reviewer or `submit_arbitration` to an arbiter. No
+server offers one tool, `submit_review` to a reviewer, `submit_arbitration` to an arbiter or `submit_verification` to a verifier. No
 issue, claim, board or other review is reachable. A Claude reviewer runs with
 `--setting-sources ""` (none of the user's settings and none of the pull request's own
 `.claude/settings*.json`) and the tools `Read,Grep,Glob,Bash`; a Codex reviewer has every other

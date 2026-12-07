@@ -51,7 +51,7 @@ claim. See [The review stage](review-stage.md).
 | `/uphold <n>` | Blocking finding F*n* is upheld. Final for this pull request, over any earlier decision. | no blocking finding F*n*; it is already fixed or dropped |
 | `/drop <n>` | Blocking finding F*n* is dropped and never raised again. Final. | as `/uphold` |
 | `/spec <text>` | Amends the issue's SPEC for this pull request: every later review reads it. Findings that waited for you are open again, for the worker to fix or dispute anew. | no text on the line |
-| `/review` | A stopped review loop gets one more round. With blocking findings still open, it asks the worker for a new head (`changes-requested`), which that round reviews. | the loop is not stopped |
+| `/review` | A stopped review loop gets one more round. If a fix is owed (a finding the worker has not answered, or one upheld since), it asks the worker for a new head (`changes-requested`); otherwise the current head, or a newer one, is reviewed. | the loop is not stopped |
 
 ### Related commands on the command line
 

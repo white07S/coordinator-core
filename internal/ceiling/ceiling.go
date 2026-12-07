@@ -304,6 +304,9 @@ func (w *Watch) reviews(ctx context.Context, sessions []Session) error {
 			tag, err := tx.Exec(ctx, `update reviews set state = 'failed', token_hash = null,
 				failed_reason = 'it reached the token ceiling of size S (' || $2 || ')'
 				 where id = $1::uuid and state = 'running'`, r.id, millions(limit))
+			if err == nil && tag.RowsAffected() > 0 && r.kind == "verify" {
+				return reviews.VerificationFailed(ctx, tx, r.id)
+			}
 			if err != nil || tag.RowsAffected() == 0 || r.kind != "arbiter" {
 				return err
 			}
