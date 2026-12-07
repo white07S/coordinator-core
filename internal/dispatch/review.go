@@ -22,8 +22,8 @@ import (
 // in its prompt, and remembers the branch's head. The round is judged when that session ends: if
 // a commit made after it started is the head (the fix is pushed) and no blocking finding waits for
 // an answer, the coordinator removes the label. Otherwise (also when the session failed to start
-// or reached the ceiling) the round is abandoned: the label stays, a comment says why, and another
-// round starts only when the owner puts the label back after that.
+// or reached the ceiling) the round is abandoned: the label stays, the claim records why, and
+// another round starts only when the owner puts the label back after that.
 
 // resumable selects the candidates of a round: an open claim of this agent in review, in the
 // write scope, its pull request known, changes requested, its session gone, no fix under way,
@@ -270,35 +270,24 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 		return err
 	}
 	var errs []error
-	// why completes "The fix round for the requested changes ..." for a changes round.
+	// why is what a changes round records on the claim (fix_waiting).
 	abandon := func(f fix, why string) error { // started: its session ran (a checks round that never did gives its round back)
 		return d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var pull *int
 			err := tx.QueryRow(ctx, `update claims set fix_base_sha = null, fix_reason = null, fix_tokens_from = null,
 				fix_abandoned_at = case when $3 in ('conflict', 'checks') then fix_abandoned_at else now() end,
+				fix_waiting = case when $3 in ('conflict', 'checks') then fix_waiting else $5 end,
 				conflict_round_ended_at = case when $3 = 'conflict' then now() else conflict_round_ended_at end,
 				-- a checks round whose session never started is not a round: its count is given back and
 				-- its end not recorded, so the same red may start one again
 				checks_round_ended_at = case when $3 = 'checks' and not $4 then now() else checks_round_ended_at end,
 				checks_rounds = checks_rounds - case when $3 = 'checks' and $4 then 1 else 0 end
-				 where id = $1::uuid and fix_base_sha = $2 and closed_at is null returning pull_number`, f.claim, f.base, f.reason, f.since == nil).Scan(&pull)
+				 where id = $1::uuid and fix_base_sha = $2 and closed_at is null returning pull_number`, f.claim, f.base, f.reason, f.since == nil, why).Scan(&pull)
 			if errors.Is(err, pgx.ErrNoRows) || pull == nil {
 				return nil
 			}
 			if err != nil {
 				return err
-			}
-			if f.reason == "changes" {
-				// Said now: findings answered or dropped later do not change why this round failed.
-				var issue int
-				if err := tx.QueryRow(ctx, `select issue from claims where id = $1::uuid`, f.claim).Scan(&issue); err != nil {
-					return err
-				}
-				if err := outbox.Enqueue(ctx, tx, outbox.Write{Repo: f.repo, Issue: issue, Key: "claim:" + f.claim + ":fix-waiting:" + f.session,
-					Payload: outbox.Comment{Body: "The fix round for the requested changes " + why + ", so the request was not met. " +
-						"For another round, remove `changes-requested` and add it again."}}); err != nil {
-					return err
-				}
 			}
 			// Decisions on the review's findings that came while the worker was fixing.
 			return reviews.Reconcile(ctx, tx, f.repo, *pull, false) // never resumes: that would loop
@@ -307,7 +296,7 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 	for _, f := range fixes {
 		if f.since == nil {
 			if f.gone { // its start failed or was cancelled: nothing ran
-				errs = append(errs, abandon(f, "did not start"))
+				errs = append(errs, abandon(f, "unstarted"))
 			}
 			continue
 		}
@@ -323,7 +312,7 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 		// not its fix. (A minute's slack for the clocks of GitHub and this machine.)
 		if head.SHA == "" || head.SHA == f.base || head.CommittedAt.Before(f.since.Add(-time.Minute)) {
 			if f.gone {
-				errs = append(errs, abandon(f, "ended without a new head"))
+				errs = append(errs, abandon(f, "unpushed"))
 			}
 			continue
 		}
@@ -370,7 +359,7 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 		})
 		errs = append(errs, err)
 		if err == nil && !answered {
-			errs = append(errs, abandon(f, "ended with a blocking finding unanswered"))
+			errs = append(errs, abandon(f, "unanswered"))
 		}
 	}
 	return errors.Join(errs...)

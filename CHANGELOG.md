@@ -5,9 +5,6 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
-- dispatch: `changes-requested` is removed when a fix session ends with a new head pushed **and**
-  every open blocking finding answered (before, the push alone removed it). A round that ends
-  without both keeps it, and a comment on the issue says why.
 - review: deliver SPEC amendments and their source links through fix-session heartbeats and
   restart prompts; record deliveries and show which preceded each answer in later reviews.
 

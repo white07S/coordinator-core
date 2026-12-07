@@ -404,9 +404,9 @@ func TestDecisionDuringAFixRound(t *testing.T) {
 
 // A fix round ends the changes request only if, when its session ends, there is a new head and
 // every blocking finding is answered: then the label and the flag go and the new head is
-// reviewed. Otherwise both stay and a comment says why.
+// reviewed. Otherwise both stay and the claim records why.
 func TestFixRoundClearsChangesRequested(t *testing.T) {
-	const noHead, unanswered = "ended without a new head", "ended with a blocking finding unanswered"
+	const noHead, unanswered = "unpushed", "unanswered"
 	for _, tc := range []struct {
 		name  string
 		after string // what happens between the push with an answer and the session's end
@@ -458,7 +458,7 @@ func TestFixRoundClearsChangesRequested(t *testing.T) {
 			w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: starts[0].SessionID, Alive: false}}})
 			w.round()
 			w.round()
-			comments := deliver()
+			deliver()
 
 			var reviews int
 			w.one(`select changes_requested, fix_base_sha is not null from claims where id = $1::uuid`, []any{&requested, &underWay}, claim)
@@ -467,19 +467,18 @@ func TestFixRoundClearsChangesRequested(t *testing.T) {
 			if underWay || requested == met || labelled() == met || (reviews == 1) != met {
 				t.Fatalf("under way %v, requested %v, labelled %v, reviews of the new head %d", underWay, requested, labelled(), reviews)
 			}
-			said := strings.Join(comments, "\n")
-			for _, why := range []string{noHead, unanswered} {
-				if strings.Contains(said, why) != (why == tc.why) {
-					t.Fatalf("comments %q, want reason %q", said, tc.why)
-				}
+			var why string
+			w.one(`select coalesce(fix_waiting, '') from claims where id = $1::uuid`, []any{&why}, claim)
+			if why != tc.why {
+				t.Fatalf("waiting %q, want %q", why, tc.why)
 			}
 		})
 	}
 }
 
 // github gives the world's issue n a copy on a fake GitHub carrying the label. deliver sends the
-// issue's pending outbox writes there and returns its comments; labelled reads the label.
-func (w *world) github(n int, label string) (deliver func() []string, labelled func() bool) {
+// issue's pending label writes there; labelled reads the label.
+func (w *world) github(n int, label string) (deliver func(), labelled func() bool) {
 	w.t.Helper()
 	f := fake.New()
 	w.t.Cleanup(f.Close)
@@ -489,10 +488,10 @@ func (w *world) github(n int, label string) (deliver func() []string, labelled f
 	f.EditIssue(w.repo, n, func(is *fake.Issue) { is.Labels = []string{label} })
 	out := &outbox.Worker{Store: w.s, Leader: w.d.Lease, Scopes: []string{w.repo}, Settle: 10 * time.Millisecond,
 		GitHub: github.New("t", github.Options{BaseURL: f.URL(), WriteSpacing: time.Millisecond})}
-	deliver = func() []string {
+	deliver = func() {
 		w.t.Helper()
 		// The claim's other writes (its board fields) have no counterpart on the fake.
-		w.exec(`delete from outbox where payload->>'repo' = $1 and kind not in ('label', 'comment')`, w.repo)
+		w.exec(`delete from outbox where payload->>'repo' = $1 and kind <> 'label'`, w.repo)
 		for {
 			did, err := out.DeliverOne(context.Background())
 			if err != nil {
@@ -502,11 +501,6 @@ func (w *world) github(n int, label string) (deliver func() []string, labelled f
 				break
 			}
 		}
-		var comments []string
-		for _, c := range f.Issue(w.repo, n).Comments {
-			comments = append(comments, c.Body)
-		}
-		return comments
 	}
 	return deliver, func() bool { return slices.Contains(f.Issue(w.repo, n).Labels, label) }
 }

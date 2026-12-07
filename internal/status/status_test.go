@@ -331,3 +331,21 @@ func TestTheme(t *testing.T) {
 		t.Errorf("/theme.css: %d %q %s", rec.Code, rec.Body, rec.Header().Get("Content-Type"))
 	}
 }
+
+// A claim whose changes round ended with the request still on shows the reason recorded then,
+// whatever the findings say since.
+func TestWaitingAfterAFixRound(t *testing.T) {
+	s := world(t)
+	exec(t, s, `update claims set state = 'review', lease_until = null, pull_number = 9, changes_requested = true,
+		fix_abandoned_at = now() where repo = 't/status' and closed_at is null`)
+	for _, why := range []string{"unstarted", "unpushed", "unanswered"} {
+		exec(t, s, `update claims set fix_waiting = $1 where repo = 't/status' and closed_at is null`, why)
+		snap, err := Read(context.Background(), s, inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(snap.Claims) != 1 || snap.Claims[0].Waiting == nil || *snap.Claims[0].Waiting != why {
+			t.Fatalf("%s: claims %+v", why, snap.Claims)
+		}
+	}
+}
