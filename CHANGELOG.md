@@ -5,13 +5,33 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.2.0
+
+Upgrading: run `coordinator migrate` before starting this version (migrations 0041 to 0045).
+Breaking: `submit_review` refuses a clean verdict on a change of code without `skipped`
+(`[]` when no test was skipped); `review-gate` fails while a pull request's review loop is
+stopped; `changes-requested` is removed when the fix session ends, not as soon as it pushes.
+Fix sessions started before the upgrade do not receive amendments live. Landing stays off
+unless a repository sets `land`, and then needs `notifier.alertmanager`.
+
+- status: a lane per written repository (Queue with each issue's wait reason, Working,
+  Review, Ready to land, Landed today), with each lane's worker and reviewer places and, in
+  the header, the machine cap, the budget per provider and the dispatcher switch. Ready to
+  land counts only for the head the merge gate was read on.
+- land: a repository may set `land` to `merge` or `fast-forward` (with `identity` for the
+  latter), and the leader lands a worker's pull request once the merge gate passes; the
+  default, `off`, changes nothing. Landing goes through the outbox, checks the head
+  atomically, and tells a person why a pull request was not landed.
+- review-gate: a stopped review loop fails the gate.
+- dispatch: `changes-requested` is removed when a fix session ends with a new head pushed and
+  every open blocking finding answered; otherwise it stays and the claim and the status page
+  say why.
 - review: deliver SPEC amendments and their source links through fix-session heartbeats and
   restart prompts; record deliveries and show which preceded each answer in later reviews.
 - review: a posted review names the tests skipped in it, as not passed, with each CI check run
   on the reviewed commit and its conclusion, calling CI successful only when a run succeeded and
   none failed; `submit_review` takes `skipped`, required (`[]` for none) for a clean verdict
   on a change of code.
-
 - dispatch: repositories share machine places by a positive `weight` (default 1), with
   longest-waiting ties and idle shares available to other repositories. New work, resumes,
   fix rounds and reviews use the same admission policy; provider caps stay unchanged.
