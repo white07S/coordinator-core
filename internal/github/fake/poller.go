@@ -38,6 +38,24 @@ func (g *GitHub) EditProject(id string, edit func(*Project)) {
 	g.record()
 }
 
+// AutomateStatus moves an issue's board Status as a board workflow does, as the account
+// github-project-automation (a bot).
+func (g *GitHub) AutomateStatus(project, repo string, n int, status string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p, is, now := g.state.Projects[project], g.state.Repos[repo].Issues[n], time.Now()
+	for _, it := range p.Items {
+		if it.ContentID != is.NodeID {
+			continue
+		}
+		it.UpdatedAt, p.UpdatedAt = now, now
+		it.Values[FieldID("Status")] = Value{OptionID: OptionID("Status", status), UpdatedAt: githubTime(now)}
+		is.StatusEvents = append(is.StatusEvents, StatusEvent{Project: project, Status: status,
+			Actor: "Bot", Automated: true, At: githubTime(now)})
+	}
+	g.record()
+}
+
 // EventDelivery injects duplicated/reordered list entries (a poller must deduplicate IDs).
 func (g *GitHub) EventDelivery(duplicate, reverse bool) {
 	g.mu.Lock()

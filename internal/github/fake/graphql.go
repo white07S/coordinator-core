@@ -1,6 +1,7 @@
 package fake
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -19,7 +20,7 @@ type gqlRequest struct {
 // LinkedBranchesPage is the fake's page size for linked branches (small, so paging is exercised).
 var LinkedBranchesPage = 2
 
-var gqlReads = map[string]bool{"OpenIssueDependencies": true, "PullReviews": true, "BoardItems": true, "LabelEvents": true, "RepoInfo": true, "LinkedBranches": true}
+var gqlReads = map[string]bool{"OpenIssueDependencies": true, "PullReviews": true, "BoardItems": true, "LabelEvents": true, "StatusEvents": true, "RepoInfo": true, "LinkedBranches": true}
 
 func isGraphQLRead(body []byte) bool {
 	var req gqlRequest
@@ -126,7 +127,7 @@ func (g *GitHub) graphql(body []byte) (int, any) {
 		return gqlData(map[string]any{"user": map[string]any{"projectV2": map[string]any{
 			"updatedAt": p.UpdatedAt, "items": map[string]any{
 				"pageInfo": map[string]any{"hasNextPage": end < len(nodes), "endCursor": strconv.Itoa(end)}, "nodes": nodes[start:end]}}}})
-	case "LabelEvents", "LinkedBranches", "RepoInfo":
+	case "LabelEvents", "StatusEvents", "LinkedBranches", "RepoInfo":
 		st := g.view()
 		repo := st.Repos[str("owner")+"/"+str("name")]
 		if repo == nil {
@@ -157,12 +158,21 @@ func (g *GitHub) graphql(body []byte) (int, any) {
 					"pageInfo": map[string]any{"hasNextPage": end < len(is.LinkedBranches), "endCursor": strconv.Itoa(end)}}}}})
 		}
 		var nodes []map[string]any
+		if req.OperationName == "StatusEvents" {
+			for _, e := range is.StatusEvents {
+				nodes = append(nodes, map[string]any{"createdAt": e.At, "status": e.Status, "wasAutomated": e.Automated,
+					"actor": map[string]string{"__typename": e.Actor}, "project": map[string]string{"id": e.Project}})
+			}
+			return gqlData(map[string]any{"repository": map[string]any{"issue": map[string]any{
+				"timelineItems": map[string]any{"nodes": nodes}}}})
+		}
 		for _, e := range is.LabelEvents {
 			typ := "UnlabeledEvent"
 			if e.Added {
 				typ = "LabeledEvent"
 			}
-			nodes = append(nodes, map[string]any{"__typename": typ, "createdAt": e.At, "label": map[string]string{"name": e.Label}})
+			nodes = append(nodes, map[string]any{"__typename": typ, "createdAt": e.At, "label": map[string]string{"name": e.Label},
+				"actor": map[string]string{"__typename": cmp.Or(e.Actor, "User")}})
 		}
 		return gqlData(map[string]any{"repository": map[string]any{"issue": map[string]any{
 			"timelineItems": map[string]any{"nodes": nodes}}}})
@@ -196,6 +206,10 @@ func (g *GitHub) graphql(body []byte) (int, any) {
 				it.UpdatedAt, p.UpdatedAt = now, now
 				it.Values[str("field")] = Value{OptionID: str("option"), UpdatedAt: githubTime(now)}
 				repo, is := findByNode(g.state, it.ContentID)
+				if f.Name == "Status" {
+					is.StatusEvents = append(is.StatusEvents, StatusEvent{Project: p.NodeID, Status: f.Options[str("option")],
+						Actor: "User", At: githubTime(now)})
+				}
 				g.effect("field", repo, is.Number, f.Name+"="+f.Options[str("option")])
 				return gqlData(map[string]any{"updateProjectV2ItemFieldValue": map[string]any{
 					"projectV2Item": map[string]string{"id": it.ID}}})

@@ -134,6 +134,7 @@ type Issue struct {
 	SubIssues      []int64
 	LinkedBranches []string
 	LabelEvents    []LabelEvent
+	StatusEvents   []StatusEvent
 }
 
 // Comment is an issue comment of the fake.
@@ -150,6 +151,15 @@ type LabelEvent struct {
 	Label string
 	Added bool
 	At    time.Time
+	// Actor is the kind of account that made it; empty means "User".
+	Actor string
+}
+
+// StatusEvent is a board Status change on an issue's timeline.
+type StatusEvent struct {
+	Project, Status, Actor string
+	Automated              bool
+	At                     time.Time
 }
 
 // Project is a board.

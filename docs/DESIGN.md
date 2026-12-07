@@ -119,6 +119,14 @@ link is left and the label was the coordinator's (an owner's `blocked` without a
 removal on a blocker's closure, with its "Unblocked by" comment, is the sweep's. A release the
 owner caused gives nothing back on GitHub (the owner's label and Status stand; on a reassignment
 only the agent's own label is taken off). Status is reconciled only for an issue on the board, and
+Only a person's change is the owner's edit. The issue's timeline says who made a label or Status
+change (a Status change by its project's status event). A bot's, an app's or a board workflow's
+change is repaired; In Review on a working claim is left alone, and releases it only when the
+timeline shows a person made it, since opening the claim's pull request moves it there before the
+claim is seen in review. A working claim closed as `owner-edit` whose branch has an open pull
+request, whose Status a workflow set to In Review and whose owner label is still the only one, was
+released by mistake: it is reopened in review, with a comment.
+
 Done (GitHub's automation on close) is never taken for the owner's edit. Every decision is checked
 again under the claim's lock and the issue's lock against the state it was made on; durations
 (the settle time) are measured with `field_writes.confirmed_at`, the database's clock.

@@ -838,39 +838,100 @@ const labelEventsQuery = `query LabelEvents($owner: String!, $name: String!, $nu
       timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) {
         nodes {
           __typename
-          ... on LabeledEvent { createdAt label { name } }
-          ... on UnlabeledEvent { createdAt label { name } }
+          ... on LabeledEvent { createdAt actor { __typename } label { name } }
+          ... on UnlabeledEvent { createdAt actor { __typename } label { name } }
         }
       }
     }
   }
 }`
 
-// LastLabelChange is when label was last added to or removed from an issue (GitHub's clock), or
-// the zero time. Reconcile tells lag from someone else's edit with it (DESIGN §1).
-func (c *Client) LastLabelChange(ctx context.Context, repo Repo, number int, label string) (time.Time, error) {
+// Change is one change of a label or of the board Status, as the issue's timeline records it.
+// The zero value is "no record".
+type Change struct {
+	At time.Time // GitHub's clock
+	// Actor is the kind of account that made it ("User", "Bot", ...), or "" when not told.
+	Actor string
+	// Automated says a board workflow made it.
+	Automated bool
+}
+
+// ByPerson says the record shows a person made the change.
+func (c Change) ByPerson() bool { return c.Actor == "User" && !c.Automated }
+
+// ByMachine says the record shows a bot, an app or a board workflow made the change.
+func (c Change) ByMachine() bool { return c.Automated || (c.Actor != "" && c.Actor != "User") }
+
+type timelineNode struct {
+	CreatedAt time.Time
+	Actor     struct {
+		Typename string `json:"__typename"`
+	}
+	Label        struct{ Name string }
+	Status       string
+	WasAutomated bool
+	Project      struct{ ID string }
+}
+
+func (c *Client) timeline(ctx context.Context, op, query string, repo Repo, number int) ([]timelineNode, error) {
 	owner, name, _ := strings.Cut(string(repo), "/")
 	var data struct {
 		Repository struct {
 			Issue struct {
-				TimelineItems struct {
-					Nodes []struct {
-						CreatedAt time.Time
-						Label     struct{ Name string }
-					}
-				}
+				TimelineItems struct{ Nodes []timelineNode }
 			}
 		}
 	}
 	vars := map[string]any{"owner": owner, "name": name, "number": number}
-	if _, err := c.graphql(ctx, "LabelEvents", labelEventsQuery, vars, false, &data); err != nil {
-		return time.Time{}, err
+	if _, err := c.graphql(ctx, op, query, vars, false, &data); err != nil {
+		return nil, err
 	}
-	var last time.Time
-	for _, n := range data.Repository.Issue.TimelineItems.Nodes {
-		if n.Label.Name == label && n.CreatedAt.After(last) {
-			last = n.CreatedAt
+	return data.Repository.Issue.TimelineItems.Nodes, nil
+}
+
+// LastLabelChange is when label was last added to or removed from an issue (GitHub's clock), or
+// the zero time.
+func (c *Client) LastLabelChange(ctx context.Context, repo Repo, number int, label string) (time.Time, error) {
+	last, err := c.LastLabelEdit(ctx, repo, number, label)
+	return last.At, err
+}
+
+// LastLabelEdit is that change with who made it, or the zero Change. Reconcile tells lag from
+// someone else's edit with it (DESIGN §1).
+func (c *Client) LastLabelEdit(ctx context.Context, repo Repo, number int, label string) (Change, error) {
+	nodes, err := c.timeline(ctx, "LabelEvents", labelEventsQuery, repo, number)
+	var last Change
+	for _, n := range nodes {
+		if n.Label.Name == label && n.CreatedAt.After(last.At) {
+			last = Change{At: n.CreatedAt, Actor: n.Actor.Typename}
 		}
 	}
-	return last, nil
+	return last, err
+}
+
+const statusEventsQuery = `query StatusEvents($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      timelineItems(last: 100, itemTypes: [PROJECT_V2_ITEM_STATUS_CHANGED_EVENT]) {
+        nodes {
+          ... on ProjectV2ItemStatusChangedEvent {
+            createdAt status wasAutomated actor { __typename } project { id }
+          }
+        }
+      }
+    }
+  }
+}`
+
+// LastStatusChange is the last time the issue's Status on the board project was changed to
+// status, or the zero Change.
+func (c *Client) LastStatusChange(ctx context.Context, repo Repo, number int, project, status string) (Change, error) {
+	nodes, err := c.timeline(ctx, "StatusEvents", statusEventsQuery, repo, number)
+	var last Change
+	for _, n := range nodes {
+		if n.Project.ID == project && n.Status == status && !n.CreatedAt.Before(last.At) {
+			last = Change{At: n.CreatedAt, Actor: n.Actor.Typename, Automated: n.WasAutomated}
+		}
+	}
+	return last, err
 }

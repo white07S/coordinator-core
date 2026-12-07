@@ -88,6 +88,28 @@ func (s *Service) OpenPull(ctx context.Context, tx pgx.Tx, p Pull) error {
 	return s.pullStatus(ctx, tx, p, "In Review")
 }
 
+// Reopen opens again, in review of its pull request, a working claim that was released by mistake
+// as an owner edit, and says so on the issue. A claim no longer closed that way, or an issue
+// claimed since, is left alone.
+func (s *Service) Reopen(ctx context.Context, tx pgx.Tx, claimID string, p Pull) error {
+	if err := lockIssue(ctx, tx, p.Repo, p.Issue); err != nil {
+		return err
+	}
+	// The lease is only what a working claim must have: OpenPull takes it away.
+	tag, err := tx.Exec(ctx, `update claims c set closed_at=null, close_reason=null, lease_until=now()
+  where c.id=$1::uuid and c.close_reason='owner-edit' and c.state='working'
+    and not exists (select 1 from claims o where o.repo=c.repo and o.issue=c.issue and o.closed_at is null)`, claimID)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	if err := s.OpenPull(ctx, tx, p); err != nil {
+		return err
+	}
+	return outbox.Enqueue(ctx, tx, outbox.Write{Repo: p.Repo, Issue: p.Issue, Key: "claim:" + claimID + ":reopened",
+		Payload: outbox.Comment{Body: fmt.Sprintf("The claim was released by mistake: a board automation, not a person, "+
+			"moved the Status to In Review. It is open again, in review of pull request #%d.", p.Number)}})
+}
+
 // MergePull closes the matching claim even if the first observed PR state is merged. The
 // dispatcher consumes worktree.cleanup_requested and ends the session. Here only its assignment clears.
 func (s *Service) MergePull(ctx context.Context, tx pgx.Tx, p Pull) error {

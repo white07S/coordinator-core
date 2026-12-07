@@ -5,6 +5,9 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- claims: a Status or owner label changed by a bot, an app or a board workflow no longer
+  releases a claim; a claim released that way while its pull request was open is reopened.
+
 ## v0.2.0
 
 Upgrading: run `coordinator migrate` before starting this version (migrations 0041 to 0045).

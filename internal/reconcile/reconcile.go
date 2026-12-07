@@ -9,7 +9,9 @@
 //	rule 1: its last change on GitHub is not later than our last confirmed write: lag; after the
 //	        settle time, write the desired value again (a repair, a new generation);
 //	rule 2: its last change is later than our confirmed write: someone else's edit, which wins:
-//	        an open claim whose label or Status the owner changed is released.
+//	        an open claim whose label or Status the owner changed is released. A change the
+//	        timeline shows a bot, an app or a board workflow made is not the owner's: the value
+//	        is written again, except In Review on a working claim, which its pull request explains.
 //
 // GitHub's timestamps are compared only with GitHub's (field_writes.written_at is the reply's
 // Date header). Reads happen outside transactions; every change is one transaction that starts
@@ -187,6 +189,9 @@ func (r *Reconciler) Round(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("%s#%d %s: %w", f.repo, f.issue, f.name, err))
 		}
 	}
+	if err := r.recoverRound(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	if err := r.twoOwners(ctx); err != nil {
 		errs = append(errs, err)
 	}
@@ -203,10 +208,10 @@ func (r *Reconciler) decide(ctx context.Context, f *field) error {
 		return err
 	}
 	switch {
-	case f.written != nil && last.After(f.written.at):
+	case f.written != nil && last.At.After(f.written.at):
 		// Rule 2 first: changed on GitHub after our confirmed write: someone else's edit, even if
 		// it happens to look like our old value (removed, then put back by the owner).
-		return r.edited(ctx, f)
+		return r.edited(ctx, f, last)
 	case f.written != nil && f.observed == f.written.value:
 		// GitHub shows exactly our last write and nothing changed since, but the state wants
 		// another value and no write of it is queued (rule 0 passed): a write is missing. Send it.
@@ -232,7 +237,7 @@ func (r *Reconciler) decide(ctx context.Context, f *field) error {
 // confirmed write of the claim's own label.
 func (r *Reconciler) reassigned(ctx context.Context, f *field) (bool, error) {
 	for _, other := range f.others {
-		last, err := r.GitHub.LastLabelChange(ctx, github.Repo(f.repo), f.issue, other)
+		last, err := r.GitHub.LastLabelEdit(ctx, github.Repo(f.repo), f.issue, other)
 		if err != nil {
 			return false, err
 		}
@@ -240,7 +245,10 @@ func (r *Reconciler) reassigned(ctx context.Context, f *field) (bool, error) {
 		// write unconfirmed, or the same second) for longer than the settle time: the coordinator
 		// never writes another owner label on a claimed issue, so it is the owner's, and the
 		// claim does not keep an issue with two owners.
-		evidence := f.written != nil && last.After(f.written.at)
+		if last.ByMachine() {
+			continue // an app's label is not the owner's assignment
+		}
+		evidence := f.written != nil && last.At.After(f.written.at)
 		lasting := f.claim.settledFor && (f.written == nil || f.written.settledFor)
 		if evidence || lasting {
 			return true, r.release(ctx, f, "assigned it to "+other)
@@ -249,18 +257,19 @@ func (r *Reconciler) reassigned(ctx context.Context, f *field) (bool, error) {
 	return false, nil
 }
 
-// lastChange is when the field last changed on GitHub (GitHub's clock).
-func (r *Reconciler) lastChange(ctx context.Context, f *field) (time.Time, error) {
+// lastChange is when the field last changed on GitHub (GitHub's clock), and for a label by whom.
+func (r *Reconciler) lastChange(ctx context.Context, f *field) (github.Change, error) {
 	if f.label != "" {
-		return r.GitHub.LastLabelChange(ctx, github.Repo(f.repo), f.issue, f.label)
+		return r.GitHub.LastLabelEdit(ctx, github.Repo(f.repo), f.issue, f.label)
 	}
-	return f.statusAt, nil
+	return github.Change{At: f.statusAt}, nil
 }
 
 // edited turns the owner's edit into a state change: an open claim whose label or Status the
 // owner changed is released and its session ended; the owner's values stand. A field of a claim
-// that has ended already is the owner's now: nothing to do.
-func (r *Reconciler) edited(ctx context.Context, f *field) error {
+// that has ended already is the owner's now: nothing to do. A bot's or a workflow's change is
+// nobody's edit.
+func (r *Reconciler) edited(ctx context.Context, f *field, by github.Change) error {
 	if f.claim == nil {
 		r.concede(f) // a closed claim's field the owner changed: theirs now
 		return nil
@@ -268,6 +277,25 @@ func (r *Reconciler) edited(ctx context.Context, f *field) error {
 	what := "removed the owner:" + f.claim.agent + " label"
 	if f.name == "board:Status" {
 		what = "moved its Status to " + orNone(f.observed)
+		// The board value does not say who set it: the issue's timeline does.
+		change, err := r.GitHub.LastStatusChange(ctx, github.Repo(f.repo), f.issue, r.Board.ProjectID, f.observed)
+		if err != nil {
+			return err
+		}
+		if !change.At.Before(f.written.at) {
+			by = change
+		}
+		// Opening the claim's pull request moves the Status before the claim is seen in review:
+		// only a person's move there counts.
+		if f.observed == "In Review" && f.claim.state == "working" && !by.ByPerson() {
+			if by.ByMachine() {
+				r.concede(f)
+			}
+			return nil
+		}
+	}
+	if by.ByMachine() {
+		return r.repair(ctx, f, "changed by a bot or a board workflow")
 	}
 	return r.release(ctx, f, what)
 }
@@ -523,6 +551,72 @@ func (r *Reconciler) snapshot(ctx context.Context) ([]field, error) {
 	return slices.DeleteFunc(out, func(f field) bool { return f.claim == nil && f.written == nil }), nil
 }
 
+// recoverRound reopens a claim that was released as the owner's edit although a bot or a board
+// workflow moved its Status to In Review: it was working, its branch has an open pull request, and
+// its owner label is still the only one.
+func (r *Reconciler) recoverRound(ctx context.Context) error {
+	type lost struct {
+		claimID, agent string
+		pull           claims.Pull
+		labels         []string
+	}
+	var found []lost
+	err := r.Store.InTx(ctx, pgx.RepeatableRead, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.Leader.Guard(ctx, tx); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `
+			select c.id::text, c.agent, c.repo, c.issue, p.number, c.branch, i.labels
+			  from claims c
+			  join issues i on i.repo = c.repo and i.number = c.issue and i.state = 'open'
+			  join board_items b on b.board = $1 and b.repo = c.repo and b.number = c.issue
+			   and b.fields->'Status'->>'Name' = 'In Review'
+			  join pull_requests p on p.repo = c.repo and p.head_ref = c.branch and p.state = 'open'
+			   and lower(p.head_repo) = lower(c.repo)
+			 where c.close_reason = 'owner-edit' and c.state = 'working' and c.repo = any($2)
+			   and c.closed_at > now() - make_interval(secs => $3)
+			   and not exists (select 1 from claims o where o.repo = c.repo and o.issue = c.issue
+			                      and (o.closed_at is null or o.opened_at > c.opened_at))`,
+			r.boardKey(), r.Repos, r.lookback().Seconds())
+		if err != nil {
+			return err
+		}
+		found, err = pgx.CollectRows(rows, func(cr pgx.CollectableRow) (lost, error) {
+			var x lost
+			return x, cr.Scan(&x.claimID, &x.agent, &x.pull.Repo, &x.pull.Issue, &x.pull.Number, &x.pull.Branch, &x.labels)
+		})
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, x := range found {
+		label := r.Claims.OwnerLabel(x.pull.Repo, x.agent)
+		if !slices.Contains(x.labels, label) || slices.ContainsFunc(x.labels, func(l string) bool {
+			return strings.HasPrefix(l, "owner:") && l != label && l != r.Claims.NeutralLabel()
+		}) {
+			continue // the owner took the label off or assigned it: that release stands
+		}
+		change, err := r.GitHub.LastStatusChange(ctx, github.Repo(x.pull.Repo), x.pull.Issue, r.Board.ProjectID, "In Review")
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !change.ByMachine() {
+			continue
+		}
+		x.pull.HeadRepo, x.pull.Cause = x.pull.Repo, "recover:"+x.claimID
+		errs = append(errs, r.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+			if err := r.Leader.Guard(ctx, tx); err != nil {
+				return err
+			}
+			return r.Claims.Reopen(ctx, tx, x.claimID, x.pull)
+		}))
+	}
+	return errors.Join(errs...)
+}
+
 // twoOwners comments, once per set of labels, on an unclaimed open issue with more than one
 // `owner:*` label: nothing is assigned until the owner keeps one (DESIGN §1).
 func (r *Reconciler) twoOwners(ctx context.Context) error {
@@ -671,11 +765,11 @@ func (r *Reconciler) blocked(ctx context.Context, b blockedIssue) error {
 	if !want && (b.written == nil || b.written.value != "blocked") {
 		return nil // no link, and the label is not ours: the owner's
 	}
-	last, err := r.GitHub.LastLabelChange(ctx, github.Repo(b.repo), b.issue, "blocked")
+	last, err := r.GitHub.LastLabelEdit(ctx, github.Repo(b.repo), b.issue, "blocked")
 	if err != nil {
 		return err
 	}
-	if !want && last.After(b.written.at) {
+	if !want && last.At.After(b.written.at) {
 		return nil // put on again after our write: the owner's now, even without a link
 	}
 	// Lag: the mirror does not show our last write yet. (A label that is exactly ours, but no
@@ -684,12 +778,12 @@ func (r *Reconciler) blocked(ctx context.Context, b blockedIssue) error {
 	if b.labelled {
 		observed = "blocked"
 	}
-	lag := b.written != nil && observed != b.written.value && !last.After(b.written.at)
+	lag := b.written != nil && observed != b.written.value && !last.At.After(b.written.at)
 	if lag && !b.written.settledFor {
 		return nil // our own write, not yet visible: wait (rule 1)
 	}
 	writes := []outbox.Write{{Repo: b.repo, Issue: b.issue, Payload: outbox.Label{Name: "blocked", Present: want}}}
-	if want && b.written != nil && b.written.value == "blocked" && last.After(b.written.at) {
+	if want && b.written != nil && b.written.value == "blocked" && last.At.After(b.written.at) {
 		// Someone took our `blocked` off while a blocker is open: put it back, and say why, once
 		// per set of open blockers (the owner's action is not repeated, so this ends here). A
 		// removal that was our own (the sweep's, or ours when the links changed) gets no comment.

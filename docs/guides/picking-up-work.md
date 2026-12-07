@@ -184,6 +184,12 @@ gets a comment and is left to you.
 | `/release` | `released` | The issue back in Todo; the session is stopped. |
 | `/reject`, `/dup-of #n` | `released` | The issue is closed as not planned, Status Done. |
 
+Only a person's change counts. A label or Status that a bot, an app or a board workflow changed
+is written again, and a move to In Review while the agent is still working (what opening its pull
+request does) changes nothing. A claim that was released over such a move, with its pull request
+open and its owner label still the only one, is opened again in review, with a comment (for 7 days
+after the release).
+
 A claim in review (its pull request open) is ended with its pull request: `/release`,
 `/reject` and `/dup-of` answer that you should close the pull request first. After a release
 the issue waits the grace again before another unassigned agent takes it.
