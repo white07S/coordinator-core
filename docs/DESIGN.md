@@ -1507,7 +1507,16 @@ watches, ends and cleans up what runs.
   with its usage unknown one session of it in all (`budget.Working` counts across repositories).
   The old global `workers.<provider>.concurrency` is gone (the file refuses it). One function
   (`dispatch.room`) says where a session fits; new work, resumed and paused work, fix rounds and
-  reviews all ask it for their repository.
+  reviews all ask it for their repository. The repositories file's positive integer `weight`
+  (default 1) gives a repository its relative share of the machine. Before each admission,
+  `room` ranks repositories by their deficit below that share of occupied plus available places,
+  across providers and session kinds; equal deficits go to the repository waiting longest since
+  its last admission (name order on the first tie). If shares are not whole places,
+  unserved fractions carry forward across successful admissions and add to the deficit, so
+  rounding cannot permanently exclude a repository even on a one-place machine. Waiting
+  order and fractional credit are held by the dispatcher and reset on restart. The dispatcher
+  tries the existing start paths in the selected repository. If none can start, it lends its share to the others for this round.
+  No running session is stopped to enforce shares; ending sessions count until confirmed gone.
 - **Touches **: the Task form's Touches (and `submit_task`'s `touches`) lists the paths or
   crate folders a change will touch, one per line or comma. A new session's `claim_next` is
   limited to the repositories with a place (`claims.Within`) and passes over an issue whose
@@ -1523,7 +1532,8 @@ watches, ends and cleans up what runs.
   would let it start (its way blocked by another provider's work), it holds nothing else up.
   Repository names compare without case. Known limits: a session the owner starts by hand, or a
   worker that calls `claim_next` itself despite its prompt, is not limited; an issue with no
-  Touches waits while issues beside each other keep the repository busy (nothing keeps its turn).
+  Touches can still wait while disjoint issues keep the same repository busy: weighted places
+  arbitrate between repositories, not between issues within one repository.
 - **Starting** (when `dispatcher.enabled`; off until the owner's go-live): for
   each provider in `dispatcher.workers` with a place (above), the dispatcher commits a session (`started_by = dispatcher`, `starting`; intent before
   effect, §6), then claims for the provider's worker agent through `claim_next` (so the budget,
