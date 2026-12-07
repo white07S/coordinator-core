@@ -58,6 +58,9 @@ func compare(r *Repo, spec string) (int, any) {
 	if sha, branch := r.BranchSHAs[base]; branch {
 		base = sha
 	}
+	if sha, branch := r.BranchSHAs[head]; branch {
+		head = sha
+	}
 	old, new := history(r, base), history(r, head)
 	status := "diverged"
 	switch {
@@ -81,7 +84,11 @@ func compare(r *Repo, spec string) (int, any) {
 	}
 	commits := []map[string]any{}
 	for _, s := range shas {
-		commits = append(commits, map[string]any{"sha": s, "commit": map[string]any{
+		parents := []map[string]string{}
+		for _, p := range r.Commits[s].Parents {
+			parents = append(parents, map[string]string{"sha": p})
+		}
+		commits = append(commits, map[string]any{"sha": s, "parents": parents, "commit": map[string]any{
 			"author": who(r.Commits[s].Author), "committer": who(r.Commits[s].Committer)}})
 	}
 	return http.StatusOK, map[string]any{"status": status, "total_commits": len(commits), "commits": commits}

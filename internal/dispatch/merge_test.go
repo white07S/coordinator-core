@@ -1,0 +1,238 @@
+package dispatch
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/white07S/coordinator-core/internal/github"
+	"github.com/white07S/coordinator-core/internal/github/fake"
+	"github.com/white07S/coordinator-core/internal/outbox"
+	"github.com/white07S/coordinator-core/internal/prflow"
+	"github.com/white07S/coordinator-core/internal/reviews"
+)
+
+func TestLandBehindBase(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		rounds                     int
+		conflict, finding, command bool
+	}{
+		{name: "clean", rounds: 1}, {name: "settled findings", rounds: 1}, {name: "finding", rounds: 1, finding: true},
+		{name: "conflict", rounds: 1, conflict: true}, {name: "clean after second round", rounds: 2},
+		{name: "review command after first round", rounds: 1, command: true},
+		{name: "review command after second round", rounds: 2, command: true},
+		{name: "clean at limit", rounds: 3}, {name: "finding at limit", rounds: 3, finding: true}, {name: "review command at limit", rounds: 3, command: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			w, claim := reviewWorld(t)
+			var branch string
+			w.one(`select branch from claims where id = $1::uuid`, []any{&branch}, claim)
+			w.pulls.heads[branch] = sha("1")
+			w.exec(`insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, verdict, round)
+    values ($1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 'posted', 'clean', $4)`, w.repo, claim, sha("1"), tc.rounds)
+			w.exec(`insert into review_loops (repo, pull, rounds, last_head) values ($1, 31, $2, $3)`, w.repo, tc.rounds, sha("1"))
+			if tc.name == "settled findings" {
+				w.exec(`update reviews set verdict = 'changes' where repo = $1`, w.repo)
+				w.exec(`insert into review_findings (repo, pull, n, review_id, round, severity, claim, proof_kind, proof, fingerprint, state)
+					select repo, pull, 1, id, round, 'blocking', 'Settled finding', 'rule', 'A rule', 'settled', 'dropped'
+					from reviews where repo = $1`, w.repo)
+			}
+			w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+			f := fake.New()
+			defer f.Close()
+			f.AddRepo(w.repo)
+			for f.AddIssue(w.repo, "change") < 31 {
+			}
+			const identity = "Example <user@example.com>"
+			f.AddCommit(w.repo, "base1", fake.Commit{})
+			f.AddCommit(w.repo, "base2", fake.Commit{Parents: []string{"base1"}})
+			f.AddCommit(w.repo, sha("1"), fake.Commit{Parents: []string{"base1"}, Author: identity, Committer: identity})
+			f.SetBranchTip(w.repo, "main", "base2", time.Now())
+			f.SetCheckRuns(w.repo, sha("1"), [2]string{"completed", "success"})
+			f.EditIssue(w.repo, 31, func(is *fake.Issue) {
+				is.IsPR, is.Author, is.BaseRef, is.HeadRef, is.HeadSHA, is.HeadRepo = true, workerLogin, "main", branch, sha("1"), w.repo
+				is.Files = []string{"x.go"}
+			})
+			client := github.New("test", github.Options{BaseURL: f.URL(), WriteSpacing: time.Millisecond})
+			land := &prflow.Lander{Store: w.s, Lease: w.d.Lease, GitHub: client, WorkerLogin: workerLogin,
+				Rules: map[string]prflow.Rule{w.repo: {Method: prflow.LandFastForward, Name: "Example", Email: "user@example.com"}}}
+			for range 2 {
+				if err := land.Round(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var requested string
+			w.one(`select merge_requested_head from claims where id = $1::uuid`, []any{&requested}, claim)
+			if requested != sha("1") || f.BranchSHA(w.repo, "main") != "base2" {
+				t.Fatal("behind head was not queued for a merge")
+			}
+			if tc.conflict {
+				w.pulls.merge = github.MergeConflict
+			}
+			w.round()
+			starts := w.workStarts(w.sync(SyncRequest{}))
+			if len(starts) != 1 {
+				t.Fatalf("merge starts: %+v", starts)
+			}
+			fix := starts[0]
+			var reason string
+			w.one(`select fix_reason from claims where id = $1::uuid`, []any{&reason}, claim)
+			want := "merge"
+			if tc.conflict {
+				want = "conflict"
+			}
+			if reason != want || !strings.Contains(fix.Payload.Prompt, "never rebase or force-push") {
+				t.Fatalf("reason %s, prompt %s", reason, fix.Payload.Prompt)
+			}
+			w.sync(SyncRequest{Done: []DoneReport{{ID: fix.ID, OK: true}}})
+			// The worker pushes a two-parent merge, preserving the reviewed first parent.
+			f.AddCommit(w.repo, sha("2"), fake.Commit{Parents: []string{sha("1"), "base2"}, Author: identity, Committer: identity})
+			f.EditIssue(w.repo, 31, func(is *fake.Issue) { is.HeadSHA = sha("2") })
+			w.pulls.heads[branch], w.pulls.pr.Head.SHA = sha("2"), sha("2")
+			w.pulls.merge, w.pulls.checks = github.MergeClean, github.ChecksPending
+			w.pulls.delta = []string{"x.go"}
+			w.pulls.comparisons = map[string]github.Comparison{
+				sha("1") + "..." + sha("2"): {Status: "ahead", Commits: []github.Commit{{SHA: sha("2"), Parents: []string{sha("1"), "base2"}}}},
+				"base2...main":              {Status: "identical"},
+			}
+			w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: fix.SessionID, Alive: false}}})
+			w.d.reviewChecked = nil
+			w.round()
+			if _, ok := w.reviewStart(); ok {
+				t.Fatal("review started before CI passed")
+			}
+			if tc.command {
+				if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+					msg, err := reviews.Owner(ctx, tx, w.repo, 31, "review", "", "")
+					if err == nil && !strings.Contains(msg, "merge-only") {
+						t.Errorf("command: %s", msg)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.pulls.checks = github.ChecksSuccess
+			f.SetCheckRuns(w.repo, sha("2"), [2]string{"completed", "success"})
+			w.d.reviewChecked = nil
+			w.round()
+			a, ok := w.reviewStart()
+			if !ok {
+				t.Fatal("no merge review")
+			}
+			if !strings.Contains(a.Payload.Prompt, "merge-only review") || !strings.Contains(a.Payload.Prompt, "git diff "+sha("1")+"..HEAD") {
+				t.Fatal(a.Payload.Prompt)
+			}
+			var mergeOnly bool
+			var round int
+			var conclusion string
+			w.one(`select merge_only, round, check_runs->0->>'conclusion' from reviews where id = $1::uuid`,
+				[]any{&mergeOnly, &round, &conclusion}, a.Payload.Review.ID)
+			if conclusion != "success" {
+				t.Fatalf("merge review lost its CI evidence: %q", conclusion)
+			}
+			if !mergeOnly || round != tc.rounds {
+				t.Fatalf("merge %v round %d", mergeOnly, round)
+			}
+			sub := reviews.Submission{Stage: "review", Verdict: "clean", Checked: "go test ./...: ok example.com/pkg 0.1s", Skipped: []string{}}
+			if tc.finding {
+				sub.Verdict = "changes"
+				sub.Findings = []reviews.Finding{{Severity: "blocking", File: "x.go", Claim: "The merged changes disagree.", Proof: &reviews.Proof{Kind: "rule", Quote: "Preserve the shared invariant."}}}
+			}
+			if _, err := reviews.Submit(ctx, w.s, a.Payload.Review.ID, sub, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := reviews.Submit(ctx, w.s, a.Payload.Review.ID, reviews.Submission{Stage: "notes"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			var rounds, maximum int
+			w.one(`select rounds, max_rounds from review_loops where repo = $1 and pull = 31`, []any{&rounds, &maximum}, w.repo)
+			if rounds != tc.rounds || maximum != 3 {
+				t.Fatalf("round budget changed: %d/%d", rounds, maximum)
+			}
+			var body string
+			w.one(`select payload->'args'->>'body' from outbox where idem_key = $1`, []any{&body}, "review:"+a.Payload.Review.ID)
+			if !strings.Contains(body, "merge-only review") || !strings.Contains(body, "no review round consumed") {
+				t.Fatal(body)
+			}
+			if err := land.Round(ctx); err != nil {
+				t.Fatal(err)
+			}
+			// Deliver the recorded landing intent, leaving unrelated test fixtures' writes alone.
+			var n int
+			w.one(`select count(*) from outbox where kind = 'land' and payload->>'repo' = $1`, []any{&n}, w.repo)
+			if tc.finding {
+				if n != 0 {
+					t.Fatal("finding did not block landing")
+				}
+				return
+			}
+			if n != 1 {
+				t.Fatalf("landing intents %d", n)
+			}
+			if _, err := land.Deliver(ctx, github.Repo(w.repo), 31, outbox.Land{Method: prflow.LandFastForward, Head: sha("2"), Base: "main"}, fmt.Sprintf("test-land:%s", w.repo), false); err != nil {
+				t.Fatal(err)
+			}
+			if f.BranchSHA(w.repo, "main") != sha("2") {
+				t.Fatal("clean merge review did not land")
+			}
+		})
+	}
+}
+
+func TestMergeRequestDoesNotRepeatAfterNoPush(t *testing.T) {
+	w, claim := reviewWorld(t)
+	var branch string
+	w.one(`select branch from claims where id=$1::uuid`, []any{&branch}, claim)
+	w.pulls.heads[branch] = sha("1")
+	w.exec(`update claims set merge_requested_head=$2 where id=$1::uuid`, claim, sha("1"))
+	w.exec(`insert into reviews (repo,pull,issue,claim_id,head_sha,base_ref,author_provider,reviewer_provider,state,verdict)
+ values ($1,31,30,$2::uuid,$3,'main','claude','codex','posted','clean')`, w.repo, claim, sha("1"))
+	w.exec(`insert into review_loops (repo,pull,rounds,last_head) values ($1,31,1,$2)`, w.repo, sha("1"))
+	w.exec(`update dispatches set done_at=now()-interval '10 minutes'`)
+	w.round()
+	starts := w.workStarts(w.sync(SyncRequest{}))
+	if len(starts) != 1 {
+		t.Fatalf("starts: %+v", starts)
+	}
+	a := starts[0]
+	w.sync(SyncRequest{Done: []DoneReport{{ID: a.ID, OK: true}}})
+	w.exec(`update dispatches set done_at=now()-interval '10 minutes' where id=$1`, a.ID)
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: a.SessionID, Alive: false}}})
+	w.round()
+	w.round()
+	if got := w.workStarts(w.sync(SyncRequest{})); len(got) != 0 {
+		t.Fatalf("repeated attempt: %+v", got)
+	}
+	var attempted string
+	var fixing bool
+	w.one(`select merge_attempted_head,fix_base_sha is not null from claims where id=$1::uuid`, []any{&attempted, &fixing}, claim)
+	if attempted != sha("1") || fixing {
+		t.Fatalf("attempt %s, fixing %v", attempted, fixing)
+	}
+	var records int
+	w.one(`select count(*) from outbox where idem_key = $1`, []any{&records}, fmt.Sprintf("merge-base:%s#31:%s:failed", w.repo, sha("1")))
+	if records != 1 {
+		t.Fatalf("failure records: %d", records)
+	}
+}
+
+func TestCleanAtLimitDoesNotGiveOrdinaryCommitAFreeRound(t *testing.T) {
+	w, claim := reviewWorld(t)
+	w.exec(`insert into reviews (repo,pull,issue,claim_id,head_sha,base_ref,author_provider,reviewer_provider,state,verdict,round)
+ values ($1,31,30,$2::uuid,$3,'main','claude','codex','posted','clean',3)`, w.repo, claim, sha("1"))
+	w.exec(`insert into review_loops (repo,pull,rounds,last_head) values ($1,31,3,$2)`, w.repo, sha("1"))
+	w.pulls.pr.Head.SHA = sha("2")
+	w.pulls.comparisons = map[string]github.Comparison{sha("1") + "..." + sha("2"): {Status: "ahead", Commits: []github.Commit{{SHA: sha("2"), Parents: []string{sha("1")}}}}}
+	w.round()
+	var n int
+	w.one(`select count(*) from reviews where repo=$1 and head_sha=$2`, []any{&n}, w.repo, sha("2"))
+	if n != 0 {
+		t.Fatal("ordinary commit received a free review")
+	}
+}

@@ -1470,6 +1470,15 @@ landing is recorded in a comment on the pull request with the gate's lines (in a
 repository only the conditions' names) and the landed commit. The write scope applies as to every
 write; the dispatcher's switch does not (turn landing off with `land`).
 
+*Behind the base.* Before recording a fast-forward intent, a passing gate whose head has
+diverged from the base requests a merge-of-base fix round on the claim, once per reviewed
+head. The dispatcher reuses its fix lifecycle and conflict prompt, preserving history.
+After a clean review, a new two-parent merge whose first parent is the reviewed head and
+whose second parent is in the reviewed base branch's history receives a merge-only review
+of the delta. Its outcome is posted normally, but `review_loops.rounds` does not increase.
+This remains possible after a clean final round; `/review` requests the same check without
+resetting the loop. Findings still block the gate and obey the ordinary fix and stop rules.
+
 *Left for a human.* What is not landed (the gate failing, the identity or the base refusing,
 GitHub refusing) fires the notice `land-<owner>-<repo>-<pull>` with why, on the `dispatch` route,
 once two rounds in a row found it; while its checks are pending, the head's review waits or runs,
