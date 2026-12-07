@@ -197,3 +197,132 @@ func TestUrgentBlockedByOthersPausesNothing(t *testing.T) {
 		t.Fatalf("paused or started: ends %+v starts %+v", ends, starts)
 	}
 }
+
+// A full four-place machine keeps the 2/1/1 allocation across successive batches,
+// including starts by different providers. Idle repositories lend their places.
+func TestWeightedRepositoryStarts(t *testing.T) {
+	for _, settings := range []struct {
+		idle   bool
+		places int
+	}{{false, 4}, {true, 4}, {false, 1}, {false, 3}, {false, 5}} {
+		idle, places := settings.idle, settings.places
+		t.Run(fmt.Sprintf("idle=%v/places=%d", idle, places), func(t *testing.T) {
+			w, other := twoRepos(t, 24)
+			third := w.repo + "c"
+			w.d.Places.Repo[third] = map[string]int{"claude": 2, "codex": 2}
+			w.d.Places.Weight = map[string]int{strings.ToUpper(w.repo): 2}
+			for i := 1; i <= 24; i++ {
+				w.issueIn(third, i, "S", fmt.Sprintf("### Touches\n\npart/%d\n", i))
+			}
+			if idle {
+				w.exec(`delete from board_items where repo = $1`, w.repo)
+			}
+			var busy int
+			w.one(`select count(*) from sessions where started_by = 'dispatcher' and gone_at is null`, []any{&busy})
+			w.d.Places.Max = busy + places
+			total := map[string]int{}
+			admissions := 24
+			if places == 5 {
+				admissions = 20
+			}
+			for round := 0; round < admissions/places; round++ {
+				w.round()
+				starts := w.actions(w.sync(SyncRequest{}), "start")
+				if len(starts) != places {
+					t.Fatalf("round %d: %d starts, want %d", round, len(starts), places)
+				}
+				w.round() // full: nothing else can be admitted
+				for _, a := range starts {
+					total[a.Payload.Repo]++
+					w.exec(`update claims set closed_at = now(), close_reason = 'merged', lease_until = null where session_id = $1::uuid`, a.SessionID)
+					w.exec(`update dispatches set state = 'done', done_at = now() - interval '10 minutes' where session_id = $1::uuid`, a.SessionID)
+					w.exec(`update sessions set gone_at = now(), state = 'ended', ended_at = now() where id = $1::uuid`, a.SessionID)
+				}
+			}
+			want := map[string]int{w.repo: admissions / 2, other: admissions / 4, third: admissions / 4}
+			if idle {
+				want = map[string]int{other: 12, third: 12}
+			}
+			if fmt.Sprint(total) != fmt.Sprint(want) {
+				t.Fatalf("starts %v, want %v", total, want)
+			}
+		})
+	}
+}
+
+// A fix or paused session cannot bypass the repository selected for a free place.
+func TestRepositoryShareBeforeResume(t *testing.T) {
+	for _, paused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("paused=%v", paused), func(t *testing.T) {
+			w := newWorld(t)
+			w.issue(1, "S", "")
+			sid, a := w.started()
+			cid, _, _ := w.claimOf(sid)
+			if paused {
+				w.exec(`update claims set paused_at = now() where id = $1::uuid`, cid)
+			} else {
+				w.exec(`update claims set state = 'review', lease_until = null, pull_number = 7, changes_requested = true where id = $1::uuid`, cid)
+				w.pulls.heads[a.Payload.Branch] = "aaa"
+			}
+			w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: sid, Alive: false}}})
+			w.exec(`update dispatches set done_at = now() - interval '10 minutes' where session_id = $1::uuid`, sid)
+			other := w.repo + "b"
+			w.issueIn(other, 2, "S", "")
+			w.d.Places.Repo[other] = map[string]int{"claude": 1}
+			w.d.Places.Weight = map[string]int{other: 2}
+			var busy int
+			w.one(`select count(*) from sessions where started_by = 'dispatcher' and gone_at is null`, []any{&busy})
+			w.d.Places.Max = busy + 1
+			w.round()
+			starts := w.actions(w.sync(SyncRequest{}), "start")
+			if len(starts) != 1 || starts[0].Payload.Repo != other {
+				t.Fatalf("starts %+v; wanted the repository below its share", starts)
+			}
+		})
+	}
+}
+
+func TestRepositoryShareBeforeReview(t *testing.T) {
+	w, _ := reviewWorld(t)
+	other := w.repo + "b"
+	w.issueIn(other, 2, "S", "")
+	w.d.Places.Repo[other] = map[string]int{"claude": 0, "codex": 1}
+	w.d.Places.Weight = map[string]int{other: 2}
+	var busy int
+	w.one(`select count(*) from sessions where started_by = 'dispatcher' and gone_at is null`, []any{&busy})
+	w.d.Places.Max = busy + 1
+	w.round()
+	starts := w.actions(w.sync(SyncRequest{}), "start")
+	if len(starts) != 1 || starts[0].Payload.Repo != other || starts[0].Payload.Review != nil {
+		t.Fatalf("starts %+v; wanted new work in the repository below its share", starts)
+	}
+}
+
+// With equal deficits, the repository already waiting wins, even if its name
+// sorts later. Ending processes remain counted until the runner confirms them gone.
+func TestRepositoryShareWaitAndEnding(t *testing.T) {
+	w, other := twoRepos(t, 3)
+	var busy int
+	w.one(`select count(*) from sessions where started_by = 'dispatcher' and gone_at is null`, []any{&busy})
+	w.d.Places.Max = busy + 1
+	w.d.placeWaiting = map[string]time.Time{w.repo: time.Now(), other: time.Now().Add(-time.Hour)}
+	w.round()
+	starts := w.actions(w.sync(SyncRequest{}), "start")
+	if len(starts) != 1 || starts[0].Payload.Repo != other {
+		t.Fatalf("longest waiting repository lost: %+v", starts)
+	}
+	a := starts[0]
+	w.exec(`update sessions set state = 'ended', ended_at = now() where id = $1::uuid`, a.SessionID)
+	w.exec(`update dispatches set state = 'done', done_at = now() - interval '10 minutes' where session_id = $1::uuid`, a.SessionID)
+	w.exec(`update claims set closed_at = now(), close_reason = 'merged', lease_until = null where session_id = $1::uuid`, a.SessionID)
+	w.round()
+	if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 0 {
+		t.Fatalf("started before process confirmed gone: %+v", starts)
+	}
+	w.exec(`update sessions set gone_at = now() where id = $1::uuid`, a.SessionID)
+	w.round()
+	starts = w.actions(w.sync(SyncRequest{}), "start")
+	if len(starts) != 1 || starts[0].Payload.Repo != w.repo {
+		t.Fatalf("repository waiting through the full machine lost: %+v", starts)
+	}
+}

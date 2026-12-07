@@ -133,6 +133,14 @@ type Dispatcher struct {
 	// reviewed; empty: none); ReviewURL is the review endpoint reviewer sessions reach.
 	WorkerLogin, ReviewURL string
 
+	// Admission state belongs to the single Round goroutine. Each attempt is restricted
+	// to one repository; an unsuccessful repository lends its share for this round.
+	placeRepo    string
+	placeSkipped map[string]bool
+	placeWaiting map[string]time.Time
+	placeCredit  map[string]float64
+	placeShare   map[string]float64
+
 	reviewChecked map[string]time.Time // claim -> when its pull request was last asked (one goroutine)
 }
 
@@ -372,8 +380,8 @@ func (d *Dispatcher) repairStarts(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// startAll starts sessions for each provider while it has room and work (work: worker sessions
-// too, else only reviews); paused are the providers held back after a failure.
+// startAll admits one session at a time in repository share order (work: worker
+// sessions too, else only reviews). Failed providers are held back for this round.
 func (d *Dispatcher) startAll(ctx context.Context, work bool) (paused []string, err error) {
 	providers := make([]string, 0, len(d.Workers))
 	for p := range d.Workers {
@@ -389,66 +397,85 @@ func (d *Dispatcher) startAll(ctx context.Context, work bool) (paused []string, 
 			return err
 		}); err != nil {
 			errs = append(errs, err)
+			paused = append(paused, p)
 			continue
 		}
 		if failing {
 			paused = append(paused, p)
 			continue
 		}
-		if !work {
-			errs = append(errs, d.startReviews(ctx, p, w))
+	}
+	// Prepare urgent work once per provider, even when the machine is full: a pause
+	// can free the place it needs. Admission below still follows repository shares.
+	urgent := map[string]bool{}
+	for _, p := range providers {
+		if slices.Contains(paused, p) || !work {
 			continue
 		}
-		// Urgent work first: while claim_next would hand this agent an urgent issue, a
-		// routine session is paused to make way (one a round; pauseForUrgent), and the places
-		// freed go to new work (claim_next gives the urgent issue first), not to paused or fix
-		// rounds. An urgent issue nothing can make way for holds nothing up.
+		w := d.Workers[p]
 		var waiting bool
-		if err := d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		err := d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
 			waiting, err = d.Claims.UrgentWaiting(ctx, tx, w.Agent)
 			return err
-		}); err != nil {
+		})
+		if err == nil && waiting {
+			waiting, err = d.pauseForUrgent(ctx, p, w)
+		}
+		if err != nil {
 			errs = append(errs, err)
+			paused = append(paused, p)
 			continue
 		}
-		if waiting {
-			held, err := d.pauseForUrgent(ctx, p, w)
-			if err != nil {
-				errs = append(errs, fmt.Errorf("dispatch: pausing for urgent work (%s): %w", p, err))
-			}
-			waiting = held || err != nil
+		urgent[p] = waiting
+	}
+	d.placeSkipped = map[string]bool{}
+	defer func() { d.placeRepo, d.placeSkipped = "", nil }()
+	if d.placeWaiting == nil {
+		d.placeWaiting = map[string]time.Time{}
+	}
+	if d.placeCredit == nil {
+		d.placeCredit = map[string]float64{}
+	}
+	for {
+		var repos []string
+		err := d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+			repos, err = d.room(ctx, tx, "", false)
+			return err
+		})
+		if err != nil || len(repos) == 0 {
+			errs = append(errs, err)
+			break
 		}
-		if !waiting {
-			for { // paused work resumes before anything else
-				resumed, err := d.resumePaused(ctx, p, w)
-				if err != nil {
-					errs = append(errs, fmt.Errorf("dispatch: resuming paused work (%s): %w", p, err))
-				}
-				if err != nil || !resumed {
-					break
-				}
+		d.placeRepo = repos[0]
+		started := false
+		for _, p := range providers {
+			if slices.Contains(paused, p) {
+				continue
 			}
-			for { // a review with changes requested goes before new work
-				resumed, err := d.resumeOne(ctx, p, w)
-				if err != nil {
-					errs = append(errs, fmt.Errorf("dispatch: resuming a %s session: %w", p, err))
-				}
-				if err != nil || !resumed {
-					break
-				}
-			}
-			// then independent reviews of the other provider's pull requests
-			errs = append(errs, d.startReviews(ctx, p, w))
-		}
-		for {
-			started, err := d.startOne(ctx, p, w)
+			started, err = d.startInRepository(ctx, p, d.Workers[p], work, urgent[p])
 			if err != nil {
-				errs = append(errs, fmt.Errorf("dispatch: starting a %s session: %w", p, err))
+				errs = append(errs, err)
 			}
-			if err != nil || !started {
+			if started {
 				break
 			}
 		}
+		if started {
+			d.placeWaiting[d.placeRepo] = time.Now()
+			// Carry unserved fractions forward so whole-place rounding does not
+			// repeatedly favor the same repository.
+			for repo, share := range d.placeShare {
+				d.placeCredit[repo] += share
+			}
+			if len(d.placeShare) > 0 {
+				d.placeCredit[d.placeRepo]--
+			}
+		} else {
+			d.placeSkipped[d.placeRepo] = true
+			delete(d.placeWaiting, d.placeRepo)
+			delete(d.placeCredit, d.placeRepo)
+		}
+		d.placeRepo = ""
 	}
 	return paused, errors.Join(errs...)
 }
@@ -464,6 +491,30 @@ func pausedAfterFailure(ctx context.Context, tx pgx.Tx, agent string) (paused bo
 		         and not exists (select 1 from dispatches e where e.session_id = s.id and e.kind = 'end'))))`,
 		agent, pauseFor.Seconds(), quickDeath.Seconds()).Scan(&paused)
 	return paused, err
+}
+
+// startInRepository tries the existing work priorities for one admission. All paths
+// ask room, which restricts them to the repository selected by the place policy.
+func (d *Dispatcher) startInRepository(ctx context.Context, provider string, w Worker, work, urgent bool) (bool, error) {
+	var attempts []func(context.Context, string, Worker) (bool, error)
+	if !urgent {
+		if work {
+			attempts = append(attempts, d.resumePaused, d.resumeOne)
+		}
+		attempts = append(attempts, d.startReview)
+	}
+	if work {
+		attempts = append(attempts, d.startOne)
+	}
+	var errs []error
+	for _, attempt := range attempts {
+		started, err := attempt(ctx, provider, w)
+		errs = append(errs, err)
+		if started {
+			return true, errors.Join(errs...)
+		}
+	}
+	return false, errors.Join(errs...)
 }
 
 // startOne starts one session of the provider if it has room and claim_next gives it work:

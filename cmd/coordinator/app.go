@@ -86,7 +86,7 @@ func dispatchWorkers(cfg config.Config) map[string]dispatch.Worker {
 // dispatchPlaces is how many dispatcher sessions run at once, as configured.
 func dispatchPlaces(cfg config.Config) dispatch.Places {
 	return dispatch.Places{Max: cfg.Coordinator.Dispatcher.MaxSessions, Repo: cfg.Tracker.GitHub.RepoWorkers(),
-		Review: cfg.Tracker.GitHub.RepoReviewers()}
+		Review: cfg.Tracker.GitHub.RepoReviewers(), Weight: cfg.Tracker.GitHub.Weights}
 }
 
 // build makes every part. notifier may be nil: then no part sends notices.

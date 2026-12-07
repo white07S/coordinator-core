@@ -8,7 +8,7 @@
   "public_identity": {"name": "acme", "email": "1+acme@users.noreply.github.com"},
   "owner_token_expires": "2030-01-31",
   "repositories": {
-    "shop": {"full_name": "acme/shop", "project": "Shop", "workers": {"claude": 2, "codex": 1},
+    "shop": {"full_name": "acme/shop", "project": "Shop", "weight": 2, "workers": {"claude": 2, "codex": 1},
              "reviewers": {"claude": 1, "codex": 1}},
     "docs": {"full_name": "acme/docs", "project": "Docs", "public": true}
   }

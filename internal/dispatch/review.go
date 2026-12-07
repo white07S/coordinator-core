@@ -63,7 +63,7 @@ func (d *Dispatcher) resumeOne(ctx context.Context, provider string, w Worker) (
 	err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		// Changes requested first; then conflicts; then failed checks.
 		for _, q := range []struct{ sql, reason string }{{resumable, "changes"}, {conflicted, "conflict"}, {checksRed, "checks"}} {
-			rows, err := tx.Query(ctx, q.sql+` order by c.last_activity_at limit 20`, w.Agent, outbox.KindLabel)
+			rows, err := tx.Query(ctx, q.sql+` and ($3 = '' or lower(c.repo) = lower($3)) order by c.last_activity_at limit 20`, w.Agent, outbox.KindLabel, d.placeRepo)
 			if err != nil {
 				return err
 			}

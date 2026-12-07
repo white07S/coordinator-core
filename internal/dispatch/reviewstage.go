@@ -308,20 +308,6 @@ type waitingReview struct {
 	issue, pull, round                                        int
 }
 
-// startReviews starts this provider's waiting reviews and arbitrations while it has budget and
-// reviewer places.
-func (d *Dispatcher) startReviews(ctx context.Context, provider string, w Worker) error {
-	for {
-		started, err := d.startReview(ctx, provider, w)
-		if err != nil {
-			return fmt.Errorf("dispatch: starting a %s review: %w", provider, err)
-		}
-		if !started {
-			return nil
-		}
-	}
-}
-
 // startReview starts one waiting review or arbitration of this provider, if it has budget and a
 // free place. Never one by the author's own provider: without the other, it waits.
 func (d *Dispatcher) startReview(ctx context.Context, provider string, w Worker) (bool, error) {
