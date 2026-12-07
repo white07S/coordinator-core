@@ -777,12 +777,8 @@ func (r *Reconciler) blockedRound(ctx context.Context) error {
 const blockedQuery = `
 	select * from (
 	  select i.repo, i.number, 'blocked' = any(i.labels) as labelled,
-	         array(select d.blocker_repo || '#' || d.blocker_issue
-	                 from dependencies d
-	                 left join issues b on b.repo = d.blocker_repo and b.number = d.blocker_issue
-	                where d.repo = i.repo and d.issue = i.number
-	                  and coalesce(b.state, d.blocker_state) <> 'closed'
-	                order by 1) as open_blockers,
+	         array(select o.brepo || '#' || o.bnum from (` + claims.IssueBlockersSQL + `) o
+	                where o.linked and not o.closed order by 1) as open_blockers,
 	         exists (` + claims.IssueBlockersSQL + `) as any_blocker
 	    from issues i
 	   where i.state = 'open' and not i.is_pr

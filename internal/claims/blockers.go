@@ -24,6 +24,7 @@ const textBlockersSQL = `select coalesce(
 
 // IssueBlockersSQL is one row for each blocker of the issue i (an outer row of issues):
 //   - brepo, bnum: the blocker;
+//   - linked: a dependency link names it;
 //   - closed: it is known to be closed, by the mirror when it holds the blocker, else by what the
 //     dependency links last saw of it (a link's own reading, or for a blocker only the text names
 //     the freshest reading of any link); one known to neither is not closed. A link to what the
@@ -31,7 +32,7 @@ const textBlockersSQL = `select coalesce(
 //   - closed_at: when, if known;
 //   - fresh: the issue's links were read after the closure was observed. A blocker only the text
 //     names has no link to read, and is fresh.
-const IssueBlockersSQL = `select r.brepo, r.bnum,
+const IssueBlockersSQL = `select r.brepo, r.bnum, r.linked,
 	       coalesce(case when m.repo is not null then m.state = 'closed' and not (r.linked and m.is_pr)
 	                     else e.blocker_state = 'closed' end, false) as closed,
 	       case when m.repo is not null then m.closed_at else e.blocker_closed_at end as closed_at,

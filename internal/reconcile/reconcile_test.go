@@ -684,6 +684,20 @@ func TestReconcileBlockedLabelRestoredOnce(t *testing.T) {
 	}
 }
 
+// A link to what the mirror holds as a pull request never closes, for the label as for the claimer.
+func TestReconcileBlockedByALinkedClosedPullRequest(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.issue("a"), w.issue("b")
+	w.blockedBy(a, b)
+	w.poll()
+	exec(t, w.s, `update issues set is_pr = true, state = 'closed' where repo = $1 and number = $2`, w.repo, b)
+	w.round()
+	w.deliver()
+	if !slices.Contains(w.labels(a), "blocked") {
+		t.Fatal("no label for a link to a closed pull request")
+	}
+}
+
 // Our `blocked` goes once the last link is gone; one the owner set by hand without a link stays.
 func TestReconcileBlockedFollowsTheLinks(t *testing.T) {
 	w := newWorld(t)
