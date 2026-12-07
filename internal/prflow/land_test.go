@@ -167,7 +167,7 @@ func TestLandRefusals(t *testing.T) {
 		why     string
 	}{
 		"checks failed":     {func(w *landing) { w.f.SetCheckRuns(w.repo, "head1", [2]string{"completed", "failure"}) }, "checks green"},
-		"checks pending":    {func(w *landing) { w.f.SetCheckRuns(w.repo, "head1", [2]string{"in_progress", ""}) }, ""},
+		"checks pending":    {func(w *landing) { w.f.SetCheckRuns(w.repo, "head1", [2]string{"in_progress", ""}) }, ""}, // not yet: TestLandWaitingIsTold
 		"no review":         {func(w *landing) { w.exec(`update reviews set state = 'failed' where repo = $1`, w.repo) }, "independent review"},
 		"changes requested": {func(w *landing) { w.exec(`update claims set changes_requested = true where repo = $1`, w.repo) }, "no changes requested"},
 		"CI file":           {func(w *landing) { w.edit(func(is *fake.Issue) { is.Files = []string{".github/workflows/ci.yml"} }) }, "no CI files"},
@@ -201,6 +201,41 @@ func TestLandRefusals(t *testing.T) {
 			w.notLanded(c.why)
 		})
 	}
+}
+
+// What may pass by itself is told too, once it has lasted.
+func TestLandWaitingIsTold(t *testing.T) {
+	for name, c := range map[string]struct {
+		arrange func(w *landing)
+		why     string
+	}{
+		"checks pending": {func(w *landing) { w.f.SetCheckRuns(w.repo, "head1", [2]string{"in_progress", ""}) }, "pending"},
+		"review running": {func(w *landing) { w.exec(`update reviews set state = 'running' where repo = $1`, w.repo) }, "independent review"},
+		"fix round":      {func(w *landing) { w.exec(`update claims set fix_base_sha = 'head1' where repo = $1`, w.repo) }, "fix round"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newLanding(t, LandMerge)
+			c.arrange(w)
+			w.settle()
+			w.notLanded("")
+			w.l.WaitNotice = time.Nanosecond
+			w.settle()
+			w.notLanded(c.why)
+		})
+	}
+}
+
+// The head moves after the last look at the pull request, as the base is about to be moved.
+func TestLandHeadMovedDuringFastForward(t *testing.T) {
+	w := newLanding(t, LandFastForward)
+	w.f.BeforeRefUpdate(func() {
+		w.f.SetCheckRuns(w.repo, "head2", [2]string{"completed", "success"})
+		w.edit(func(is *fake.Issue) { is.HeadSHA = "head2" })
+	})
+	w.round()
+	w.deliver()
+	w.settle()
+	w.notLanded("no review of the current head")
 }
 
 // The head moves between the recorded intent and its delivery.

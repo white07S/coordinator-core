@@ -128,7 +128,6 @@ number; `<provider>` is `claude` or `codex`.
 | `review-waiting-<repo>-<issue>` | the dispatcher is on and a review or arbitration has waited 30 minutes for the other provider (no budget, a failed login, no free place) | nothing, if that will pass; else free a place or fix the login |
 | `review-failed-<repo>-<issue>` | the latest independent review of the claim's pull request failed; nothing is posted and the merge gate stays closed | push again to queue a new review, `coordinator review-again`, or review it by hand |
 | `review-stuck-<repo>-<issue>` | the review loop stopped for the owner (repetition, oscillation, no progress, or rounds used up) | decide each finding with `/uphold n`, `/drop n` or `/spec <text>`, then `/review` |
-| `land-<repo>-<pull>` | a repository with `land` set has a worker pull request the coordinator does not land (the gate fails, or the head, base, identity or GitHub refuses it) | read the reason; fix it or merge by hand |
 
 **Route `budget`** (with `coordinator.budget`; checked every minute):
 

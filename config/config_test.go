@@ -617,3 +617,17 @@ func TestLandPolicy(t *testing.T) {
 		}
 	}
 }
+
+// What is not landed is told in a notice, so landing needs somewhere to send it.
+func TestLandNeedsNotifier(t *testing.T) {
+	t.Setenv(GitHubFileEnv, write(t, `{"watch": ["acme/shop"], "write_scope": [], "worker": "acme-bot",
+		"repositories": {"shop": {"full_name": "acme/shop", "land": "merge"}}}`))
+	c, err := Load("testdata/coordinator.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Notifier.Alertmanager = nil
+	if err := c.check(); err == nil || !strings.Contains(err.Error(), "what is not landed is told in a notice") {
+		t.Fatalf("landing without a notifier: %v", err)
+	}
+}

@@ -36,6 +36,7 @@ type GitHub struct {
 	limit           *primaryLimit
 	nextID          int64
 	readHook        func(*http.Request)
+	beforeRefs      func()
 	readFaultPath   string
 	readFaultStatus int
 	readRedirects   map[string]string
@@ -347,7 +348,14 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 
 	g.mu.Lock()
 	hook := g.readHook
+	var before func()
+	if bytes.Contains(body, []byte(`"operationName":"FastForward"`)) {
+		before, g.beforeRefs = g.beforeRefs, nil
+	}
 	g.mu.Unlock()
+	if before != nil {
+		before()
+	}
 	if !write && hook != nil {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		hook(r)

@@ -498,6 +498,9 @@ func TestGateEachConditionAlone(t *testing.T) {
 			w.exec(`insert into review_findings (repo, pull, n, review_id, round, severity, claim, proof_kind, proof, fingerprint)
 				select repo, pull, 1, id, 1, 'blocking', 'Bug.', 'rule', 'A rule.', 'f' from reviews where repo = $1`, w.repo)
 		},
+		"review loop not stopped": func(w *world, _ *gateReads) {
+			w.exec(`update review_loops set stuck_at = now() where repo = $1 and pull = 8`, w.repo)
+		},
 		"no changes requested": func(w *world, _ *gateReads) {
 			w.exec(`update claims set changes_requested = true where id = $1::uuid`, w.claim)
 		},

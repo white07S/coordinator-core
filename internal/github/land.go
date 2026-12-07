@@ -77,10 +77,17 @@ func (c *Client) MergePull(ctx context.Context, repo Repo, number int, sha strin
 	return out.SHA, err
 }
 
-// FastForward moves a branch to sha, never by force: GitHub refuses a commit that does not
-// contain the branch's head.
-func (c *Client) FastForward(ctx context.Context, repo Repo, branch, sha string) error {
-	_, err := c.rest(ctx, http.MethodPatch, repo.path()+"/git/refs/heads/"+escapeRef(branch),
-		map[string]any{"sha": sha, "force": false}, nil)
+const fastForwardMutation = `mutation FastForward($repo: ID!, $updates: [RefUpdate!]!) {
+  updateRefs(input: {repositoryId: $repo, refUpdates: $updates}) { clientMutationId }
+}`
+
+// FastForward moves the branch base to sha, never by force, only while the branch head still
+// points at sha. Both are one atomic update: GitHub refuses it whole if head has moved, or if
+// sha does not contain base.
+func (c *Client) FastForward(ctx context.Context, repoNodeID, base, head, sha string) error {
+	_, err := c.graphql(ctx, "FastForward", fastForwardMutation, map[string]any{"repo": repoNodeID, "updates": []map[string]any{
+		{"name": "refs/heads/" + head, "beforeOid": sha, "afterOid": sha},
+		{"name": "refs/heads/" + base, "afterOid": sha, "force": false},
+	}}, true, nil)
 	return err
 }

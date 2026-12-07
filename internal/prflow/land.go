@@ -46,9 +46,18 @@ type Lander struct {
 	Incidents   *notify.Incidents // nil: no notices
 	Route       string
 	Interval    time.Duration // default 1 minute
+	WaitNotice  time.Duration // default 1 hour: how long checks, a review or a fix may take before it is told
 	Log         *slog.Logger
 
-	seen map[string]string // why each pull request was not landed, last round
+	seen map[string]unlanded // why each pull request was not landed, last round
+}
+
+// unlanded is why a pull request is not landed. Waiting: it may pass by itself (checks, a review
+// or a fix under way). Since is when it was first found waiting.
+type unlanded struct {
+	why     string
+	waiting bool
+	since   time.Time
 }
 
 func (l *Lander) rule(repo string) Rule { return l.Rules[strings.ToLower(repo)] }
@@ -76,52 +85,62 @@ func (l *Lander) Run(ctx context.Context) error {
 type candidate struct {
 	repo        string
 	issue, pull int
+	fixing      bool // in a fix round: its head is about to move
 }
 
 // Round looks at every claim's pull request in review in a repository that lands: it records the
 // intent to land those the gate passes, and keeps a notice for those left for a human. A reason
-// is told once two rounds in a row found it, so a state that is only passing is not.
+// is told once two rounds in a row found it, so a state that is only passing is not; one that is
+// waiting is told once it has lasted WaitNotice.
 func (l *Lander) Round(ctx context.Context) error {
 	var list []candidate
 	if err := l.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
-		// A claim in a fix round is skipped: its head is about to move.
-		rows, err := tx.Query(ctx, `select repo, issue, pull_number from claims where closed_at is null and state = 'review'
-			and pull_number is not null and fix_base_sha is null order by repo, pull_number`)
+		rows, err := tx.Query(ctx, `select repo, issue, pull_number, fix_base_sha is not null from claims
+			where closed_at is null and state = 'review' and pull_number is not null order by repo, pull_number`)
 		if err != nil {
 			return err
 		}
 		list, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (candidate, error) {
 			var c candidate
-			return c, r.Scan(&c.repo, &c.issue, &c.pull)
+			return c, r.Scan(&c.repo, &c.issue, &c.pull, &c.fixing)
 		})
 		return err
 	}); err != nil {
 		return err
 	}
-	seen := map[string]string{}
+	seen := map[string]unlanded{}
 	var firing []notify.Notice
 	var errs []error
+	wait := l.WaitNotice
+	if wait <= 0 {
+		wait = time.Hour
+	}
 	for _, c := range list {
 		if m := l.rule(c.repo).Method; m != LandMerge && m != LandFastForward {
 			continue
 		}
 		key := fmt.Sprintf("%s#%d", c.repo, c.pull)
-		why, err := l.consider(ctx, c)
+		before, found := l.seen[key]
+		u, err := l.consider(ctx, c)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", key, err))
-			why = l.seen[key] // not known this round: as before
+			u = before // not known this round: as before
 		}
-		if why == "" {
+		if u.why == "" {
 			continue
 		}
-		seen[key] = why
-		if l.seen[key] != why {
+		u.since = time.Now()
+		if found && u.waiting && before.waiting {
+			u.since = before.since
+		}
+		seen[key] = u
+		if u.waiting && time.Since(u.since) < wait || !u.waiting && before.why != u.why {
 			continue
 		}
 		firing = append(firing, notify.Notice{Incident: fmt.Sprintf("land-%s-%d", strings.ReplaceAll(c.repo, "/", "-"), c.pull),
 			Route: l.Route, Severity: "warning",
 			Title: fmt.Sprintf("%s (for #%d) is not landed: it is left for you", key, c.issue),
-			Body:  "Why: " + why})
+			Body:  "Why: " + u.why})
 	}
 	l.seen = seen
 	if l.Incidents != nil {
@@ -131,40 +150,43 @@ func (l *Lander) Round(ctx context.Context) error {
 }
 
 // consider enqueues the landing of one pull request if it may land, and otherwise says why it is
-// left for a human ("" while there is nothing to tell: not a worker's, still being checked or
-// reviewed, or being landed).
-func (l *Lander) consider(ctx context.Context, c candidate) (string, error) {
+// not landed (nothing while there is nothing to tell: not a worker's, or being landed).
+func (l *Lander) consider(ctx context.Context, c candidate) (unlanded, error) {
+	var none unlanded
 	repo := github.Repo(c.repo)
 	pr, err := l.GitHub.GetPull(ctx, repo, c.pull)
 	if err != nil {
-		return "", err
+		return none, err
 	}
 	if pr.State != "open" || pr.MergedAt != nil || l.WorkerLogin == "" || !strings.EqualFold(pr.User.Login, l.WorkerLogin) ||
 		!strings.EqualFold(pr.Head.Repo.FullName, c.repo) {
-		return "", nil
+		return none, nil
+	}
+	if c.fixing {
+		return unlanded{why: "a fix round is under way", waiting: true}, nil
 	}
 	head := pr.Head.SHA
 	checks, err := reviews.Gate(ctx, l.Store, l.GitHub, c.repo, c.pull)
 	if err != nil {
-		return "", err
+		return none, err
 	}
 	// The gate reads the pull request itself: had the head moved meanwhile, next round.
 	if now, err := l.GitHub.GetPull(ctx, repo, c.pull); err != nil || now.Head.SHA != head {
-		return "", err
+		return none, err
 	}
 	if !reviews.Passed(checks) {
 		ci, err := l.GitHub.CheckState(ctx, repo, head)
-		if err != nil || ci == github.ChecksPending {
-			return "", err
+		if err != nil {
+			return none, err
 		}
 		var reviewing bool
 		if err := l.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 			return tx.QueryRow(ctx, `select exists (select 1 from reviews where repo = $1 and pull = $2 and head_sha = $3
 				and state in ('waiting', 'running'))`, c.repo, c.pull, head).Scan(&reviewing)
-		}); err != nil || reviewing {
-			return "", err
+		}); err != nil {
+			return none, err
 		}
-		return "the merge gate fails: " + failed(checks), nil
+		return unlanded{why: "the merge gate fails: " + failed(checks), waiting: ci == github.ChecksPending || reviewing}, nil
 	}
 
 	method := l.rule(c.repo).Method
@@ -175,7 +197,7 @@ func (l *Lander) consider(ctx context.Context, c candidate) (string, error) {
 			return err
 		}
 		var err error
-		if why, err = held(ctx, tx, c.repo, c.pull, head, pr.Base.Ref); err != nil || why != "" {
+		if why, err = retargeted(ctx, tx, c.repo, c.pull, head, pr.Base.Ref); err != nil || why != "" {
 			return err
 		}
 		// The intents recorded for this head so far; the latest decides.
@@ -209,23 +231,18 @@ func (l *Lander) consider(ctx context.Context, c candidate) (string, error) {
 		return outbox.Enqueue(ctx, tx, outbox.Write{Repo: c.repo, Issue: c.pull, Key: fmt.Sprintf("%s%d", prefix, n),
 			Payload: outbox.Land{Method: method, Head: head, Base: pr.Base.Ref, Evidence: l.evidence(c.repo, checks)}})
 	})
-	return why, err
+	return unlanded{why: why}, err
 }
 
-// held is why a pull request that passes the gate is still not the coordinator's to land: its
-// review loop stopped for the owner, or its base is not the one reviewed against.
-func held(ctx context.Context, tx pgx.Tx, repo string, pull int, head, base string) (string, error) {
-	var stuck bool
+// retargeted is why a pull request that passes the gate is still not the coordinator's to land:
+// its base is not the one reviewed against.
+func retargeted(ctx context.Context, tx pgx.Tx, repo string, pull int, head, base string) (string, error) {
 	var reviewed string
-	if err := tx.QueryRow(ctx, `select exists (select 1 from review_loops where repo = $1 and pull = $2 and stuck_at is not null),
-		coalesce((select base_ref from reviews where kind = 'review' and repo = $1 and pull = $2 and head_sha = $3
-		            and state = 'posted' order by created_at desc limit 1), '')`, repo, pull, head).Scan(&stuck, &reviewed); err != nil {
+	if err := tx.QueryRow(ctx, `select coalesce((select base_ref from reviews where kind = 'review' and repo = $1 and pull = $2
+		and head_sha = $3 and state = 'posted' order by created_at desc limit 1), '')`, repo, pull, head).Scan(&reviewed); err != nil {
 		return "", err
 	}
-	switch {
-	case stuck:
-		return "its review loop stopped for the owner", nil
-	case reviewed != base:
+	if reviewed != base {
 		return fmt.Sprintf("it was reviewed against %q and now targets %q", reviewed, base), nil
 	}
 	return "", nil
@@ -335,7 +352,7 @@ func (l *Lander) deliver(ctx context.Context, repo github.Repo, pull int, a outb
 	var why string
 	if err := l.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		why, err = held(ctx, tx, string(repo), pull, a.Head, a.Base)
+		why, err = retargeted(ctx, tx, string(repo), pull, a.Head, a.Base)
 		return err
 	}); err != nil || why != "" {
 		return outcome{Reason: why, Again: true}, err
@@ -357,6 +374,10 @@ func (l *Lander) deliver(ctx context.Context, repo github.Repo, pull int, a outb
 				c.SHA, c.Author.Name, c.Author.Email, c.Committer.Name, c.Committer.Email, want.Name, want.Email)}, nil
 		}
 	}
-	err = l.GitHub.FastForward(ctx, repo, a.Base, a.Head)
+	id, _, err := l.GitHub.RepoInfo(ctx, repo)
+	if err != nil {
+		return outcome{}, err
+	}
+	err = l.GitHub.FastForward(ctx, id, a.Base, pr.Head.Ref, a.Head)
 	return outcome{Landed: err == nil, Commit: a.Head}, err
 }

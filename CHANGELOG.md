@@ -5,10 +5,6 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
-- land: a repository in the repositories file may set `land` to `merge` or `fast-forward`, and the
-  coordinator lands a worker's pull request once the merge gate passes, with a record on the pull
-  request; what it does not land is left to you with a notice. The default, `off`, changes nothing.
-
 ## v0.1.7
 
 - dispatch: reviews and arbitrations have places of their own per repository, the repositories

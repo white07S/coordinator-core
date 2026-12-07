@@ -739,6 +739,8 @@ func (c Config) check() error {
 			errs = append(errs, errors.New("coordinator.auth needs usage.dir: the checks are read from its auth folder"))
 		}
 	}
+	need(len(c.Tracker.GitHub.Land) == 0 || c.Notifier.Alertmanager != nil,
+		"notifier.alertmanager (what is not landed is told in a notice)")
 	if a := c.Notifier.Alertmanager; a != nil {
 		need(a.URLEnv != "" && a.Service != "", "notifier.alertmanager.url_env and service")
 		need(a.Routes["budget"] != "", "notifier.alertmanager.routes.budget")

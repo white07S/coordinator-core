@@ -87,18 +87,13 @@ func compare(r *Repo, spec string) (int, any) {
 	return http.StatusOK, map[string]any{"status": status, "total_commits": len(commits), "commits": commits}
 }
 
-// land serves PUT pulls/n/merge and PATCH git/refs/heads/branch; as GitHub, a pull request whose
-// head its base then has is merged.
+// land serves PUT pulls/n/merge.
 func (g *GitHub) land(r *http.Request, repo *Repo, path []string, body []byte) (int, any) {
 	var in struct {
-		SHA   string `json:"sha"`
-		Force bool   `json:"force"`
+		SHA string `json:"sha"`
 	}
 	_ = json.Unmarshal(body, &in)
 	now := time.Now().UTC()
-	merged := func(is *Issue, commit string) {
-		is.State, is.MergedAt, is.UpdatedAt, is.MergeCommit = "closed", &now, now, commit
-	}
 	if r.Method == http.MethodPut && len(path) == 3 && path[0] == "pulls" && path[2] == "merge" {
 		n, _ := strconv.Atoi(path[1])
 		is := repo.Issues[n]
@@ -111,23 +106,75 @@ func (g *GitHub) land(r *http.Request, repo *Repo, path []string, body []byte) (
 		commit := fmt.Sprintf("merge-%d", g.id())
 		repo.Commits[commit] = Commit{Parents: []string{repo.BranchSHAs[is.BaseRef], in.SHA}}
 		repo.BranchSHAs[is.BaseRef] = commit
-		merged(is, commit)
+		is.merged(now, commit)
 		g.effect("merge", repo.Name, n, in.SHA)
 		return http.StatusOK, map[string]any{"sha": commit, "merged": true}
 	}
-	if r.Method == http.MethodPatch && len(path) >= 4 && path[0] == "git" && path[1] == "refs" && path[2] == "heads" {
-		branch := strings.Join(path[3:], "/")
-		if !in.Force && !history(repo, in.SHA)[repo.BranchSHAs[branch]] {
-			return http.StatusUnprocessableEntity, map[string]string{"message": "Update is not a fast forward"}
+	return notFound()
+}
+
+func (is *Issue) merged(now time.Time, commit string) {
+	is.State, is.MergedAt, is.UpdatedAt, is.MergeCommit = "closed", &now, now, commit
+}
+
+// BeforeRefUpdate calls f once, before the next updateRefs is applied.
+func (g *GitHub) BeforeRefUpdate(f func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.beforeRefs = f
+}
+
+// updateRefs applies every update or none, as GitHub does; g.mu is held. The tip of an open pull
+// request's branch is its head. A pull request whose head its base then has is merged.
+func (g *GitHub) updateRefs(variables map[string]any) (int, any) {
+	var in struct {
+		Repo    string
+		Updates []struct {
+			Name, BeforeOid, AfterOid string
+			Force                     bool
 		}
-		repo.BranchSHAs[branch] = in.SHA
+	}
+	b, _ := json.Marshal(variables)
+	_ = json.Unmarshal(b, &in)
+	var repo *Repo
+	for _, r := range g.state.Repos {
+		if r.NodeID == in.Repo {
+			repo = r
+		}
+	}
+	if repo == nil {
+		return gqlError("NOT_FOUND", "Could not resolve to a Repository")
+	}
+	tip := func(branch string) string {
 		for _, is := range sortedIssues(repo) {
-			if is.IsPR && is.State == "open" && is.BaseRef == branch && history(repo, in.SHA)[is.HeadSHA] {
-				merged(is, in.SHA)
+			if is.IsPR && is.State == "open" && is.HeadRef == branch {
+				return is.HeadSHA
 			}
 		}
-		g.effect("ref", repo.Name, 0, branch+" "+in.SHA)
-		return http.StatusOK, map[string]any{}
+		return repo.BranchSHAs[branch]
 	}
-	return notFound()
+	for _, u := range in.Updates {
+		old := tip(strings.TrimPrefix(u.Name, "refs/heads/"))
+		if u.BeforeOid != "" && u.BeforeOid != old {
+			return gqlError("UNPROCESSABLE", "Reference does not match the expected value")
+		}
+		if !u.Force && !history(repo, u.AfterOid)[old] {
+			return gqlError("UNPROCESSABLE", "Update is not a fast forward")
+		}
+	}
+	now := time.Now().UTC()
+	for _, u := range in.Updates {
+		branch := strings.TrimPrefix(u.Name, "refs/heads/")
+		if tip(branch) == u.AfterOid {
+			continue
+		}
+		repo.BranchSHAs[branch] = u.AfterOid
+		for _, is := range sortedIssues(repo) {
+			if is.IsPR && is.State == "open" && is.BaseRef == branch && history(repo, u.AfterOid)[is.HeadSHA] {
+				is.merged(now, u.AfterOid)
+			}
+		}
+		g.effect("ref", repo.Name, 0, branch+" "+u.AfterOid)
+	}
+	return gqlData(map[string]any{"updateRefs": map[string]any{}})
 }

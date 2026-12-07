@@ -90,8 +90,6 @@ func describe(kind string, args []byte) string {
 		return fmt.Sprintf("link: sub-issue id %v", a["sub_id"])
 	case outbox.KindBoardAdd:
 		return "add to the board"
-	case outbox.KindLand:
-		return fmt.Sprintf("land %s into %s (%s)", str("head"), str("base"), str("method"))
 	case outbox.KindLinkedBranch:
 		return "create branch " + str("name")
 	}

@@ -172,27 +172,6 @@ It is read-only. It prints one line per check and exits with an error unless all
 `review:clean` is the quick sign on the pull request; the gate is the check. A change under
 `.github/` never passes the gate: review and merge it yourself.
 
-## Landing
-
-By default you merge. A repository in the repositories file may have the coordinator do it once
-the gate passes:
-
-```json
-"shop": {"full_name": "acme/shop", "project": "Shop", "land": "fast-forward",
-         "identity": {"name": "acme", "email": "1+acme@users.noreply.github.com"}}
-```
-
-| `land` | What happens to a worker's pull request that passes the gate |
-|---|---|
-| `off` (default) | Nothing: you merge. |
-| `merge` | It is merged with a merge commit. |
-| `fast-forward` | Its base branch is moved to its head, if the head contains the base and every commit's author and committer are `identity` (a public repository without one uses `public_identity`). |
-
-The coordinator's token needs write access to the repository's contents, and the base branch's
-protection must let it merge or push. It comments on the pull request with the gate's lines and
-the landed commit. Anything it does not land is yours, and the `land-…` notice says why. A
-stopped review loop is never landed. See [DESIGN](../DESIGN.md) §9, "Landing".
-
 ## Reviewing again
 
 | You want | Do |
