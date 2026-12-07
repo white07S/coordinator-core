@@ -1325,8 +1325,8 @@ the worktree the only writable place); bubblewrap must be installed.
 tests that need one are skipped there, and a test command still succeeds. The review stage does not
 give a review a database of its own; it makes the skips visible. The reason: the stage reviews any
 repository and cannot know what its tests need (a server, roles, a pooler), and creating databases
-would hand an unsandboxed session that runs the pull request's code the rights to do so. CI already
-runs those tests, and a review is queued only once the head's checks are green. So the prompt tells
+would hand an unsandboxed session that runs the pull request's code the rights to do so. CI is
+where a repository provides such services, and a review is queued only once the head's checks are green. So the prompt tells
 the reviewer to name every skipped test in `skipped`, and the posted review lists them as not
 passed, with each CI check run on the reviewed head and its conclusion, as read when the review was
 queued (`reviews.check_runs`). Green includes skipped and neutral runs, so the runs are quoted, not
