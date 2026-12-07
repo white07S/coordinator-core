@@ -912,6 +912,28 @@ func TestUntestedRefusalSaysWhatCounts(t *testing.T) {
 	}
 }
 
+// Every wording the matcher takes for a counted outcome or a package manager is one the
+// refusal names.
+func TestUntestedRefusalNamesEveryVariant(t *testing.T) {
+	msg := untested("").Error()
+	for _, outcome := range []string{"passed", "failed", "test passed", "test failed", "tests passed", "tests failed"} {
+		if !RanTests("go test ./...: 3 " + outcome) {
+			t.Errorf("%q is not accepted", outcome)
+		}
+		if !strings.Contains(msg, "`N "+outcome+"`") {
+			t.Errorf("the refusal does not name %q: %s", outcome, msg)
+		}
+	}
+	for _, command := range []string{"test", "run test"} {
+		if !RanTests("npm " + command + ": 3 passed") {
+			t.Errorf("%q is not accepted", command)
+		}
+		if !strings.Contains(msg, "`"+command+"`") {
+			t.Errorf("the refusal does not name %q: %s", command, msg)
+		}
+	}
+}
+
 // A review of a change with database-backed tests that did not run posts them by name as
 // skipped, with CI's result on the reviewed head.
 func TestSkippedTestsArePosted(t *testing.T) {

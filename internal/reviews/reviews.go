@@ -108,10 +108,10 @@ func ChangesCode(files []string) bool {
 var (
 	testCommands = []accepted{
 		{"cargo test", `cargo test`}, {"cargo nextest", `cargo nextest`}, {"go test", `go test`}, {"pytest", `pytest`},
-		{"npm, pnpm or yarn test", `(npm|pnpm|yarn)( run)? test`}, {"just test", `just test`},
+		{"npm, pnpm or yarn, then `test` or `run test`", `(npm|pnpm|yarn)( run)? test`}, {"just test", `just test`},
 	}
 	testOutcomes = []accepted{
-		{"`N passed` or `N tests failed` (N above 0)", `(^|[^0-9])[1-9]\d* (tests? )?(passed|failed)\b`},
+		{"`N passed`, `N failed`, `N test passed`, `N test failed`, `N tests passed` or `N tests failed` (N above 0)", `(^|[^0-9])[1-9]\d* (tests? )?(passed|failed)\b`},
 		{"`test result: ok. N` or `test result: FAILED. N`", `test result: (ok|FAILED)\. [0-9]`},
 		{"`ok  <package path>`", `(^|\s)ok\s+\S+/\S+`},
 		{"`--- PASS:` or `--- FAIL:`", `--- (PASS|FAIL):`},
