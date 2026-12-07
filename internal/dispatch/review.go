@@ -19,11 +19,11 @@ import (
 // A review round with changes requested (DESIGN §9). The owner puts `changes-requested` on
 // the issue of a claim in review; once the claim's session is gone, the dispatcher starts the same
 // agent again in the same worktree (kept while the claim is in review), with the owner's review
-// in its prompt, and remembers the branch's head. When a commit made after the fix session
-// started is the head (the fix is pushed) and no blocking finding waits for an answer, the
-// coordinator removes the label. A round whose session ends (or fails to start, or reaches the
-// ceiling) before both hold is abandoned: the label stays, and another round starts only when the
-// owner puts the label back after that.
+// in its prompt, and remembers the branch's head. The round is judged when that session ends: if
+// a commit made after it started is the head (the fix is pushed) and no blocking finding waits for
+// an answer, the coordinator removes the label. Otherwise (also when the session failed to start
+// or reached the ceiling) the round is abandoned: the label stays, a comment says why, and another
+// round starts only when the owner puts the label back after that.
 
 // resumable selects the candidates of a round: an open claim of this agent in review, in the
 // write scope, its pull request known, changes requested, its session gone, no fix under way,
@@ -235,19 +235,26 @@ func (d *Dispatcher) ownersOnly(all []github.Feedback) []github.Feedback {
 	return out
 }
 
-// fixesPushed ends each fix round whose session has pushed: the branch's head is a commit made
-// after that session started. A changes round also needs every blocking finding answered, and
-// then `changes-requested` is removed. A round whose session is gone without that is abandoned.
-// Runs with the dispatcher off too.
+// unanswered is true while a blocking finding of the claim's pull request waits for the worker's
+// answer: open with none, or its dispute overruled (it must now be fixed).
+const unanswered = `exists (select 1 from review_findings u where u.repo = claims.repo and u.pull = claims.pull_number
+	and u.severity = 'blocking' and u.state = 'open'
+	and (u.answer is null or (u.answer = 'disputed' and u.decision = 'upheld')))`
+
+// fixesPushed ends fix rounds. A conflict or checks round ends once its session has pushed: the
+// branch's head is a commit made after that session started. A changes round is judged only when
+// its session is gone, as until then a push can be undone and a dispute overruled; it succeeds,
+// and `changes-requested` is removed, with such a head and every blocking finding answered. A
+// round whose session is gone without success is abandoned. Runs with the dispatcher off too.
 func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 	type fix struct {
-		claim, repo, branch, base, reason string
-		since                             *time.Time // when the fix session started (its start done)
-		gone                              bool
+		claim, session, repo, branch, base, reason string
+		since                                      *time.Time // when the fix session started (its start done)
+		gone                                       bool
 	}
 	var fixes []fix
 	if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select c.id::text, c.repo, c.branch, c.fix_base_sha, coalesce(c.fix_reason, 'changes'),
+		rows, err := tx.Query(ctx, `select c.id::text, coalesce(c.session_id::text, ''), c.repo, c.branch, c.fix_base_sha, coalesce(c.fix_reason, 'changes'),
 			       (select x.done_at from dispatches x where x.session_id = c.session_id and x.kind = 'start' and x.state = 'done'),
 			       coalesce((select s.gone_at is not null from sessions s where s.id = c.session_id), true)
 			  from claims c where c.closed_at is null and c.state = 'review' and c.fix_base_sha is not null`)
@@ -256,14 +263,15 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 		}
 		fixes, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (fix, error) {
 			var f fix
-			return f, r.Scan(&f.claim, &f.repo, &f.branch, &f.base, &f.reason, &f.since, &f.gone)
+			return f, r.Scan(&f.claim, &f.session, &f.repo, &f.branch, &f.base, &f.reason, &f.since, &f.gone)
 		})
 		return err
 	}); err != nil {
 		return err
 	}
 	var errs []error
-	abandon := func(f fix) error { // started: its session ran (a checks round that never did gives its round back)
+	// why completes "The fix round for the requested changes ..." for a changes round.
+	abandon := func(f fix, why string) error { // started: its session ran (a checks round that never did gives its round back)
 		return d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var pull *int
 			err := tx.QueryRow(ctx, `update claims set fix_base_sha = null, fix_reason = null, fix_tokens_from = null,
@@ -280,6 +288,18 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+			if f.reason == "changes" {
+				// Said now: findings answered or dropped later do not change why this round failed.
+				var issue int
+				if err := tx.QueryRow(ctx, `select issue from claims where id = $1::uuid`, f.claim).Scan(&issue); err != nil {
+					return err
+				}
+				if err := outbox.Enqueue(ctx, tx, outbox.Write{Repo: f.repo, Issue: issue, Key: "claim:" + f.claim + ":fix-waiting:" + f.session,
+					Payload: outbox.Comment{Body: "The fix round for the requested changes " + why + ", so the request was not met. " +
+						"For another round, remove `changes-requested` and add it again."}}); err != nil {
+					return err
+				}
+			}
 			// Decisions on the review's findings that came while the worker was fixing.
 			return reviews.Reconcile(ctx, tx, f.repo, *pull, false) // never resumes: that would loop
 		})
@@ -287,8 +307,11 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 	for _, f := range fixes {
 		if f.since == nil {
 			if f.gone { // its start failed or was cancelled: nothing ran
-				errs = append(errs, abandon(f))
+				errs = append(errs, abandon(f, "did not start"))
 			}
+			continue
+		}
+		if f.reason == "changes" && !f.gone {
 			continue
 		}
 		head, err := d.GitHub.BranchHead(ctx, github.Repo(f.repo), f.branch)
@@ -300,7 +323,7 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 		// not its fix. (A minute's slack for the clocks of GitHub and this machine.)
 		if head.SHA == "" || head.SHA == f.base || head.CommittedAt.Before(f.since.Add(-time.Minute)) {
 			if f.gone {
-				errs = append(errs, abandon(f))
+				errs = append(errs, abandon(f, "ended without a new head"))
 			}
 			continue
 		}
@@ -328,7 +351,7 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 				conflict_seen_at = null, conflict_checked_at = null, checks_checked_at = null, checks_red_at = null, checks_red_head = null,
 				fix_tokens_from = null, last_activity_at = now()
 				 where id = $1::uuid and fix_base_sha = $2 and closed_at is null
-				   and not `+reviews.UnansweredSQL("claims.repo", "claims.pull_number")+` returning issue`,
+				   and not `+unanswered+` returning issue`,
 				f.claim, f.base).Scan(&issue)
 			if errors.Is(err, pgx.ErrNoRows) {
 				answered = false // or the claim moved on, which abandoning leaves alone
@@ -346,8 +369,8 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 				Payload: outbox.Label{Name: "changes-requested", Present: false}})
 		})
 		errs = append(errs, err)
-		if err == nil && !answered && f.gone {
-			errs = append(errs, abandon(f))
+		if err == nil && !answered {
+			errs = append(errs, abandon(f, "ended with a blocking finding unanswered"))
 		}
 	}
 	return errors.Join(errs...)

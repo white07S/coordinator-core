@@ -849,6 +849,7 @@ func TestResumeReview(t *testing.T) {
 	}
 	w.pulls.old = false
 	w.pulls.heads[branch] = "bbb"
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: fix.SessionID, Alive: false}}})
 	w.round()
 	var owed int
 	w.one(`select count(*) from outbox where kind = 'label' and state <> 'done' and payload->'args'->>'name' = 'changes-requested'
@@ -858,8 +859,7 @@ func TestResumeReview(t *testing.T) {
 		t.Fatalf("after the push: %d removals owed, requested %v", owed, requested)
 	}
 
-	// The fix session ends; a stale mirror snapshot still shows the label.
-	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: fix.SessionID, Alive: false}}})
+	// A stale mirror snapshot still shows the label.
 	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
 	w.exec(`update claims set changes_requested = true where id = $1::uuid`, cid)
 	w.round()
@@ -1188,6 +1188,7 @@ func TestConflictAndChanges(t *testing.T) {
 	w.pulls.heads[branch] = "bbb" // the changes, pushed; still conflicting
 	w.round()
 	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: starts[0].SessionID, Alive: false}}})
+	w.round()
 	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
 	w.exec(`update outbox set state = 'done', done_at = now() where kind = 'label' and payload->>'repo' = $1`, w.repo)
 	w.exec(`update claims set conflict_checked_at = now() - interval '6 minutes' where id = $1::uuid`, cid)

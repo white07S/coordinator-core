@@ -58,7 +58,6 @@ export type Claim = {
   checks_red_since: string | null;
   fixing: "changes" | "conflict" | "checks" | null;
   handoff: string | null;
-  waiting: "unanswered" | "unpushed" | null;
 };
 
 export type Session = {

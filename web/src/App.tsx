@@ -55,10 +55,6 @@ function ClaimChip({ c, at }: { c: Claim; at: string }) {
   if (c.fixing === "conflict") return <Chip state="warn" title="The worker is merging the base and resolving the conflicts">{`Resolving${pr}`}</Chip>;
   if (c.fixing === "changes") return <Chip state="ready" title="The worker is fixing the owner's review">{`Fixing${pr}`}</Chip>;
   if (c.fixing === "checks") return <Chip state="warn" title="The worker is making the failed checks pass">{`Fixing checks${pr}`}</Chip>;
-  if (c.waiting) {
-    const why = c.waiting === "unanswered" ? "with a finding unanswered" : "without a new head";
-    return <Chip state="warn" title={`The fix round ended ${why}: put changes-requested on the issue again`}>{`Changes waiting${pr}`}</Chip>;
-  }
   if (c.conflict_since)
     return (
       <Chip state="warn" title={`Conflicts with its base since ${stamp(c.conflict_since)} (${since(c.conflict_since, at)})`}>

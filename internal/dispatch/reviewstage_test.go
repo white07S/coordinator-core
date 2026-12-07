@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/white07S/coordinator-core/internal/budget"
 	"github.com/white07S/coordinator-core/internal/github"
+	"github.com/white07S/coordinator-core/internal/github/fake"
+	"github.com/white07S/coordinator-core/internal/outbox"
 	"github.com/white07S/coordinator-core/internal/reviews"
 	"github.com/white07S/coordinator-core/internal/switches"
 )
@@ -399,14 +402,17 @@ func TestDecisionDuringAFixRound(t *testing.T) {
 	}
 }
 
-// A fix round ends the changes request only with a new head and every blocking finding answered:
-// then the label and the flag go and the new head is reviewed; a round ending short of either
-// keeps them.
+// A fix round ends the changes request only if, when its session ends, there is a new head and
+// every blocking finding is answered: then the label and the flag go and the new head is
+// reviewed. Otherwise both stay and a comment says why.
 func TestFixRoundClearsChangesRequested(t *testing.T) {
+	const noHead, unanswered = "ended without a new head", "ended with a blocking finding unanswered"
 	for _, tc := range []struct {
-		name             string
-		pushed, answered bool
-	}{{"pushed and answered", true, true}, {"no new head", false, true}, {"unanswered", true, false}} {
+		name  string
+		after string // what happens between the push with an answer and the session's end
+		why   string // empty: the request is met
+	}{{"pushed and answered", "", ""}, {"no new head", "", noHead}, {"unanswered", "", unanswered},
+		{"branch reset", "reset", noHead}, {"dispute upheld", "upheld", unanswered}} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, claim := reviewWorld(t)
 			var branch string
@@ -420,35 +426,89 @@ func TestFixRoundClearsChangesRequested(t *testing.T) {
 			w.exec(`insert into review_loops (repo, pull, rounds, last_head) values ($1, 31, 1, $2)`, w.repo, sha("1"))
 			w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
 			w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+			deliver, labelled := w.github(30, "changes-requested")
 			w.round()
 			starts := w.workStarts(w.sync(SyncRequest{}))
 			if len(starts) != 1 {
 				t.Fatalf("starts %+v", starts)
 			}
 			w.sync(SyncRequest{Done: []DoneReport{{ID: starts[0].ID, OK: true}}})
-			if tc.pushed {
+			if tc.name != "no new head" {
 				w.pulls.heads[branch], w.pulls.pr.Head.SHA = sha("2"), sha("2")
 			}
-			w.round() // the session still runs: nothing is decided without both
-			if tc.answered {
+			switch {
+			case tc.after == "upheld":
+				w.exec(`update review_findings set answer = 'disputed', answer_reason = 'r', answer_evidence = 'e', answered_at = now()
+					where id = $1::uuid`, fid)
+			case tc.name != "unanswered":
 				w.exec(`update review_findings set answer = 'fixed', answer_commit = $2, answered_at = now() where id = $1::uuid`, fid, sha("2"))
+			}
+			w.round() // the session still runs: nothing is decided
+			var requested, underWay bool
+			w.one(`select changes_requested, fix_base_sha is not null from claims where id = $1::uuid`, []any{&requested, &underWay}, claim)
+			if !requested || !underWay {
+				t.Fatalf("decided while the session runs: requested %v, under way %v", requested, underWay)
+			}
+			switch tc.after {
+			case "reset":
+				w.pulls.heads[branch] = sha("1")
+			case "upheld":
+				w.exec(`update review_findings set decision = 'upheld', decided_by = 'arbiter', decided_at = now() where id = $1::uuid`, fid)
 			}
 			w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: starts[0].SessionID, Alive: false}}})
 			w.round()
 			w.round()
+			comments := deliver()
 
-			var requested, underWay bool
-			var removals, reviews int
+			var reviews int
 			w.one(`select changes_requested, fix_base_sha is not null from claims where id = $1::uuid`, []any{&requested, &underWay}, claim)
-			w.one(`select count(*) from outbox where kind = 'label' and payload->>'repo' = $1 and payload->'args'->>'name' = 'changes-requested'
-				and not (payload->'args'->>'present')::bool`, []any{&removals}, w.repo)
-			w.one(`select count(*) from reviews where repo = $1 and head_sha = $2`, []any{&reviews}, w.repo, sha("2"))
-			done := tc.pushed && tc.answered
-			if underWay || requested == done || (removals == 1) != done || (reviews == 1) != done {
-				t.Fatalf("under way %v, requested %v, removals %d, reviews of the new head %d", underWay, requested, removals, reviews)
+			w.one(`select count(*) from reviews where repo = $1 and head_sha = $2 and kind = 'review'`, []any{&reviews}, w.repo, sha("2"))
+			met := tc.why == ""
+			if underWay || requested == met || labelled() == met || (reviews == 1) != met {
+				t.Fatalf("under way %v, requested %v, labelled %v, reviews of the new head %d", underWay, requested, labelled(), reviews)
+			}
+			said := strings.Join(comments, "\n")
+			for _, why := range []string{noHead, unanswered} {
+				if strings.Contains(said, why) != (why == tc.why) {
+					t.Fatalf("comments %q, want reason %q", said, tc.why)
+				}
 			}
 		})
 	}
+}
+
+// github gives the world's issue n a copy on a fake GitHub carrying the label. deliver sends the
+// issue's pending outbox writes there and returns its comments; labelled reads the label.
+func (w *world) github(n int, label string) (deliver func() []string, labelled func() bool) {
+	w.t.Helper()
+	f := fake.New()
+	w.t.Cleanup(f.Close)
+	f.AddRepo(w.repo)
+	for f.AddIssue(w.repo, "x") < n {
+	}
+	f.EditIssue(w.repo, n, func(is *fake.Issue) { is.Labels = []string{label} })
+	out := &outbox.Worker{Store: w.s, Leader: w.d.Lease, Scopes: []string{w.repo}, Settle: 10 * time.Millisecond,
+		GitHub: github.New("t", github.Options{BaseURL: f.URL(), WriteSpacing: time.Millisecond})}
+	deliver = func() []string {
+		w.t.Helper()
+		// The claim's other writes (its board fields) have no counterpart on the fake.
+		w.exec(`delete from outbox where payload->>'repo' = $1 and kind not in ('label', 'comment')`, w.repo)
+		for {
+			did, err := out.DeliverOne(context.Background())
+			if err != nil {
+				w.t.Fatal(err)
+			}
+			if !did {
+				break
+			}
+		}
+		var comments []string
+		for _, c := range f.Issue(w.repo, n).Comments {
+			comments = append(comments, c.Body)
+		}
+		return comments
+	}
+	return deliver, func() bool { return slices.Contains(f.Issue(w.repo, n).Labels, label) }
 }
 
 // A /spec amendment (written on the pull request or its issue) reaches every later reviewer's
@@ -526,10 +586,12 @@ func TestAmendmentsReachFixAndNextReview(t *testing.T) {
 	}
 	w.pulls.heads[branch], w.pulls.pr.Head.SHA = sha("2"), sha("2")
 	w.round()
-	// Pushing clears fix_base_sha, but the still-running session can finish its answers.
+	// After its push the still-running session can finish its answers.
 	if _, err := reviews.FixHeartbeat(ctx, w.s, w.worker, claim, fence); err != nil {
 		t.Fatalf("heartbeat after push: %v", err)
 	}
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: fix.SessionID, Alive: false}}})
+	w.round()
 	next, ok := w.reviewStart()
 	if !ok {
 		t.Fatal("no review of the fixed head")
