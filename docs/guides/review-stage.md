@@ -143,6 +143,10 @@ A finding that quotes one of these files' lines is a blocking finding with a RUL
 
 ## What a reviewer session is given
 
+A reviewer's `TMPDIR`, `GOCACHE` and `CARGO_TARGET_DIR` (and a Claude reviewer's
+`CLAUDE_CODE_TMPDIR`) point into a private `.coordinator-review-*` folder in its worktree, which
+is removed with the worktree.
+
 A reviewer is given no way to write to GitHub, but it is not contained: it runs as the runner's
 user, so a reviewer (or the tests it runs) that went looking could find whatever credentials that
 user can read. What it is given:
