@@ -5,6 +5,11 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.2.4
+
+Upgrading: no new migration; the schema stays at 0048. Two new notices, `spec-budget-<repo>-<pull>`
+and `worker-start-<repo>-<n>`, go wherever the deployment routes its notices.
+
 - runner: a Claude Code session starts whatever the length of its prompt. The prompt goes through
   a file instead of tmux's command line, which refused long ones ("command too long").
 - dispatcher: a prompt has a budget of 96 KiB, met in a fix prompt by leaving out review
