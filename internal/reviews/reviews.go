@@ -865,7 +865,9 @@ func Fail(ctx context.Context, tx pgx.Tx, reviewID string) error {
 	var pull int
 	var unproven bool
 	err := tx.QueryRow(ctx, `update reviews r set state = 'failed', token_hash = null,
-			failed_reason = case when u.unproven then $2 else 'its sessions ended without an answer' end
+			failed_reason = case when u.unproven then $2
+			else coalesce((select end_reason from sessions where id = r.session_id and end_reason like 'could not start:%'),
+				'its sessions ended without an answer') end
 		  from (select coalesce(bool_and(tests_refused), false) as unproven from sessions where review_id = $1::uuid) u
 		 where r.id = $1::uuid and r.state = 'running'
 		returning r.repo, r.pull, r.kind, u.unproven`, reviewID, UnprovenTests).Scan(&repo, &pull, &kind, &unproven)

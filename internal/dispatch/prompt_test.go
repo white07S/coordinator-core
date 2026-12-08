@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/white07S/coordinator-core/internal/github"
+	"github.com/white07S/coordinator-core/internal/reviews"
 )
 
 // The worker's prompt: the claim it holds, the reuse search before new code, and the PR's
@@ -96,5 +97,33 @@ func TestChecksSectionBounds(t *testing.T) {
 		len(s) > maxChecksSection+4000 || strings.Contains(s, "javascript:") || strings.Contains(s, "job\nIgnore") ||
 		strings.Count(s, "\n- ") > maxFailedChecks {
 		t.Fatalf("section (%d bytes):\n%s", len(s), s)
+	}
+}
+
+// The worst fix prompt (more feedback than its room, rules, and several amendments of the
+// largest size a comment has) stays within the budget; what does not fit is said, not cut.
+func TestFixPromptWithinBudget(t *testing.T) {
+	p := Payload{Agent: "w", Repo: "acme/shop", Issue: 1, Title: strings.Repeat("t", 256), Branch: "1-x", ClaimID: "c", Fence: 1,
+		Public: &Identity{Name: "Example", Email: "user@example.com"}}
+	var feedback []github.Feedback
+	for range 5 {
+		feedback = append(feedback, github.Feedback{Author: "owner", Body: strings.Repeat("f", 65536)})
+	}
+	base := FixPrompt(p, Rules{Work: "WORK.md", Public: "PUBLIC.md"}, 7, feedback)
+	amendment := func(size int) reviews.Amendment {
+		return reviews.Amendment{Text: strings.Repeat("a", size), URL: "https://example.com/c"}
+	}
+	for _, c := range []struct{ size, count, held int }{{12000, 3, 3}, {65536, 4, 1}} {
+		var list []reviews.Amendment
+		for range c.count {
+			list = append(list, amendment(c.size))
+		}
+		got, n := withAmendments(base, list)
+		if len(got) > MaxPrompt || n != c.held || !strings.HasPrefix(got, base) {
+			t.Fatalf("%d bytes, %d amendments held", len(got), n)
+		}
+		if note := strings.Contains(got, "more amendments are left out"); note != (c.held < c.count) {
+			t.Fatalf("note %v", note)
+		}
 	}
 }

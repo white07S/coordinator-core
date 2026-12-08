@@ -304,7 +304,9 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 					return err
 				}
 			}
-			if f.reason == "changes" {
+			// The owner's /review is answered by a round that ran. One that never started keeps its
+			// request: a failed start is no reason to review the unchanged head.
+			if f.reason == "changes" && f.since != nil {
 				if err := reviews.FixRoundAbandoned(ctx, tx, f.repo, *pull); err != nil {
 					return err
 				}

@@ -20,9 +20,10 @@ import (
 // session under the coordinator's session id (--session-id), named for the issue
 // (--remote-control "<repo>#<n>", which the owner sees in the app), on the chosen model and
 // effort, with the coordinator as its only MCP server (as the worker agent) and the worker's
-// GitHub token as GH_TOKEN. tmux is given the command as arguments, never as a shell line; the
-// tokens are in the session's own files (0600), never on a command line, which other users of
-// the machine can read.
+// GitHub token as GH_TOKEN. The prompt is a file of the session's own (0600): tmux refuses a
+// command over its message size (about 16 kB), so the pane's shell reads it (promptScript). tmux
+// is given the command as arguments, and no value is ever part of a shell line; the tokens are in
+// the session's own files, never on a command line, which other users of the machine can read.
 //
 // Alive while its tmux session is; the session's SessionEnd hook (a settings file of the
 // runner's own) records why it ended. Busy or idle from `claude agents --json`. Stop sends
@@ -57,6 +58,11 @@ func (c *Claude) log() *slog.Logger {
 	}
 	return slog.Default()
 }
+
+// promptScript runs "$@" (after the prompt's file, $1) with the file's text as its last
+// argument. It is fixed: the file and the command reach it as positional parameters, so nothing
+// in them is read as shell syntax. exec leaves the tool as the pane's own process.
+const promptScript = `prompt=$(cat -- "$1") || exit; shift; exec "$@" "$prompt"`
 
 var tmuxName = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
 
@@ -173,7 +179,12 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Handle, error) {
 			return nil, err
 		}
 	}
-	args := []string{"new-session", "-d", "-s", name, "-c", s.Worktree, "--", c.Command, "--session-id", s.SessionID}
+	prompt := filepath.Join(dir, "prompt.txt")
+	if err := os.WriteFile(prompt, []byte(s.Payload.Prompt), 0o600); err != nil {
+		return nil, err
+	}
+	args := []string{"new-session", "-d", "-s", name, "-c", s.Worktree, "--",
+		"/bin/sh", "-c", promptScript, "sh", prompt, c.Command, "--session-id", s.SessionID}
 	if s.Payload.Review == nil {
 		args = append(args, "--remote-control", s.Payload.Remote)
 	}
@@ -190,7 +201,7 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Handle, error) {
 	}
 	args = append(args, "--settings", filepath.Join(dir, "settings.json"),
 		"--strict-mcp-config", "--mcp-config", filepath.Join(dir, "mcp.json"),
-		"--", s.Payload.Prompt) // --mcp-config takes several values: without "--" it would take the prompt
+		"--") // --mcp-config takes several values: without "--" it would take the prompt
 	if _, err := c.tmux(ctx, args...); err != nil {
 		return nil, redact(err, secrets...)
 	}

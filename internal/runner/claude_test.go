@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -64,8 +66,8 @@ var spec = Spec{SessionID: "22222222-2222-4222-8222-222222222222", Worktree: "/h
 
 // The start is one tmux command given as arguments: the session id, remote control by the issue,
 // the model and effort, the settings (the hook, and GH_TOKEN with git over HTTPS) and the MCP
-// configuration in the session's own 0600 files, the prompt as one argument. No token is on the
-// command line.
+// configuration in the session's own 0600 files, the prompt in one too. Neither the prompt nor a
+// token is on tmux's command line.
 func TestClaudeStart(t *testing.T) {
 	f := &fakeRun{}
 	c := claude(t, f)
@@ -75,9 +77,9 @@ func TestClaudeStart(t *testing.T) {
 	}
 	dir := filepath.Join(c.StateDir, "sessions", spec.SessionID)
 	want := []string{"tmux", "new-session", "-d", "-s", "coord-coordinator-84-22222222-2222-4222-8222-222222222222", "-c", spec.Worktree, "--",
-		"claude", "--session-id", spec.SessionID, "--remote-control", "coordinator#84", "--model", "sonnet", "--effort", "high",
+		"/bin/sh", "-c", promptScript, "sh", filepath.Join(dir, "prompt.txt"), "claude", "--session-id", spec.SessionID, "--remote-control", "coordinator#84", "--model", "sonnet", "--effort", "high",
 		"--dangerously-skip-permissions", "--settings", filepath.Join(dir, "settings.json"), "--strict-mcp-config",
-		"--mcp-config", filepath.Join(dir, "mcp.json"), "--", spec.Payload.Prompt}
+		"--mcp-config", filepath.Join(dir, "mcp.json"), "--"}
 	if len(f.calls) != 2 || strings.Join(f.calls[0], " ") != "tmux has-session -t ="+want[4] ||
 		strings.Join(f.calls[1], "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("command:\n%q\nwant\n%q", f.calls, want)
@@ -110,7 +112,10 @@ func TestClaudeStart(t *testing.T) {
 	if !strings.Contains(string(b), `"Authorization": "Bearer mcp-secret"`) || !strings.Contains(string(b), `"url": "http://127.0.0.1:8536/mcp"`) {
 		t.Fatalf("mcp %s", b)
 	}
-	for _, name := range []string{"settings.json", "mcp.json"} {
+	if b, _ = os.ReadFile(filepath.Join(dir, "prompt.txt")); string(b) != spec.Payload.Prompt {
+		t.Fatalf("prompt %q", b)
+	}
+	for _, name := range []string{"settings.json", "mcp.json", "prompt.txt"} {
 		if st, _ := os.Stat(filepath.Join(dir, name)); st.Mode().Perm() != 0o600 {
 			t.Fatalf("%s is %v", name, st.Mode())
 		}
@@ -241,5 +246,44 @@ func TestClaudeStartInAPublicRepository(t *testing.T) {
 	s = settings(nil)
 	if env := s["env"].(map[string]any); env["GIT_AUTHOR_NAME"] != nil || s["attribution"] != nil {
 		t.Fatalf("private settings %v", s)
+	}
+}
+
+// A prompt far over tmux's command limit starts, through a real tmux, and reaches the tool
+// whole, as its last argument, with nothing in it read by the shell.
+func TestClaudeStartLongPrompt(t *testing.T) {
+	tmux, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Skip("no tmux")
+	}
+	dir := t.TempDir()
+	got, tool := filepath.Join(dir, "got"), filepath.Join(dir, "tool")
+	script := "#!/bin/sh\nfor last; do :; done\nprintf %s \"$last\" > '" + got + ".tmp' && mv '" + got + ".tmp' '" + got + "'\n"
+	if err := os.WriteFile(tool, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := claude(t, &fakeRun{})
+	c.Command, c.Tmux, c.Run, c.Socket = tool, tmux, Exec, fmt.Sprintf("coord-test-%d", os.Getpid())
+	t.Cleanup(func() { _, _ = c.tmux(context.Background(), "kill-server") })
+	long := spec
+	long.Worktree = dir
+	long.Payload.Prompt = strings.Repeat("- `x` $(id) 'q' \"d\" é\n", dispatch.MaxPrompt/32) + "end"
+	if len(long.Payload.Prompt) < 48<<10 {
+		t.Fatalf("only %d bytes", len(long.Payload.Prompt))
+	}
+	if _, err := c.Start(context.Background(), long); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		b, err := os.ReadFile(got)
+		if err == nil {
+			if string(b) != long.Payload.Prompt {
+				t.Fatalf("the tool got %d bytes of %d", len(b), len(long.Payload.Prompt))
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the tool never ran")
+		}
 	}
 }

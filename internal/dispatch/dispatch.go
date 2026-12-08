@@ -612,25 +612,43 @@ func (d *Dispatcher) queueStart(ctx context.Context, tx pgx.Tx, sid string, revi
 		if err != nil {
 			return err
 		}
-		p.AmendmentCount, p.FixPull = len(amendments), *pull
-		if len(amendments) > 0 {
-			p.Prompt += "\n=== SPEC AMENDMENTS (apply these when fixing and answering findings) ===\n"
-			for _, amendment := range amendments {
-				p.Prompt += "\n" + amendment.Text + "\nSource: " + amendment.URL + "\n"
-			}
-		}
+		p.FixPull = *pull
+		p.Prompt, p.AmendmentCount = withAmendments(p.Prompt, amendments)
 	}
 	if _, err := tx.Exec(ctx, `update sessions set repo = $2, issue = $3, worktree = $4, remote_name = $5 where id = $1::uuid`,
 		sid, p.Repo, p.Issue, p.Worktree, p.Remote); err != nil {
 		return err
 	}
+	return d.queue(ctx, tx, sid, p)
+}
+
+// queue hands a session's start to the runner. A prompt over MaxPrompt is never sent: the start
+// is recorded as failed, with what follows any failed start.
+func (d *Dispatcher) queue(ctx context.Context, tx pgx.Tx, sid string, p Payload) error {
+	var failed string
+	if n := len(p.Prompt); n > MaxPrompt {
+		failed = fmt.Sprintf("its prompt is %d bytes, over the budget of %d", n, MaxPrompt)
+		p.Prompt = ""
+	}
 	payload, err := json.Marshal(p)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `insert into dispatches (session_id, kind, payload) values ($1::uuid, 'start', $2::jsonb)
-		on conflict (session_id, kind) do nothing`, sid, string(payload))
-	return err
+	var id int64
+	err = tx.QueryRow(ctx, `insert into dispatches (session_id, kind, payload) values ($1::uuid, 'start', $2::jsonb)
+		on conflict (session_id, kind) do nothing returning id`, sid, string(payload)).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // queued before
+	}
+	if err != nil || failed == "" {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `update dispatches set state = 'failed', done_at = now(), error = $2,
+		payload = payload #- '{review,token}' where id = $1`, id, failed); err != nil {
+		return err
+	}
+	d.log().Warn("dispatch: a start failed", "session", sid, "err", failed)
+	return startFailed(ctx, tx, d.Claims, sid, failed)
 }
 
 // silentAfter is how long a started session may show no activity at all before the owner hears.
@@ -816,6 +834,44 @@ func (d *Dispatcher) notices(ctx context.Context, starting bool, paused []string
 	}); err != nil {
 		return err
 	}
+	// A worker session that could not start: its claim, released to Todo (announced for pauseFor),
+	// or still in review with the round it did not do (announced while that work waits).
+	if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			select c.repo, c.issue, c.id::text, c.closed_at is null, coalesce(s.end_reason, '')
+			  from sessions s join claims c on c.session_id = s.id
+			  join dispatches x on x.session_id = s.id and x.kind = 'start' and x.state = 'failed' and x.error not like 'cancelled%'
+			 where s.started_by = 'dispatcher' and s.state = 'failed' and s.review_id is null
+			   and ((c.closed_at is null and c.state = 'review' and (c.changes_requested or c.conflict_seen_at is not null
+			           or c.checks_red_at is not null or c.merge_requested_head is not null))
+			     -- a released claim's dialog has its own notice, below
+			     or (c.close_reason = 'released' and s.dialog is null and x.done_at > now() - make_interval(secs => $1)))`, pauseFor.Seconds())
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var repo, claim, why string
+			var issue int
+			var open bool
+			if err := rows.Scan(&repo, &issue, &claim, &open, &why); err != nil {
+				return err
+			}
+			next := "The claim was released and the issue is back in Todo, to be claimed again."
+			if open {
+				next = "The claim stays in review, and requested changes stay requested. A round for failed checks is " +
+					"tried again; for requested changes, remove `changes-requested` from the issue and add it again once " +
+					"the cause is fixed; a conflict or a merge of the base is not retried on this head."
+			}
+			firing = append(firing, notify.Notice{Incident: fmt.Sprintf("worker-start-%s-%d", strings.ReplaceAll(repo, "/", "-"), issue),
+				Route: d.Route, Severity: "warning",
+				Title: fmt.Sprintf("A worker session for %s#%d could not start (claim %s)", repo, issue, claim),
+				Body:  "Why: " + why + ". " + next})
+		}
+		return rows.Err()
+	}); err != nil {
+		return err
+	}
 	// A session that never showed activity since its start ran (activity_at is stamped on the
 	// first report, and a round that cannot read activity does not unset it): it may be waiting
 	// at a prompt in its pane before its first turn (Claude Code's trust dialog, where
@@ -887,8 +943,8 @@ func (d *Dispatcher) notices(ctx context.Context, starting bool, paused []string
 			body := fmt.Sprintf("Its pane on the runner's machine shows a Claude Code dialog; the runner never answers one. Look at it with "+
 				"`tmux -L <the runner's tmux_socket> attach -t %s`, answer it yourself, or end the session.", tmux)
 			if !running {
-				body = "The runner met it when the session started and ended the session (the issue is back in Todo, or the " +
-					"review is tried again). Start Claude Code in that checkout on the runner's machine once and answer the dialog yourself; " +
+				body = "The runner met it when the session started and ended the session (a new issue is back in Todo, a claim in " +
+					"review stays, a review is tried again). Start Claude Code in that checkout on the runner's machine once and answer the dialog yourself; " +
 					"until then each start meets it again."
 			}
 			firing = append(firing, notify.Notice{Incident: fmt.Sprintf("%s-dialog-%s-%d", kind, strings.ReplaceAll(repo, "/", "-"), n),

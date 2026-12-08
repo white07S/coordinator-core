@@ -5,6 +5,14 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- runner: a Claude Code session starts whatever the length of its prompt. The prompt goes through
+  a file instead of tmux's command line, which refused long ones ("command too long").
+- dispatcher: a prompt has a budget of 96 KiB; SPEC amendments that do not fit a fix prompt are
+  delivered by the session's `heartbeat`.
+- dispatcher: a fix round that never starts keeps its requested changes, also after the owner's
+  `/review`, and no review starts on the unchanged head. A new notice, `worker-start-<repo>-<n>`,
+  names the claim and why a worker session could not start.
+
 ## v0.2.3
 
 Upgrading: no new migration; the schema stays at 0048.

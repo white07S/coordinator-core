@@ -1157,3 +1157,59 @@ func TestWaitingReviewFollowsLatestHead(t *testing.T) {
 		})
 	}
 }
+
+// A fix round that cannot start keeps its requested changes, also while the owner's /review
+// waits for it: no review starts on the unchanged head, and a notice names the claim and why.
+func TestFixRoundThatCannotStart(t *testing.T) {
+	w, claim := reviewWorld(t)
+	branch := ""
+	w.one(`select branch from claims where id = $1::uuid`, []any{&branch}, claim)
+	w.pulls.heads[branch] = sha("1")
+	w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
+	w.exec(`insert into review_loops (repo, pull, review_current, requested_at) values ($1, 31, true, now())`, w.repo)
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`) // not a quick death
+	w.round()
+	starts := w.actions(w.sync(SyncRequest{}), "start")
+	if len(starts) != 1 || starts[0].Payload.Review != nil {
+		t.Fatalf("starts %+v", starts)
+	}
+	w.sync(SyncRequest{Done: []DoneReport{{ID: starts[0].ID, Error: "command too long"}}})
+	for range 2 {
+		w.round()
+		if a, ok := w.reviewStart(); ok {
+			t.Fatalf("a review of the unchanged head: %+v", a)
+		}
+	}
+	var requested bool
+	var waiting string
+	var owed, queued int
+	w.one(`select changes_requested, coalesce(fix_waiting, '') from claims where id = $1::uuid and closed_at is null and state = 'review'`,
+		[]any{&requested, &waiting}, claim)
+	w.one(`select count(*) from outbox where kind = 'label' and payload->>'repo' = $1 and payload->'args'->>'name' = 'changes-requested'
+		and not (payload->'args'->>'present')::boolean`, []any{&owed}, w.repo)
+	w.one(`select count(*) from reviews where repo = $1`, []any{&queued}, w.repo)
+	if !requested || waiting != "unstarted" || owed != 0 || queued != 0 {
+		t.Fatalf("requested %v, waiting %q, %d label removals, %d reviews", requested, waiting, owed, queued)
+	}
+	for _, n := range w.mine() {
+		if strings.HasPrefix(n.Incident, "worker-start-") && strings.Contains(n.Title, claim) && strings.Contains(n.Body, "command too long") {
+			return
+		}
+	}
+	t.Fatalf("no notice: %+v", w.mine())
+}
+
+// A prompt over the budget is never handed to the runner: its start fails like any other.
+func TestPromptOverBudgetFailsTheStart(t *testing.T) {
+	w := newWorld(t)
+	w.d.WorkRules = strings.Repeat("r", MaxPrompt)
+	w.issue(8, "S", "")
+	w.round()
+	if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 0 {
+		t.Fatalf("handed out: %d", len(starts))
+	}
+	sid, state, _ := w.session()
+	if _, _, closed := w.claimOf(sid); state != "failed" || !closed {
+		t.Fatalf("session %s, claim closed %v", state, closed)
+	}
+}

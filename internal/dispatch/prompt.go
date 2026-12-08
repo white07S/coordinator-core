@@ -5,7 +5,44 @@ import (
 	"strings"
 
 	"github.com/white07S/coordinator-core/internal/github"
+	"github.com/white07S/coordinator-core/internal/reviews"
 )
+
+// MaxPrompt is the size budget of a session's prompt, in bytes, everything in it included. It
+// leaves room to spare under what carries it: Claude Code gets the prompt as one argument, which
+// Linux limits to 128 KiB; Codex gets it over its daemon's connection. A fix prompt keeps within
+// it by naming the amendments that do not fit (withAmendments); a prompt still over it is not
+// sent, and its start fails (queue).
+const MaxPrompt = 96 << 10
+
+// feedbackRoom is the review comments' share of MaxPrompt in a fix prompt.
+const feedbackRoom = 12000
+
+// withAmendments adds the SPEC amendments to a fix session's prompt, in recording order, as far
+// as MaxPrompt takes them, and says how many it holds. The session's heartbeat returns them all.
+func withAmendments(prompt string, amendments []reviews.Amendment) (string, int) {
+	if len(amendments) == 0 {
+		return prompt, 0
+	}
+	const noteRoom = 300
+	var b strings.Builder
+	b.WriteString(prompt)
+	b.WriteString("\n=== SPEC AMENDMENTS (apply these when fixing and answering findings) ===\n")
+	n := 0
+	for _, a := range amendments {
+		block := "\n" + a.Text + "\nSource: " + a.URL + "\n"
+		if b.Len()+len(block)+noteRoom > MaxPrompt {
+			break
+		}
+		b.WriteString(block)
+		n++
+	}
+	if left := len(amendments) - n; left > 0 {
+		fmt.Fprintf(&b, "\n(%d more amendments are left out for length: call heartbeat first, which returns every "+
+			"one as spec_amendments, and apply them all)\n", left)
+	}
+	return b.String(), n
+}
 
 // Rules are the rules named in a worker's prompt besides the repository's AGENTS.md: Work always
 // (config Rules.Work), Public in a public repository (config Rules.Public).
@@ -72,7 +109,6 @@ func FixPrompt(p Payload, rules Rules, pull int, review []github.Feedback) strin
 	b.WriteString("The owner's review, and the coordinator's independent review posted in the owner's name (only " +
 		"those comments are given here):\n\n")
 	// The newest comments, whole, within the room a prompt has; the older ones are left out.
-	const room = 12000
 	var items []string
 	for _, f := range review {
 		var feedback strings.Builder
@@ -90,7 +126,7 @@ func FixPrompt(p Payload, rules Rules, pull int, review []github.Feedback) strin
 		items = append(items, feedback.String())
 	}
 	kept, used := len(items), 0
-	for kept > 0 && used+len(items[kept-1]) <= room {
+	for kept > 0 && used+len(items[kept-1]) <= feedbackRoom {
 		used += len(items[kept-1])
 		kept--
 	}
@@ -100,7 +136,7 @@ func FixPrompt(p Payload, rules Rules, pull int, review []github.Feedback) strin
 			"not clear, say so in one line and stop)\n\n")
 	case kept == len(items): // the newest alone is too long
 		last := items[len(items)-1]
-		b.WriteString(strings.ToValidUTF8(last[:room], "") + "\n(cut for length)\n\n")
+		b.WriteString(strings.ToValidUTF8(last[:feedbackRoom], "") + "\n(cut for length)\n\n")
 	default:
 		if kept > 0 {
 			fmt.Fprintf(&b, "(%d earlier comments left out for length)\n\n", kept)

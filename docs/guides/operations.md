@@ -299,6 +299,7 @@ and its session is ended. The work converges without you
 | What happens | What the coordinator does | Notice |
 |---|---|---|
 | a session dies | releases the claim with a comment if there is no pull request; keeps it in review if there is | — |
+| a worker session cannot start | releases a working claim to Todo; keeps a claim in review, with its requested changes ([below](#prompts-and-failed-starts)) | `worker-start-<repo>-<n>` |
 | a start fails, or a session dies within 2 minutes | pauses that provider's new sessions for 30 minutes | `worker-paused-<provider>` |
 | a started session shows no activity for 5 minutes | — | `worker-silent-<repo>-<n>` |
 | Claude Code waits at a dialog | never answers it; at start, fails the start | `worker-dialog-<repo>-<n>` (`reviewer-dialog-…` for a reviewer) |
@@ -312,6 +313,31 @@ and its session is ended. The work converges without you
 For `worker-paused-<provider>`, the runner's log says why: a token file, the login, a checkout
 Claude Code does not trust yet, or the tool itself. For a dialog, attach to the pane the notice
 names and answer it yourself.
+
+### Prompts and failed starts
+
+A session's first message, its prompt, never goes on tmux's command line, which tmux limits to
+about 16 kB. For Claude Code the runner writes it to `prompt.txt` (mode 0600) in the session's
+folder under `state_dir`, and a fixed `/bin/sh` line in the pane reads the file and starts
+`claude` with it. For Codex it goes to the app-server daemon over its connection.
+
+A prompt, everything in it included, has a budget of 96 KiB (Linux takes 128 KiB in one
+argument). In a fix prompt the review comments have 12,000 bytes of it, and SPEC amendments that
+do not fit are left out with a note: the session's `heartbeat` returns them all. A prompt still
+over the budget is not sent; its start fails.
+
+A start that fails for good:
+
+- **A worker on a new issue:** the claim is released and the issue goes back to Todo.
+- **A fix round of a claim in review:** the claim stays in review. Requested changes stay
+  requested, also when the owner's `/review` waits for the round, so the unchanged head is not
+  reviewed. Once the cause is fixed, remove `changes-requested` from the issue and add it again. A
+  round for failed checks is tried again by itself; a round for a conflict or a merge of the base
+  is not retried on the same head.
+- **A reviewer:** the review is tried again, then fails (`review-failed-<repo>-<n>`, which gives
+  the reason).
+
+`worker-start-<repo>-<n>` names the claim and why the start failed.
 
 ### The leader lease
 

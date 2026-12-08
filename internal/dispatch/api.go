@@ -373,30 +373,35 @@ func (a *API) done(ctx context.Context, tx pgx.Tx, d DoneReport) error {
 	if kind != "start" {
 		return nil
 	}
-	// A session that could not start: its claim goes back (no work was done), then the session
-	// fails, gone (nothing runs). The claim first: the lock order is claim, then session.
+	return startFailed(ctx, tx, a.Claims, sid, d.Error)
+}
+
+// startFailed is what follows a start that failed for good. A claim still working goes back (no
+// work was done); one in review stays as it is, and fixesPushed ends its round. Then the session
+// fails, gone (nothing runs). The claim first: the lock order is claim, then session.
+func startFailed(ctx context.Context, tx pgx.Tx, svc *claims.Service, sid, reason string) error {
 	var claim, repo string
-	err = tx.QueryRow(ctx, `select id::text, repo from claims where session_id = $1::uuid and closed_at is null and state = 'working'`, sid).Scan(&claim, &repo)
+	err := tx.QueryRow(ctx, `select id::text, repo from claims where session_id = $1::uuid and closed_at is null and state = 'working'`, sid).Scan(&claim, &repo)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	if claim != "" {
-		detail := " (" + clip(d.Error) + ")"
-		if a.Claims.IsPublic(repo) {
+		detail := " (" + clip(reason) + ")"
+		if svc.IsPublic(repo) {
 			detail = "" // the runner's error names its machine; it stays in the coordinator's log
 		}
-		if err := a.Claims.CloseForEvent(ctx, tx, claim, "released",
+		if err := svc.CloseForEvent(ctx, tx, claim, "released",
 			"The coordinator could not start a worker session for this issue"+detail+". The issue is back in Todo.", false); err != nil {
 			return err
 		}
 	}
 	var dialog *string
-	if t, ok := strings.CutPrefix(d.Error, DialogPrefix); ok {
+	if t, ok := strings.CutPrefix(reason, DialogPrefix); ok {
 		dialog = &t
 	}
 	_, err = tx.Exec(ctx, `update sessions set state = 'failed', ended_at = coalesce(ended_at, now()),
 		end_reason = coalesce(end_reason, $2), gone_at = coalesce(gone_at, now()), dialog = coalesce($3, dialog)
-		 where id = $1::uuid`, sid, clip("could not start: "+d.Error), dialog)
+		 where id = $1::uuid`, sid, clip("could not start: "+reason), dialog)
 	return err
 }
 
