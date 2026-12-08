@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -54,13 +55,13 @@ func (d *Dispatcher) Queue(ctx context.Context, tx pgx.Tx) ([]claims.Queued, err
 		for _, q := range list {
 			// claim_next's conditions on the issue itself, then what else keeps a session away.
 			if q.Hold == "" || q.Hold == claims.HoldBudget {
-				clear, err := claims.Clear(ctx, tx, q.Repo, q.Body, "")
+				blockers, err := claims.Blockers(ctx, tx, q.Repo, q.Body, "", true)
 				if err != nil {
 					return nil, err
 				}
 				switch {
-				case !clear:
-					q.Hold = HoldTouches
+				case len(blockers) > 0:
+					q.Hold = touchesHold(blockers)
 				case q.Hold != "":
 				case paused:
 					q.Hold = HoldPaused
@@ -86,9 +87,24 @@ func (d *Dispatcher) Queue(ctx context.Context, tx pgx.Tx) ([]claims.Queued, err
 	return out, nil
 }
 
+// touchesHold is HoldTouches naming what the issue waits for.
+func touchesHold(blockers []claims.Blocker) claims.Hold {
+	names := make([]string, len(blockers))
+	for i, b := range blockers {
+		names[i] = fmt.Sprintf("the claim on #%d", b.Issue)
+		if b.Pull != nil {
+			names[i] += fmt.Sprintf(" (pull request #%d)", *b.Pull)
+		}
+	}
+	return HoldTouches + claims.Hold(": "+strings.Join(names, ", "))
+}
+
 // nearness orders holds by how little stands between the issue and a session: a hold of one
 // provider's (its assignment, budget, places) says less than another provider's later one.
 func nearness(h claims.Hold) int {
+	if strings.HasPrefix(string(h), string(HoldTouches)) {
+		h = HoldTouches
+	}
 	return slices.Index([]claims.Hold{claims.HoldAgent, claims.HoldAssigned, claims.HoldPrefers, claims.HoldGrace, HoldTouches,
 		claims.HoldBudget, HoldPaused, HoldPlace, ""}, h)
 }

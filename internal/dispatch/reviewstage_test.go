@@ -841,6 +841,7 @@ func (w *world) workStarts(resp SyncResponse) []Action {
 func TestReviewPlacesApartFromWorkers(t *testing.T) {
 	w, _ := reviewWorld(t)
 	w.issue(32, "S", "")
+	w.touches(32, "site/web") // beside the claim in review
 	w.d.Places.Repo[w.repo] = map[string]int{"claude": 0, "codex": 0}
 	w.d.Places.Review[w.repo]["codex"] = 0
 	review := func(resp SyncResponse) (Action, bool) {

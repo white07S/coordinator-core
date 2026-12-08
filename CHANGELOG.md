@@ -5,6 +5,9 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- dispatcher: a claim waiting in review keeps holding its Touches, so an overlapping issue starts
+  only once the pull request is merged or closed, or the claim is released. The status page names
+  what a held issue waits for.
 - blockers: an issue's blockers are the union of its "Blocked by" links and the issues its text's
   "Blocked by" line names, for claiming, `/ready`, splits and the unblock sweep. `blocked` is
   removed once all of them are closed, also when only the text names them, and never while one is

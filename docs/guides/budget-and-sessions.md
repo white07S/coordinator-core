@@ -11,7 +11,7 @@ Four limits act on every new session, in this order:
 1. **Budget:** may this provider take work at all, and which work (`coordinator.budget`)?
 2. **Places:** is there room in this repository for this provider, and on the machine
    (`workers`, `max_sessions`)?
-3. **Touches:** does this issue overlap work already running in the repository?
+3. **Touches:** does this issue overlap work running or waiting in review in the repository?
 4. **Ceiling:** once a session runs, how many tokens may it spend on the issue
    (`coordinator.ceiling`)?
 
@@ -223,14 +223,20 @@ internal/billing
 web/src/cart.tsx
 ```
 
-A new session passes over an issue whose Touches overlap those of a claim running in the same
-repository. A claim counts as running while it is working, in a fix round, or paused for urgent
-work until its session is gone. Two paths overlap when one is the other or lies under it, by
-whole path segments: `internal/billing` overlaps `internal/billing/tax.go`, but not
+A new session passes over an issue whose Touches overlap those of an open claim in the same
+repository. A claim counts while it is working, in a fix round, paused for urgent work until its
+session is gone, or waiting in review: its files stay held until its pull request is merged or
+closed, or the claim is released. A claim whose review loop stopped for you still counts; release
+it to let the others start. The status page names the claims and pull requests an issue waits for.
+
+Paused work resumes under the same rule. A fix round waits only for claims at work, so two pull
+requests already in review never wait for each other.
+
+Two paths overlap when one is the other or lies under it, by whole path segments: `internal/billing` overlaps `internal/billing/tax.go`, but not
 `internal/billingx`.
 
 An issue with no Touches (empty, `none`, `n/a`, or `all`) stands for the whole repository. It
-waits until nothing runs there, and nothing starts beside it.
+waits until no claim is open there, and nothing starts beside it.
 
 Known limits:
 

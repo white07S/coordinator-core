@@ -94,16 +94,16 @@ func (d *Dispatcher) pauseForUrgent(ctx context.Context, provider string, w Work
 		if err != nil {
 			return err
 		}
-		// What blocks it: every claim at work there whose Touches overlap. A pause helps only when
-		// each is one this agent may pause (another provider's or a fix round would stay in its way,
+		// What blocks it: every claim there, at work or in review, whose Touches overlap. A pause helps only when
+		// each is one this agent may pause (another provider's, one in review or a fix round would stay in its way,
 		// and the pause would be undone each round).
-		blockers, err := claims.Blockers(ctx, tx, repo, urgentBody)
+		blockers, err := claims.Blockers(ctx, tx, repo, urgentBody, "", true)
 		if err != nil {
 			return err
 		}
 		var pick *routine
 		for _, b := range blockers {
-			i := slices.IndexFunc(list, func(x routine) bool { return x.id == b })
+			i := slices.IndexFunc(list, func(x routine) bool { return x.id == b.Claim })
 			if i < 0 {
 				return nil // in its way and not pausable: a pause would not let it start
 			}
@@ -165,7 +165,7 @@ func (d *Dispatcher) resumePaused(ctx context.Context, provider string, w Worker
 			return err
 		}
 		// The oldest that may run again: a place in its repository and clear of work started
-		// meanwhile that its Touches overlap; one that must wait holds up no other.
+		// meanwhile, at work or in review, that its Touches overlap; one that must wait holds up no other.
 		rows, err := tx.Query(ctx, `select c.id::text from claims c join sessions s on s.id = c.session_id
 			 where c.agent = $1 and c.paused_at is not null and c.closed_at is null and c.state = 'working' and s.gone_at is not null
 			   and lower(c.repo) = any($2)
@@ -180,7 +180,7 @@ func (d *Dispatcher) resumePaused(ctx context.Context, provider string, w Worker
 		}
 		var claim string
 		for _, id := range ids {
-			ok, err := d.clearOf(ctx, tx, id)
+			ok, err := d.clearOf(ctx, tx, id, true)
 			if err != nil {
 				return err
 			}

@@ -126,7 +126,7 @@ open claim, and:
 | it has an `owner:` label that is not the agent's (`owner:me`, another agent's) | Remove the label, or `/assign`. |
 | it has two `owner:` labels | Leave one; the coordinator comments once to ask. |
 | it is unassigned and within the grace | Wait, or `/ready` from Backlog. |
-| its Touches overlap work running in the repository (dispatcher sessions) | Wait; empty Touches means the whole repository. |
+| its Touches overlap an open claim in the repository, at work or in review (dispatcher sessions) | Wait; empty Touches means the whole repository. |
 
 **The `blocked` label.** The coordinator adds it while a "Blocked by" link is open (for a blocker
 only the text names, add it yourself if you want it shown; the issue is held either way). When
