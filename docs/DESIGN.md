@@ -2007,13 +2007,35 @@ clean-up. It is part of the `coordinator` program, not a new service.
   per job, which the design leaves out: on its own machine a session, as the same user, can already
   change what those folders are copied from.
 - **What is sent.** The files that `git ls-files --cached --others --exclude-standard` names in the
-  worktree (so no `.git` and no ignored file, such as a local `.env`; a deleted file is skipped), the
-  argument list, and the dependencies below. The coordinator adds no token or credential, and the
-  job's environment is built on the host, never copied from the session. That is the whole
-  guarantee: nothing searches the content for secrets, so a credential that is committed, left
-  untracked and not ignored, or written into an argument **is sent**. "No credential is ever sent"
-  therefore holds only for repositories that keep credentials out of the tree and off command lines.
-  A deployment that cannot say that of its repositories leaves the build host off.
+  worktree (so no `.git` and no ignored file; a deleted file is skipped), the argument list, and the
+  dependencies below. The job's environment is built on the host, never copied from the session.
+- **The guarantee.** The coordinator sends nothing of its own or of the session (no environment, no
+  token, no login file, nothing outside the worktree but the dependencies below), and nothing its
+  scanner recognises as a credential. What the scanner cannot recognise is the limit of the
+  guarantee: a secret in a form no rule matches, inside an archive, or in a path the default rules
+  skip (lock files and `node_modules`, for example) is sent.
+- **The scan** comes first, before any connection: the argument list is part of the first message to
+  the host, and the toolchain check there needs the copied tree. A command that is refused therefore
+  costs no connection. The scanner is gitleaks, which the repository's checks already run, with its
+  default rules and nothing added, on the coordinator's machine.
+  - The client first copies the listed files into a folder of the job's own under the runner's
+    `state_dir`. It scans and sends that copy, so an edit made in between cannot slip past.
+  - By name, on every listed file: `.env` and `.env.*` (not those ending `.example`, `.sample` or
+    `.template`), `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `credentials.json`,
+    `credentials.toml`, `id_rsa`, `id_ecdsa`, `id_ed25519`, `*.pem`, `*.key`, `*.p12` and `*.pfx`.
+    The scanner's rules go by content, so this short list is the coordinator's.
+  - By content: the files that are new or changed (their bytes differ) since the last successful
+    copy for that job, which for a job's first copy is all of them; and, every time, the argument
+    list, the file names and the link targets.
+  - The tree cannot switch the scan off. The configuration is given with `--config` (the default
+    rules only), `--ignore-gitleaks-allow` is set, and the files lie one folder below the scanned
+    one, so no `.gitleaks.toml` or `.gitleaksignore` of the repository is read.
+  - A hit means **nothing is sent and the command runs locally**, with the reason `secret` and the
+    file's path, "a file name" or "an argument", never the value. A scan error counts as a hit: no
+    gitleaks, an exit code other than 0, or any warning (it skips a file it cannot read and still
+    exits 0).
+  - A repository that keeps something the scanner takes for a key, a made-up one in a test included,
+    therefore always builds locally.
 - **Layout**, under the agent's root inside the host account's home: what the copy key reaches,
   `copy/jobs/<worktree name>/{in,out}` and `copy/modules/{go,cargo}`, and what only the agent and its
   jobs reach, `jobs/<worktree name>/{tree,cache}`. A claim, a review and a reproduction each have
@@ -2033,9 +2055,11 @@ clean-up. It is part of the `coordinator` program, not a new service.
   slows jobs. A hard cap, if wanted, is the host's own (a limit on the account in its service
   manager). A job the host kills counts as a remote failure (see Fallback).
 - **Dependencies** are copied beforehand into `copy/modules/`, read-only to jobs: Go's module
-  cache, and the `registry` folder of Cargo's home. Never Cargo's credentials, its configuration or its `git`
-  folder (a stored remote URL can hold a token). The host therefore downloads nothing. The source of
-  a private module does reach it. A new dependency is first downloaded locally (`go mod download`,
+  cache without `cache/vcs`, and the `registry` folder of Cargo's home. Never Cargo's credentials,
+  its configuration or its `git` folder, nor Go's `cache/vcs` (a stored remote URL can hold a
+  token). They are not scanned: they are public packages or the deployment's own modules, as the
+  package tools downloaded them, not places for credentials. The host therefore downloads nothing.
+  The source of a private module does reach it. A new dependency is first downloaded locally (`go mod download`,
   `cargo fetch`).
 - **What comes back:** output as it is written, and the exit code, which the agent also writes to a
   result file. No result file means the host failed, which keeps a broken connection apart from a
@@ -2054,8 +2078,10 @@ clean-up. It is part of the `coordinator` program, not a new service.
 ### Fallback
 
 The work runs locally, as today, when the host is absent or cannot be trusted to give the same
-answer. It is decided before the command starts wherever possible, and never queued.
+answer, or when something may not be sent. It is decided before the command starts wherever
+possible, and never queued.
 
+- **A possible credential:** the scan above has a hit or fails.
 - **Absent:** SSH does not connect within `connect_timeout`, or a copy stalls (`rsync --timeout`).
 - **Busy:** the agent holds `-slots` file locks and one per job folder, tried without waiting. None
   free: it answers "busy" at once.
@@ -2107,11 +2133,13 @@ are the host's, in the agent key's line above.
 
 - **In the session's and the runner's log:** each command starts with one line, `build: on the build
   host` or `build: locally (busy)`; the reasons are `off`, `unsupported command`, `asked`, `absent`,
-  `busy`, `full`, `toolchain`, `lost` and, for a reproducer, `confirming`.
+  `secret`, `busy`, `full`, `toolchain`, `lost` and, for a reproducer, `confirming`. For `secret`
+  the log line also says where: `build: locally (secret: config/app.pem)`.
 - **On the dashboard:** `coordinator build` appends each run (session, where, reason, duration, exit
   code) to a file in the runner's `state_dir`; the runner sends the new lines with its sync, as it
   does reproducer outcomes. The status page shows the last day's counts, remote and local by reason,
-  and each session's last one. The command's text and the host's address are not sent.
+  and each session's last one, `secret` among the reasons. The command's text, the path a scan
+  refused and the host's address are not sent.
 
 ### With a review's private folder
 
@@ -2141,7 +2169,11 @@ Each is one pull request, off by default until the slice that uses it:
 3. `coordinator build-agent`: its flags, job folders, locks and slots, the toolchain report, the
    sandbox, the result file, the disk limit and the expiry of old folders.
 4. `coordinator build`: the copies, the SSH calls, `--out`, `--local` and every fallback, with a test
-   that a second Cargo command on unchanged sources rebuilds nothing.
+   that a second Cargo command on unchanged sources rebuilds nothing, and tests of the scan: a
+   credential file by name, a token in a changed source file and a token in an argument each send
+   nothing and run locally; a clean tree is sent; an unchanged file that was scanned before is not
+   scanned again; a missing scanner or an unreadable file counts as a hit; and a `.gitleaksignore`
+   in the tree changes nothing.
 5. Reproducers use it, accepting only a remote pass.
 6. The runner tells sessions the command and removes a job's folder at clean-up.
 7. The run records, their migration and the status page.
