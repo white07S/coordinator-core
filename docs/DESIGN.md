@@ -1976,44 +1976,78 @@ clean-up. It is part of the `coordinator` program, not a new service.
 
 ### Transport and isolation
 
-- **The host's side** is the same `coordinator` binary, run per job over SSH as `coordinator
-  build-agent`. It reads the job (a name, the argument list, the limits) as JSON on its input, so no
-  command line is assembled for a remote shell. The host needs `sshd`, `rsync`, `git`, `bwrap`, the
-  toolchains and that binary; no daemon, no database, no configuration file.
+- **The host's side** is the same `coordinator` binary, `coordinator build-agent`, started over SSH
+  once per command. It talks JSON on its input and output: it takes the job (a name and the argument
+  list), takes its locks and answers, waits while the files are copied, then runs. No command line is
+  assembled for a remote shell. The host needs `sshd`, `rsync` with its `rrsync` helper, `git`,
+  `bwrap`, the toolchains and that binary; no daemon, no database, no configuration file.
 - **SSH** is called with `-F /dev/null` (neither the user's nor the system's options apply, so no
-  variable is passed on), a key made only for this, `IdentitiesOnly`, `BatchMode`, strict host key
-  checking against a configured file, and no agent or port forwarding. The key stays on the
-  coordinator's machine. A session, which runs as the runner's user, can read it, so the host
-  account must be worth nothing more than building: unprivileged, with no secret and no access
-  back.
-- **No token or credential is sent.** The files are the ones `git ls-files --cached --others
-  --exclude-standard` names in the worktree, so `.git` and ignored files (a local `.env`) never
-  leave; a deleted file is skipped. An untracked file that is not ignored is sent, as part of the
-  work. The job's environment is built on the host, never copied from the session.
-- **Layout**, under a configured root inside the host account's home:
-  `jobs/<worktree name>/{tree,cache}` and `modules/{go,cargo}`. A claim, a review and a
-  reproduction each have their own worktree name, hence their own folder. `tree` is made anew for
-  each command, so a file removed locally is gone there too; `cache` (`GOCACHE`,
-  `CARGO_TARGET_DIR`) stays, which keeps rebuilds incremental.
+  variable is passed on), `IdentitiesOnly`, `BatchMode`, strict host key checking against a
+  configured file, and no agent or port forwarding.
+- **Two keys, each restricted on the host.** Their private halves stay on the coordinator's machine,
+  where a session, which runs as the runner's user, can read them. So in the host account's
+  `authorized_keys` neither gives a login: each line has `restrict` (no terminal, no forwarding) and
+  a forced command, which runs whatever the client asks for. One key may only copy, the other may
+  only talk to the agent:
+
+  ```text
+  restrict,command="rrsync -munge -no-lock coordinator-builds/copy" ssh-ed25519 <copy key>
+  restrict,command="coordinator build-agent -root coordinator-builds -slots 2 -max-disk-gb 100 -keep 72h" ssh-ed25519 <agent key>
+  ```
+
+  Two keys, because with one the forced command would have to take apart the command line the client
+  asked for. The root and the host's limits are in that line, so a session cannot change them.
+  `-no-lock` lets two jobs copy at once; `-munge` stores a symbolic link in a form that points
+  nowhere, so a copied link cannot lead the copy key outside its folder. The account is still
+  unprivileged, with no secret and no access back.
+- **What the keys still allow.** No shell and no network from the host. But the keys do not tell one
+  session from another: whoever holds them can read or change anything under `copy/` (other jobs'
+  incoming and returned files, the shared dependencies), and can run a sandboxed command under any
+  job's name, so in that job's folders. Keeping jobs apart from their callers would take a key issued
+  per job, which the design leaves out: on its own machine a session, as the same user, can already
+  change what those folders are copied from.
+- **What is sent.** The files that `git ls-files --cached --others --exclude-standard` names in the
+  worktree (so no `.git` and no ignored file, such as a local `.env`; a deleted file is skipped), the
+  argument list, and the dependencies below. The coordinator adds no token or credential, and the
+  job's environment is built on the host, never copied from the session. That is the whole
+  guarantee: nothing searches the content for secrets, so a credential that is committed, left
+  untracked and not ignored, or written into an argument **is sent**. "No credential is ever sent"
+  therefore holds only for repositories that keep credentials out of the tree and off command lines.
+  A deployment that cannot say that of its repositories leaves the build host off.
+- **Layout**, under the agent's root inside the host account's home: what the copy key reaches,
+  `copy/jobs/<worktree name>/{in,out}` and `copy/modules/{go,cargo}`, and what only the agent and its
+  jobs reach, `jobs/<worktree name>/{tree,cache}`. A claim, a review and a reproduction each have
+  their own worktree name, hence their own folders. `rsync -a --delete` brings `in` up to date, so
+  only changes travel. For each command the agent makes `tree` anew from `in` with a local
+  `rsync -a --munge-links`, which restores the links; `cache` (`GOCACHE`, `CARGO_TARGET_DIR`) stays.
+- **File times are kept** by both copies (`-a` includes modification times), and `tree` has the same
+  path for every command of a job. Cargo decides from those times what to rebuild, so without this
+  the kept cache would be worth nothing: a second command on unchanged sources must rebuild nothing.
 - **The sandbox** is the one of `runner.Sandboxed`, on the host: no network, the home folder empty
   but for the toolchains, and writable only the job's own `tree` and `cache` (on disk, not in
   memory). One job cannot read or change another's.
-- **Dependencies** are copied beforehand into `modules/`, read-only to jobs: Go's module cache, and
-  the `registry` folder of Cargo's home. Never Cargo's credentials, its configuration or its `git`
+- **Memory and processors:** the agent sets no limit per job. The deployment sizes the host and
+  `-slots` together, so that `slots` runs of the heaviest build and test fit in memory with room to
+  spare. The setup guide says how: run that command alone on the host, note the peak of memory in
+  use, and divide the memory left for jobs by it, rounding down. Processors are shared, which only
+  slows jobs. A hard cap, if wanted, is the host's own (a limit on the account in its service
+  manager). A job the host kills counts as a remote failure (see Fallback).
+- **Dependencies** are copied beforehand into `copy/modules/`, read-only to jobs: Go's module
+  cache, and the `registry` folder of Cargo's home. Never Cargo's credentials, its configuration or its `git`
   folder (a stored remote URL can hold a token). The host therefore downloads nothing. The source of
   a private module does reach it. A new dependency is first downloaded locally (`go mod download`,
   `cargo fetch`).
 - **What comes back:** output as it is written, and the exit code, which the agent also writes to a
   result file. No result file means the host failed, which keeps a broken connection apart from a
-  failing command. Files return only when named, `--out <path>` (repeatable): regular files at
-  relative paths inside the tree, never links, `.git` or a review's private folder. The host ran
-  untrusted code, so nothing else is accepted from it. What a later step needs from Cargo's target
-  folder is built locally.
-- **Clean-up:** the runner's `cleanup` action, which removes a worktree, also removes its folder on
-  the host, with a short time limit and no retry; a reproduction removes its own. At the start of a
-  job the agent removes folders unused for `keep`, so one missed while the host was away still goes.
+  failing command. Files return only when named, `--out <path>` (repeatable): the agent puts those
+  that are regular files into `out`, and the client accepts only relative paths inside the tree,
+  never links, `.git` or a review's private folder. The host ran untrusted code, so nothing else is
+  accepted from it. What a later step needs from Cargo's target folder is built locally.
+- **Clean-up:** the runner's `cleanup` action, which removes a worktree, also has the agent
+  remove its folders on the host, with a short time limit and no retry; a reproduction removes its
+  own. At the start of a job the agent removes folders unused for `-keep`, so one missed while the host was away still goes.
 - **Disk limit:** before a job the agent measures the root and removes the idle job folders used
-  longest ago until it is under `max_disk_gb`. Still over: it answers "full" and the work runs
+  longest ago until it is under `-max-disk-gb`. Still over: it answers "full" and the work runs
   locally. A running job can pass the limit, so a hard cap is a filesystem or quota of the
   deployment's own.
 
@@ -2023,7 +2057,7 @@ The work runs locally, as today, when the host is absent or cannot be trusted to
 answer. It is decided before the command starts wherever possible, and never queued.
 
 - **Absent:** SSH does not connect within `connect_timeout`, or a copy stalls (`rsync --timeout`).
-- **Busy:** the agent holds `slots` file locks and one per job folder, tried without waiting. None
+- **Busy:** the agent holds `-slots` file locks and one per job folder, tried without waiting. None
   free: it answers "busy" at once.
 - **Lost during a command:** SSH keepalives (`ServerAliveInterval`, `ServerAliveCountMax`) end a
   dead connection, and the command starts again locally. The agent ends its sandbox when its input
@@ -2048,7 +2082,8 @@ GOARCH` for `go`; `cargo -V` and `rustc -vV` for `cargo`; all of these and `just
 `just`. The strings must be equal. A difference, a missing tool or an error means local, with both
 values in the log. Exact equality is simple and errs towards local; nothing is installed or switched
 to make them match. A toolchain file can name a program of the tree's own, so a reproducer's local
-version check runs inside the sandbox too.
+version check runs inside the sandbox too, and
+so does every version check on the host.
 
 ### Configuration, and what is shown
 
@@ -2058,19 +2093,17 @@ Without the section the feature is off and nothing changes.
 ```json
 "build_host": {
   "ssh": "build@build.example.com",
-  "identity_file": "~/.config/coordinator/build-key",
+  "agent_identity_file": "~/.config/coordinator/build-agent-key",
+  "copy_identity_file": "~/.config/coordinator/build-copy-key",
   "known_hosts_file": "~/.config/coordinator/build-known-hosts",
-  "root": "coordinator-builds",
-  "slots": 2,
-  "max_disk_gb": 100,
   "connect_timeout": "5s",
-  "max_duration": "15m",
-  "keep": "72h"
+  "max_duration": "15m"
 }
 ```
 
-The first four are required; the values shown for the rest are the defaults. `root` is relative to
-the host account's home. Unknown keys are refused, as elsewhere in the file.
+The first four are required; the values shown for the other two are the defaults. Unknown keys are
+refused, as elsewhere in the file. The root, the slots, the disk limit and how long folders are kept
+are the host's, in the agent key's line above.
 
 - **In the session's and the runner's log:** each command starts with one line, `build: on the build
   host` or `build: locally (busy)`; the reasons are `off`, `unsupported command`, `asked`, `absent`,
@@ -2094,7 +2127,6 @@ that falls back runs in the session's environment, so its output lands in the pr
 
 - Should the toolchain check also compare the C compiler and system libraries (cgo, `-sys` crates)?
   Today's answer is no: a failure there is repeated locally.
-- Should the key be restricted on the host to the agent and rsync (a forced command)?
 - Tests that need a database or another service: local, until a deployment needs more.
 - `uv` and `npm`, and more than one build host: not without a present need.
 - Sessions are told to use the command, not made to. The dashboard's counts will show whether that
@@ -2106,13 +2138,15 @@ Each is one pull request, off by default until the slice that uses it:
 
 1. `runner.Sandboxed` takes the writable cache folders as arguments (reproducers unchanged).
 2. The `build_host` section, its checks and the README's rows.
-3. `coordinator build-agent`: job folders, locks and slots, the toolchain report, the sandbox, the
-   result file, the disk limit and the expiry of old folders.
-4. `coordinator build`: the copies, the SSH calls, `--out`, `--local` and every fallback.
+3. `coordinator build-agent`: its flags, job folders, locks and slots, the toolchain report, the
+   sandbox, the result file, the disk limit and the expiry of old folders.
+4. `coordinator build`: the copies, the SSH calls, `--out`, `--local` and every fallback, with a test
+   that a second Cargo command on unchanged sources rebuilds nothing.
 5. Reproducers use it, accepting only a remote pass.
 6. The runner tells sessions the command and removes a job's folder at clean-up.
 7. The run records, their migration and the status page.
-8. A guide for setting up a host, with the security model's paragraph.
+8. A guide for setting up a host: the two `authorized_keys` lines, how to size the slots, and the
+   security model's paragraph.
 
 ## What v1 leaves out
 
