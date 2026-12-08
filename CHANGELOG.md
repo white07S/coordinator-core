@@ -5,6 +5,9 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- review: a Claude reviewer's temporary files (Claude Code's own included), Go build cache and
+  cargo target folder are in a private folder of its review worktree, removed with it, not under
+  the system's temporary folder. A Codex reviewer's cargo target folder is there too.
 - blockers: an issue's blockers are the union of its "Blocked by" links and the issues its text's
   "Blocked by" line names, for claiming, `/ready`, splits and the unblock sweep. `blocked` is
   removed once all of them are closed, also when only the text names them, and never while one is
