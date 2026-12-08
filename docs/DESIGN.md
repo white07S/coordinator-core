@@ -1934,6 +1934,186 @@ Three rules keep the coordinator modular:
    agent without a positive end signal is not supported. The coordinator never guesses that a
    session ended from silence or output.
 
+## Build host (design, not built)
+
+Every session's builds and the runner's sandboxed test command run on the coordinator's own
+machine, so its cores, memory and disk bound the whole flow, and the sandbox keeps its build output
+in memory (`runner.Sandboxed` puts `GOCACHE` and `CARGO_TARGET_DIR` on a tmpfs). A deployment with a
+stronger second machine may send that work there. This section fixes how; none of it exists yet.
+
+### Existing tools
+
+| Tool | What it does | Why not |
+|---|---|---|
+| OpenSSH and rsync | run a command on another machine; copy a tree | **Used**, for transport and sync. Maintained, with timeouts, and nothing to run but `sshd`. |
+| sccache (distributed), distcc, icecream | send single compile steps to other machines | Linking and tests stay local, and they cover only some compilers (distcc and icecream: C and C++; sccache also Rust, not Go). The tests are much of the load. |
+| cargo-remote | rsync a Cargo project, build it over SSH | The same shape as this design, but Cargo only, with no sandbox, slots or fallback. |
+| Remote execution of a build system (Bazel's Remote Execution API: Buildbarn, BuildBuddy) | run build actions on a cluster | Only for repositories built with such a build system. The coordinator works on any repository. |
+| BuildKit remote builders | build container images remotely | Needs each repository's tests written as a container build, and access to the builder is broad. |
+| Mutagen | keep two trees in sync continuously | A second daemon and session state; a one-way copy before each command is all that is needed. |
+| outrun | run on a remote machine against the local filesystem | Gives the remote machine the local files, credentials among them. |
+| A CI system's self-hosted runner | run jobs on a machine of one's own | Needs a registration credential on that machine and a pushed commit, not the working tree. |
+
+So no tool does the whole job, and the parts that exist are used: `ssh` carries the commands,
+`rsync` the files, `git` says which files make up a tree, `bwrap` isolates. What is ours is the glue
+none of them has: choosing remote or local, the toolchain check, one folder per worktree, and
+clean-up. It is part of the `coordinator` program, not a new service.
+
+### What moves, and what stays
+
+- **Moves:** the runner's sandboxed test command, which is the reproducer of a disputed finding
+  (`execReproducer`; the merge gate itself runs no tests), and the builds and tests a worker or
+  reviewer session starts through one command:
+  `coordinator build -config <runner file> -- go test ./...`. The runner adds that line, with the
+  real paths, to the first message of each session it starts; without a build host it adds nothing.
+- **Stays:** the sessions, their editing tools, git, GitHub access, every login and token, the
+  coordinator, its database and the runner. The host never calls back.
+- One command, because a wrapper around `go` or `cargo` on `PATH` would send commands elsewhere
+  without the session knowing, and would break those that need local state. A session may still run
+  a tool directly; that builds locally, which is safe.
+- First version: the command's first word is `go`, `cargo` or `just`. Anything else runs locally
+  (`uv` and `npm` keep environments inside the tree that do not move between machines).
+
+### Transport and isolation
+
+- **The host's side** is the same `coordinator` binary, run per job over SSH as `coordinator
+  build-agent`. It reads the job (a name, the argument list, the limits) as JSON on its input, so no
+  command line is assembled for a remote shell. The host needs `sshd`, `rsync`, `git`, `bwrap`, the
+  toolchains and that binary; no daemon, no database, no configuration file.
+- **SSH** is called with `-F /dev/null` (neither the user's nor the system's options apply, so no
+  variable is passed on), a key made only for this, `IdentitiesOnly`, `BatchMode`, strict host key
+  checking against a configured file, and no agent or port forwarding. The key stays on the
+  coordinator's machine. A session, which runs as the runner's user, can read it, so the host
+  account must be worth nothing more than building: unprivileged, with no secret and no access
+  back.
+- **No token or credential is sent.** The files are the ones `git ls-files --cached --others
+  --exclude-standard` names in the worktree, so `.git` and ignored files (a local `.env`) never
+  leave; a deleted file is skipped. An untracked file that is not ignored is sent, as part of the
+  work. The job's environment is built on the host, never copied from the session.
+- **Layout**, under a configured root inside the host account's home:
+  `jobs/<worktree name>/{tree,cache}` and `modules/{go,cargo}`. A claim, a review and a
+  reproduction each have their own worktree name, hence their own folder. `tree` is made anew for
+  each command, so a file removed locally is gone there too; `cache` (`GOCACHE`,
+  `CARGO_TARGET_DIR`) stays, which keeps rebuilds incremental.
+- **The sandbox** is the one of `runner.Sandboxed`, on the host: no network, the home folder empty
+  but for the toolchains, and writable only the job's own `tree` and `cache` (on disk, not in
+  memory). One job cannot read or change another's.
+- **Dependencies** are copied beforehand into `modules/`, read-only to jobs: Go's module cache, and
+  the `registry` folder of Cargo's home. Never Cargo's credentials, its configuration or its `git`
+  folder (a stored remote URL can hold a token). The host therefore downloads nothing. The source of
+  a private module does reach it. A new dependency is first downloaded locally (`go mod download`,
+  `cargo fetch`).
+- **What comes back:** output as it is written, and the exit code, which the agent also writes to a
+  result file. No result file means the host failed, which keeps a broken connection apart from a
+  failing command. Files return only when named, `--out <path>` (repeatable): regular files at
+  relative paths inside the tree, never links, `.git` or a review's private folder. The host ran
+  untrusted code, so nothing else is accepted from it. What a later step needs from Cargo's target
+  folder is built locally.
+- **Clean-up:** the runner's `cleanup` action, which removes a worktree, also removes its folder on
+  the host, with a short time limit and no retry; a reproduction removes its own. At the start of a
+  job the agent removes folders unused for `keep`, so one missed while the host was away still goes.
+- **Disk limit:** before a job the agent measures the root and removes the idle job folders used
+  longest ago until it is under `max_disk_gb`. Still over: it answers "full" and the work runs
+  locally. A running job can pass the limit, so a hard cap is a filesystem or quota of the
+  deployment's own.
+
+### Fallback
+
+The work runs locally, as today, when the host is absent or cannot be trusted to give the same
+answer. It is decided before the command starts wherever possible, and never queued.
+
+- **Absent:** SSH does not connect within `connect_timeout`, or a copy stalls (`rsync --timeout`).
+- **Busy:** the agent holds `slots` file locks and one per job folder, tried without waiting. None
+  free: it answers "busy" at once.
+- **Lost during a command:** SSH keepalives (`ServerAliveInterval`, `ServerAliveCountMax`) end a
+  dead connection, and the command starts again locally. The agent ends its sandbox when its input
+  closes, so nothing runs on unwatched.
+- **Too long:** the whole remote attempt, copies included, has `max_duration`. Past it a session's
+  command fails with exit code 124 and says so, rather than being run a second time unasked.
+- **A different answer:** the copy has no `.git`, no network and possibly other system libraries, so
+  a remote failure need not be the code's. A session can repeat the command with `--local`. A
+  reproducer decides a dispute for good, so only a remote *pass* is accepted; anything else is run
+  again locally and the local result counts. The local run gets its full time limit; both together
+  stay under the hour after which the coordinator hands a reproduction out again.
+
+The fallback runs the same argument list in the session's own environment (a reproducer: in the
+local sandbox). No state remembers that the host is down: each command tries, and an absent host
+costs it `connect_timeout`.
+
+### The same toolchain
+
+Before each command, both sides report the versions of what its first word needs, asked of the tools
+in the tree, so that `go.mod` and `rust-toolchain.toml` apply: `go version` and `go env GOOS
+GOARCH` for `go`; `cargo -V` and `rustc -vV` for `cargo`; all of these and `just --version` for
+`just`. The strings must be equal. A difference, a missing tool or an error means local, with both
+values in the log. Exact equality is simple and errs towards local; nothing is installed or switched
+to make them match. A toolchain file can name a program of the tree's own, so a reproducer's local
+version check runs inside the sandbox too.
+
+### Configuration, and what is shown
+
+A `build_host` section in the runner's file, because the runner's machine is the one that connects.
+Without the section the feature is off and nothing changes.
+
+```json
+"build_host": {
+  "ssh": "build@build.example.com",
+  "identity_file": "~/.config/coordinator/build-key",
+  "known_hosts_file": "~/.config/coordinator/build-known-hosts",
+  "root": "coordinator-builds",
+  "slots": 2,
+  "max_disk_gb": 100,
+  "connect_timeout": "5s",
+  "max_duration": "15m",
+  "keep": "72h"
+}
+```
+
+The first four are required; the values shown for the rest are the defaults. `root` is relative to
+the host account's home. Unknown keys are refused, as elsewhere in the file.
+
+- **In the session's and the runner's log:** each command starts with one line, `build: on the build
+  host` or `build: locally (busy)`; the reasons are `off`, `unsupported command`, `asked`, `absent`,
+  `busy`, `full`, `toolchain`, `lost` and, for a reproducer, `confirming`.
+- **On the dashboard:** `coordinator build` appends each run (session, where, reason, duration, exit
+  code) to a file in the runner's `state_dir`; the runner sends the new lines with its sync, as it
+  does reproducer outcomes. The status page shows the last day's counts, remote and local by reason,
+  and each session's last one. The command's text and the host's address are not sent.
+
+### With a review's private folder
+
+[Issue #68](https://github.com/white07S/coordinator-core/issues/68) keeps a reviewer's temporary
+files and build output in a folder of its own inside the review's worktree
+(`.coordinator-review-*`, with `TMPDIR`, `GOCACHE` and `CARGO_TARGET_DIR`). The two meet in one
+rule: those variables and that folder are local. The folder is left out of the copy by name (it is
+untracked but not ignored), and the host sets its own cache paths in the job's `cache`. A command
+that falls back runs in the session's environment, so its output lands in the private folder, as
+#68 wants. Removing the worktree removes the local folder and, as above, the host's.
+
+### Open questions
+
+- Should the toolchain check also compare the C compiler and system libraries (cgo, `-sys` crates)?
+  Today's answer is no: a failure there is repeated locally.
+- Should the key be restricted on the host to the agent and rsync (a forced command)?
+- Tests that need a database or another service: local, until a deployment needs more.
+- `uv` and `npm`, and more than one build host: not without a present need.
+- Sessions are told to use the command, not made to. The dashboard's counts will show whether that
+  is enough.
+
+### Implementation slices
+
+Each is one pull request, off by default until the slice that uses it:
+
+1. `runner.Sandboxed` takes the writable cache folders as arguments (reproducers unchanged).
+2. The `build_host` section, its checks and the README's rows.
+3. `coordinator build-agent`: job folders, locks and slots, the toolchain report, the sandbox, the
+   result file, the disk limit and the expiry of old folders.
+4. `coordinator build`: the copies, the SSH calls, `--out`, `--local` and every fallback.
+5. Reproducers use it, accepting only a remote pass.
+6. The runner tells sessions the command and removes a job's folder at clean-up.
+7. The run records, their migration and the status page.
+8. A guide for setting up a host, with the security model's paragraph.
+
 ## What v1 leaves out
 
 A second instance is designed for (leader lease) but not run. Webhooks, embeddings and harnesses
