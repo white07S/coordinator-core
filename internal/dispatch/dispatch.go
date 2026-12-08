@@ -849,8 +849,8 @@ func (d *Dispatcher) notices(ctx context.Context, starting bool, paused []string
 	}); err != nil {
 		return err
 	}
-	// A fix prompt the SPEC amendments took over its budget: the session has all of them and no
-	// review comments. Told while the claim of that prompt is open.
+	// A fix prompt that the SPEC amendments and the latest review took over its budget: the session
+	// has them whole and no other comment. Told while the claim of that prompt is open.
 	if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			select c.repo, (x.payload->>'fix_pull')::int, octet_length(x.payload->>'prompt')
@@ -869,8 +869,8 @@ func (d *Dispatcher) notices(ctx context.Context, starting bool, paused []string
 			firing = append(firing, notify.Notice{Incident: fmt.Sprintf("spec-budget-%s-%d", strings.ReplaceAll(repo, "/", "-"), pull),
 				Route: d.Route, Severity: "warning",
 				Title: fmt.Sprintf("The specification of %s pull request #%d has outgrown the prompt budget", repo, pull),
-				Body: fmt.Sprintf("Its fix prompt is %d bytes, over the budget of %d. The session gets every amendment and no "+
-					"review comments, which it can read on the pull request.", size, MaxPrompt)})
+				Body: fmt.Sprintf("Its fix prompt is %d bytes, over the budget of %d. The session gets every amendment and the "+
+					"latest review, whole, and no other comment; it can read those on the pull request.", size, MaxPrompt)})
 		}
 		return rows.Err()
 	}); err != nil {

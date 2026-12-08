@@ -11,9 +11,9 @@ import (
 // MaxPrompt is the size budget of a session's prompt, in bytes, everything in it included. It
 // leaves room to spare under what carries it: Claude Code gets the prompt as one argument, which
 // Linux limits to 128 KiB; Codex gets it over its daemon's connection. A fix prompt keeps within
-// it by giving the review comments less room. The SPEC amendments are never cut: a prompt they
-// take over the budget still starts, whole (the Claude runner then names its file instead), and
-// the owner is told.
+// it by leaving out review comments. The SPEC amendments and the latest review are never left
+// out: a prompt they take over the budget still starts, whole (the Claude runner then names its
+// file instead), and the owner is told. Nothing in it is ever cut.
 const MaxPrompt = 96 << 10
 
 // feedbackRoom is the review comments' share of MaxPrompt in a fix prompt, at most.
@@ -85,8 +85,8 @@ const fixHeartbeat = "Call heartbeat (claim_id %s, fence %d) every 5 minutes whi
 	"Apply any spec_amendments it returns; if refused, stop. The claim stays in review. Never call end_session or claim_next."
 
 // FixPrompt is the first message of a session restarted to fix a pull request after a review
-// with changes requested: the review's comments, oldest first, in the room the rest leaves them,
-// and the SPEC amendments (amendmentSection).
+// with changes requested: the review's comments, oldest first (feedbackSection, in the room the
+// rest leaves them), and the SPEC amendments (amendmentSection).
 func FixPrompt(p Payload, rules Rules, pull int, review []github.Feedback, amendments string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are %s, restarted by the coordinator for %s#%d", p.Agent, p.Repo, p.Issue)
@@ -122,17 +122,21 @@ func FixPrompt(p Payload, rules Rules, pull int, review []github.Feedback, amend
 	return head + feedbackSection(review, room) + b.String()
 }
 
-// feedbackSection is the newest comments, whole, within room bytes; the older ones are left out.
+// feedbackSection is the latest review, which carries the open findings, whatever its size, and
+// as many of the other comments as fit in room bytes beside it, newest first. Each comment is
+// whole or left out.
 func feedbackSection(review []github.Feedback, room int) string {
 	if len(review) == 0 {
 		return "(no written comments from the owner: read the issue and the pull request; if what to change is " +
 			"not clear, say so in one line and stop)\n\n"
 	}
 	var items []string
-	for _, f := range review {
+	latest := -1 // the latest review; a comment has no state
+	for i, f := range review {
 		var feedback strings.Builder
 		fmt.Fprintf(&feedback, "- %s", f.Author)
 		if f.State != "" {
+			latest = i
 			fmt.Fprintf(&feedback, " (review: %s)", f.State)
 		}
 		if f.Path != "" {
@@ -144,20 +148,32 @@ func feedbackSection(review []github.Feedback, room int) string {
 		fmt.Fprintf(&feedback, ", %s:\n%s\n\n", f.At.UTC().Format("2006-01-02 15:04"), indent(f.Body))
 		items = append(items, feedback.String())
 	}
-	kept, used := len(items), 0
-	for kept > 0 && used+len(items[kept-1]) <= room {
-		used += len(items[kept-1])
-		kept--
+	if latest >= 0 {
+		room -= len(items[latest])
 	}
-	if kept == len(items) && room > 0 { // the newest alone is too long
-		return strings.ToValidUTF8(items[len(items)-1][:room], "") + "\n(cut for length)\n\n"
+	oldest := len(items) // the oldest of the other comments that fit
+	for oldest > 0 {
+		if i := oldest - 1; i != latest {
+			if len(items[i]) > room {
+				break
+			}
+			room -= len(items[i])
+		}
+		oldest--
 	}
-	var b strings.Builder
-	if kept > 0 {
-		fmt.Fprintf(&b, "(%d earlier comments left out for length)\n\n", kept)
+	var kept strings.Builder
+	left := 0
+	for i, item := range items {
+		if i >= oldest || i == latest {
+			kept.WriteString(item)
+		} else {
+			left++
+		}
 	}
-	b.WriteString(strings.Join(items[kept:], ""))
-	return b.String()
+	if left > 0 {
+		return fmt.Sprintf("(%d comments left out for length)\n\n", left) + kept.String()
+	}
+	return kept.String()
 }
 
 // ConflictPrompt is the first message of a session that resolves its pull request's conflicts

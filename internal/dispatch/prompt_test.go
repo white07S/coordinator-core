@@ -137,8 +137,46 @@ func TestFixPromptWithinBudget(t *testing.T) {
 		if n > 0 && !strings.Contains(got, "comment-099") {
 			t.Fatalf("%s: the newest comment is left out", c.name)
 		}
-		if !strings.Contains(got, fmt.Sprintf("(%d earlier comments left out", len(feedback)-n)) {
+		if !strings.Contains(got, fmt.Sprintf("(%d comments left out", len(feedback)-n)) {
 			t.Fatalf("%s: what is left out is not said", c.name)
 		}
+	}
+}
+
+// The latest review is whole however little room is left, also when comments follow it; every
+// other comment is whole or left out.
+func TestFixPromptKeepsTheLatestReview(t *testing.T) {
+	p := Payload{Agent: "w", Repo: "acme/shop", Issue: 1, Branch: "1-x", ClaimID: "c", Fence: 1}
+	review := "review-start " + strings.Repeat("r", 60000) + " review-end"
+	later := "later-start " + strings.Repeat("l", 500) + " later-end"
+	feedback := []github.Feedback{
+		{Author: "owner", State: "COMMENTED", Body: "an older review"},
+		{Author: "owner", State: "COMMENTED", Body: review},
+		{Author: "owner", Body: later},
+	}
+	for _, c := range []struct {
+		name   string
+		size   int
+		within bool
+	}{
+		{"larger than the comments' room", 0, true},
+		{"over the budget with the amendments", 50000, false},
+	} {
+		amendments := amendmentSection([]reviews.Amendment{{Text: strings.Repeat("a", c.size), URL: "https://example.com/c"}})
+		got := FixPrompt(p, Rules{}, 7, feedback, amendments)
+		if !strings.Contains(got, review) || len(got) <= MaxPrompt != c.within {
+			t.Fatalf("%s: the review is not whole, or %d bytes", c.name, len(got))
+		}
+		if strings.Contains(got, "later-start") || strings.Contains(got, "an older review") ||
+			!strings.Contains(got, "(2 comments left out") {
+			t.Fatalf("%s: another comment is in it, or what is left out is not said", c.name)
+		}
+	}
+	// A small review leaves room: the others are in it, whole, in their order.
+	feedback[1].Body = "the findings"
+	got := FixPrompt(p, Rules{}, 7, feedback, "")
+	older, latest, after := strings.Index(got, "an older review"), strings.Index(got, "the findings"), strings.Index(got, later)
+	if older < 0 || latest < older || after < latest {
+		t.Fatalf("comments at %d, %d, %d", older, latest, after)
 	}
 }

@@ -322,11 +322,12 @@ folder under `state_dir`, and a fixed `/bin/sh` line in the pane reads the file 
 `claude` with it. For Codex it goes to the app-server daemon over its connection.
 
 A prompt, everything in it included, has a budget of 96 KiB (Linux takes 128 KiB in one
-argument). In a fix prompt the review comments have at most 12,000 bytes of it, the newest first,
-and less when the rest needs the room. SPEC amendments are never left out or shortened. When they
-take a fix prompt over the budget, the session still starts, with every amendment and no review
-comments, and the notice `spec-budget-<repo>-<pull>` says that the specification has outgrown the
-budget. A prompt over the budget, of any kind, reaches Claude Code as a short message that tells
+argument). In a fix prompt the review comments have at most 12,000 bytes of it, and less when
+the rest needs the room. SPEC amendments and the latest review, which carries the open findings,
+are always included whole, whatever their size; every other comment is whole or left out, newest
+first. When the fixed text, the amendments and the latest review pass the budget together, the
+session still starts, with those and no other comment, and the notice `spec-budget-<repo>-<pull>`
+says that the specification has outgrown the budget. A prompt over the budget, of any kind, reaches Claude Code as a short message that tells
 it to read `prompt.txt`.
 
 A start that fails for good:
