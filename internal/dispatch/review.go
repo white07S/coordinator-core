@@ -203,7 +203,7 @@ func (d *Dispatcher) resume(ctx context.Context, provider string, w Worker, c ca
 			return err
 		}
 		// Never beside work that started meanwhile and that its Touches overlap: it waits.
-		if ok, err := d.clearOf(ctx, tx, c.claim); err != nil || !ok {
+		if ok, err := d.clearOf(ctx, tx, c.claim, false); err != nil || !ok {
 			return err
 		}
 		var sid string

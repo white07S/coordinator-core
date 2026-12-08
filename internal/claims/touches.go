@@ -9,7 +9,7 @@ import (
 
 // Within is what the dispatcher lets a claim_next of its own hand out: only issues in
 // these repositories (those with a free place for the provider), and only one whose Touches
-// overlap no running claim's in its repository. A session started by hand is not limited (nil).
+// overlap no open claim's in its repository, at work or in review. A session started by hand is not limited (nil).
 type Within struct {
 	Repos []string
 }
@@ -71,74 +71,50 @@ func Overlap(a, b []string) bool {
 	return false
 }
 
-// running is the Touches of each claim at work in the repository but the one excepted: working
-// (one paused for urgent work only until its session is gone: then it waits, and the urgent issue
-// goes first) or in a fix round.
-func running(ctx context.Context, tx pgx.Tx, repo, except string) ([][]string, error) {
-	rows, err := tx.Query(ctx, runningSQL, repo, except)
-	if err != nil {
-		return nil, err
-	}
-	var out [][]string
-	for rows.Next() {
-		var id, body string
-		if err := rows.Scan(&id, &body); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		out = append(out, Touches(body))
-	}
-	return out, rows.Err()
-}
-
-// runningSQL is the claims at work in a repository ($1) but one ($2): their id and issue body.
-const runningSQL = `select c.id::text, coalesce(i.body, '') from claims c left join issues i on i.repo = c.repo and i.number = c.issue
+// holdingSQL is the claims that hold their files in a repository ($1), but one ($2): those at
+// work (working, one paused for urgent work only until its session is gone: then it waits, and the
+// urgent issue goes first; or in a fix round) and, with $3, those waiting in review too.
+const holdingSQL = `select c.id::text, c.issue, c.pull_number, coalesce(i.body, '') from claims c
+	  left join issues i on i.repo = c.repo and i.number = c.issue
 	 where lower(c.repo) = lower($1) and c.closed_at is null and c.id::text <> $2
 	   and ((c.state = 'working' and (c.paused_at is null or exists (select 1 from sessions s
 	          where s.id = c.session_id and s.gone_at is null)))
-	        or c.fix_base_sha is not null)`
+	        or c.fix_base_sha is not null
+	        or ($3 and c.state = 'review'))
+	 order by c.issue`
 
-// Blockers is the claims at work in the repository whose Touches overlap the issue's (its body).
-func Blockers(ctx context.Context, tx pgx.Tx, repo, body string) ([]string, error) {
-	rows, err := tx.Query(ctx, runningSQL, repo, "")
+// Blocker is a claim whose files an issue would share.
+type Blocker struct {
+	Claim string
+	Issue int
+	Pull  *int // nil: no pull request yet
+}
+
+// Blockers is the claims of the repository whose Touches overlap the issue's (its body), but the
+// excepted one (its own, when a held claim runs again). Claims at work always count; those waiting
+// in review count with inReview: for work with no pull request yet, which would otherwise open one
+// beside an unmerged one. A fix round passes false: two pull requests in review would wait for
+// each other for good.
+func Blockers(ctx context.Context, tx pgx.Tx, repo, body, except string, inReview bool) ([]Blocker, error) {
+	rows, err := tx.Query(ctx, holdingSQL, repo, except, inReview)
 	if err != nil {
 		return nil, err
 	}
-	type at struct{ id, body string }
-	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (at, error) {
-		var x at
-		return x, r.Scan(&x.id, &x.body)
+	mine := Touches(body)
+	var out []Blocker
+	var b Blocker
+	var theirs string
+	_, err = pgx.ForEachRow(rows, []any{&b.Claim, &b.Issue, &b.Pull, &theirs}, func() error {
+		if Overlap(mine, Touches(theirs)) {
+			out = append(out, b)
+		}
+		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	mine := Touches(body)
-	var out []string
-	for _, x := range list {
-		if Overlap(mine, Touches(x.body)) {
-			out = append(out, x.id)
-		}
-	}
-	return out, nil
+	return out, err
 }
 
-// clear says whether the issue's Touches overlap no running claim's in its repository.
+// clear says whether a new claim on the issue (its body) would share files with no open claim.
 func clear(ctx context.Context, tx pgx.Tx, repo, body string) (bool, error) {
-	return Clear(ctx, tx, repo, body, "")
-}
-
-// Clear says whether an issue's Touches (its body) overlap no claim at work in the repository but
-// the excepted one (its own, when a held claim resumes: a fix round, paused work).
-func Clear(ctx context.Context, tx pgx.Tx, repo, body, except string) (bool, error) {
-	busy, err := running(ctx, tx, repo, except)
-	if err != nil {
-		return false, err
-	}
-	mine := Touches(body)
-	for _, t := range busy {
-		if Overlap(mine, t) {
-			return false, nil
-		}
-	}
-	return true, nil
+	blockers, err := Blockers(ctx, tx, repo, body, "", true)
+	return len(blockers) == 0, err
 }
