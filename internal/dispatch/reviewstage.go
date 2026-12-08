@@ -494,7 +494,12 @@ func (d *Dispatcher) startReview(ctx context.Context, provider string, w Worker,
 			sid, p.Repo, p.Issue, p.Worktree, p.Remote); err != nil {
 			return err
 		}
-		if err := d.queue(ctx, tx, sid, p); err != nil {
+		payload, err := json.Marshal(p)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into dispatches (session_id, kind, payload) values ($1::uuid, 'start', $2::jsonb)`,
+			sid, string(payload)); err != nil {
 			return err
 		}
 		started = true

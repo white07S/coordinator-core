@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -47,13 +48,13 @@ func TestPromptInAPublicRepository(t *testing.T) {
 	if strings.Contains(p, "Agent: claude-worker") {
 		t.Errorf("public prompt asks for an agent line:\n%s", p)
 	}
-	for _, f := range []string{p, FixPrompt(pub, Rules{Public: "PUBLIC.md"}, 9, nil), ConflictPrompt(pub, Rules{Public: "PUBLIC.md"}, 9),
+	for _, f := range []string{p, FixPrompt(pub, Rules{Public: "PUBLIC.md"}, 9, nil, ""), ConflictPrompt(pub, Rules{Public: "PUBLIC.md"}, 9),
 		ResumePrompt(pub, Rules{Public: "PUBLIC.md"}, "s1")} {
 		if !strings.Contains(f, "PUBLIC REPOSITORY") || strings.Contains(f, `"#4: "`) {
 			t.Errorf("a public round lacks the public block or asks for the private commit format:\n%s", f)
 		}
 	}
-	for _, f := range []string{p, FixPrompt(pub, Rules{}, 9, nil), ConflictPrompt(pub, Rules{}, 9)} {
+	for _, f := range []string{p, FixPrompt(pub, Rules{}, 9, nil, ""), ConflictPrompt(pub, Rules{}, 9)} {
 		if !strings.Contains(f, `"<area>: <what changed>"`) {
 			t.Errorf("a public round lacks the public commit format:\n%s", f)
 		}
@@ -100,30 +101,44 @@ func TestChecksSectionBounds(t *testing.T) {
 	}
 }
 
-// The worst fix prompt (more feedback than its room, rules, and several amendments of the
-// largest size a comment has) stays within the budget; what does not fit is said, not cut.
+// A fix prompt keeps within the budget by giving the review comments less room, newest whole
+// ones first; the SPEC amendments are all in it, whole, even when they alone pass the budget.
 func TestFixPromptWithinBudget(t *testing.T) {
 	p := Payload{Agent: "w", Repo: "acme/shop", Issue: 1, Title: strings.Repeat("t", 256), Branch: "1-x", ClaimID: "c", Fence: 1,
 		Public: &Identity{Name: "Example", Email: "user@example.com"}}
 	var feedback []github.Feedback
-	for range 5 {
-		feedback = append(feedback, github.Feedback{Author: "owner", Body: strings.Repeat("f", 65536)})
+	for i := range 100 {
+		feedback = append(feedback, github.Feedback{Author: "owner", Body: fmt.Sprintf("comment-%03d %s", i, strings.Repeat("f", 960))})
 	}
-	base := FixPrompt(p, Rules{Work: "WORK.md", Public: "PUBLIC.md"}, 7, feedback)
-	amendment := func(size int) reviews.Amendment {
-		return reviews.Amendment{Text: strings.Repeat("a", size), URL: "https://example.com/c"}
-	}
-	for _, c := range []struct{ size, count, held int }{{12000, 3, 3}, {65536, 4, 1}} {
+	for _, c := range []struct {
+		name                        string
+		size, count                 int
+		within                      bool
+		leastComments, mostComments int
+	}{
+		{"full feedback", 12000, 3, true, 11, 12},
+		{"less room for feedback", 21000, 4, true, 1, 10},
+		{"amendments over the budget", 65536, 4, false, 0, 0},
+	} {
 		var list []reviews.Amendment
-		for range c.count {
-			list = append(list, amendment(c.size))
+		for i := range c.count {
+			list = append(list, reviews.Amendment{Text: fmt.Sprintf("%d%s", i, strings.Repeat("a", c.size-1)), URL: "https://example.com/c"})
 		}
-		got, n := withAmendments(base, list)
-		if len(got) > MaxPrompt || n != c.held || !strings.HasPrefix(got, base) {
-			t.Fatalf("%d bytes, %d amendments held", len(got), n)
+		got := FixPrompt(p, Rules{Work: "WORK.md", Public: "PUBLIC.md"}, 7, feedback, amendmentSection(list))
+		for _, a := range list {
+			if !strings.Contains(got, a.Text) {
+				t.Fatalf("%s: an amendment is not whole", c.name)
+			}
 		}
-		if note := strings.Contains(got, "more amendments are left out"); note != (c.held < c.count) {
-			t.Fatalf("note %v", note)
+		n := strings.Count(got, "comment-")
+		if len(got) <= MaxPrompt != c.within || n < c.leastComments || n > c.mostComments {
+			t.Fatalf("%s: %d bytes, %d comments", c.name, len(got), n)
+		}
+		if n > 0 && !strings.Contains(got, "comment-099") {
+			t.Fatalf("%s: the newest comment is left out", c.name)
+		}
+		if !strings.Contains(got, fmt.Sprintf("(%d earlier comments left out", len(feedback)-n)) {
+			t.Fatalf("%s: what is left out is not said", c.name)
 		}
 	}
 }

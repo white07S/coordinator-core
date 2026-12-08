@@ -11,37 +11,25 @@ import (
 // MaxPrompt is the size budget of a session's prompt, in bytes, everything in it included. It
 // leaves room to spare under what carries it: Claude Code gets the prompt as one argument, which
 // Linux limits to 128 KiB; Codex gets it over its daemon's connection. A fix prompt keeps within
-// it by naming the amendments that do not fit (withAmendments); a prompt still over it is not
-// sent, and its start fails (queue).
+// it by giving the review comments less room. The SPEC amendments are never cut: a prompt they
+// take over the budget still starts, whole (the Claude runner then names its file instead), and
+// the owner is told.
 const MaxPrompt = 96 << 10
 
-// feedbackRoom is the review comments' share of MaxPrompt in a fix prompt.
+// feedbackRoom is the review comments' share of MaxPrompt in a fix prompt, at most.
 const feedbackRoom = 12000
 
-// withAmendments adds the SPEC amendments to a fix session's prompt, in recording order, as far
-// as MaxPrompt takes them, and says how many it holds. The session's heartbeat returns them all.
-func withAmendments(prompt string, amendments []reviews.Amendment) (string, int) {
+// amendmentSection is what ends a fix session's prompt: every SPEC amendment, in recording order.
+func amendmentSection(amendments []reviews.Amendment) string {
 	if len(amendments) == 0 {
-		return prompt, 0
+		return ""
 	}
-	const noteRoom = 300
 	var b strings.Builder
-	b.WriteString(prompt)
 	b.WriteString("\n=== SPEC AMENDMENTS (apply these when fixing and answering findings) ===\n")
-	n := 0
 	for _, a := range amendments {
-		block := "\n" + a.Text + "\nSource: " + a.URL + "\n"
-		if b.Len()+len(block)+noteRoom > MaxPrompt {
-			break
-		}
-		b.WriteString(block)
-		n++
+		b.WriteString("\n" + a.Text + "\nSource: " + a.URL + "\n")
 	}
-	if left := len(amendments) - n; left > 0 {
-		fmt.Fprintf(&b, "\n(%d more amendments are left out for length: call heartbeat first, which returns every "+
-			"one as spec_amendments, and apply them all)\n", left)
-	}
-	return b.String(), n
+	return b.String()
 }
 
 // Rules are the rules named in a worker's prompt besides the repository's AGENTS.md: Work always
@@ -97,8 +85,9 @@ const fixHeartbeat = "Call heartbeat (claim_id %s, fence %d) every 5 minutes whi
 	"Apply any spec_amendments it returns; if refused, stop. The claim stays in review. Never call end_session or claim_next."
 
 // FixPrompt is the first message of a session restarted to fix a pull request after a review
-// with changes requested: the review's comments, oldest first, within a size the prompt can hold.
-func FixPrompt(p Payload, rules Rules, pull int, review []github.Feedback) string {
+// with changes requested: the review's comments, oldest first, in the room the rest leaves them,
+// and the SPEC amendments (amendmentSection).
+func FixPrompt(p Payload, rules Rules, pull int, review []github.Feedback, amendments string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are %s, restarted by the coordinator for %s#%d", p.Agent, p.Repo, p.Issue)
 	if p.Title != "" {
@@ -108,41 +97,8 @@ func FixPrompt(p Payload, rules Rules, pull int, review []github.Feedback) strin
 		"on the branch %s, as you left it; do not make another.\n\n", pull, p.Branch)
 	b.WriteString("The owner's review, and the coordinator's independent review posted in the owner's name (only " +
 		"those comments are given here):\n\n")
-	// The newest comments, whole, within the room a prompt has; the older ones are left out.
-	var items []string
-	for _, f := range review {
-		var feedback strings.Builder
-		fmt.Fprintf(&feedback, "- %s", f.Author)
-		if f.State != "" {
-			fmt.Fprintf(&feedback, " (review: %s)", f.State)
-		}
-		if f.Path != "" {
-			fmt.Fprintf(&feedback, " on %s", f.Path)
-			if f.Line > 0 {
-				fmt.Fprintf(&feedback, ":%d", f.Line)
-			}
-		}
-		fmt.Fprintf(&feedback, ", %s:\n%s\n\n", f.At.UTC().Format("2006-01-02 15:04"), indent(f.Body))
-		items = append(items, feedback.String())
-	}
-	kept, used := len(items), 0
-	for kept > 0 && used+len(items[kept-1]) <= feedbackRoom {
-		used += len(items[kept-1])
-		kept--
-	}
-	switch {
-	case len(items) == 0:
-		b.WriteString("(no written comments from the owner: read the issue and the pull request; if what to change is " +
-			"not clear, say so in one line and stop)\n\n")
-	case kept == len(items): // the newest alone is too long
-		last := items[len(items)-1]
-		b.WriteString(strings.ToValidUTF8(last[:feedbackRoom], "") + "\n(cut for length)\n\n")
-	default:
-		if kept > 0 {
-			fmt.Fprintf(&b, "(%d earlier comments left out for length)\n\n", kept)
-		}
-		b.WriteString(strings.Join(items[kept:], ""))
-	}
+	head := b.String()
+	b.Reset()
 	fmt.Fprintf(&b, "The whole conversation: gh pr view %d --repo %s --comments; the comments on lines: "+
 		"gh api repos/%s/pulls/%d/comments\n\n", pull, p.Repo, p.Repo, pull)
 	b.WriteString(publicBlock(p, rules))
@@ -160,6 +116,47 @@ func FixPrompt(p Payload, rules Rules, pull int, review []github.Feedback) strin
 	b.WriteString("4. Never add or remove labels (the coordinator removes changes-requested when this session ends with the fix pushed and every finding answered), set " +
 		"board fields, comment on issues or merge.\n")
 	b.WriteString("5. When the fix is pushed and every finding answered, say so and stop: the coordinator ends this session.\n")
+	b.WriteString(amendments)
+	const noteRoom = 300 // for what feedbackSection says besides the comments
+	room := max(0, min(feedbackRoom, MaxPrompt-len(head)-b.Len()-noteRoom))
+	return head + feedbackSection(review, room) + b.String()
+}
+
+// feedbackSection is the newest comments, whole, within room bytes; the older ones are left out.
+func feedbackSection(review []github.Feedback, room int) string {
+	if len(review) == 0 {
+		return "(no written comments from the owner: read the issue and the pull request; if what to change is " +
+			"not clear, say so in one line and stop)\n\n"
+	}
+	var items []string
+	for _, f := range review {
+		var feedback strings.Builder
+		fmt.Fprintf(&feedback, "- %s", f.Author)
+		if f.State != "" {
+			fmt.Fprintf(&feedback, " (review: %s)", f.State)
+		}
+		if f.Path != "" {
+			fmt.Fprintf(&feedback, " on %s", f.Path)
+			if f.Line > 0 {
+				fmt.Fprintf(&feedback, ":%d", f.Line)
+			}
+		}
+		fmt.Fprintf(&feedback, ", %s:\n%s\n\n", f.At.UTC().Format("2006-01-02 15:04"), indent(f.Body))
+		items = append(items, feedback.String())
+	}
+	kept, used := len(items), 0
+	for kept > 0 && used+len(items[kept-1]) <= room {
+		used += len(items[kept-1])
+		kept--
+	}
+	if kept == len(items) && room > 0 { // the newest alone is too long
+		return strings.ToValidUTF8(items[len(items)-1][:room], "") + "\n(cut for length)\n\n"
+	}
+	var b strings.Builder
+	if kept > 0 {
+		fmt.Fprintf(&b, "(%d earlier comments left out for length)\n\n", kept)
+	}
+	b.WriteString(strings.Join(items[kept:], ""))
 	return b.String()
 }
 

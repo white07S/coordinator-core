@@ -7,8 +7,9 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 - runner: a Claude Code session starts whatever the length of its prompt. The prompt goes through
   a file instead of tmux's command line, which refused long ones ("command too long").
-- dispatcher: a prompt has a budget of 96 KiB; SPEC amendments that do not fit a fix prompt are
-  delivered by the session's `heartbeat`.
+- dispatcher: a prompt has a budget of 96 KiB, met in a fix prompt by giving the review comments
+  less room. SPEC amendments are never cut; when they pass the budget the session starts with all
+  of them, and the new notice `spec-budget-<repo>-<pull>` says so.
 - dispatcher: a fix round that never starts keeps its requested changes, also after the owner's
   `/review`, and no review starts on the unchanged head. A new notice, `worker-start-<repo>-<n>`,
   names the claim and why a worker session could not start.

@@ -1611,7 +1611,8 @@ watches, ends and cleans up what runs.
   --mcp-config … -- <prompt>` in a tmux session `coord-<worktree>-<id>`, the command given to
   tmux as arguments. The prompt is a 0600 file, since tmux limits a command's length: a fixed
   `/bin/sh` line reads it and execs `claude` (no value is part of the line; the `--` because
-  `--mcp-config` takes several values and would take the prompt as one), on the workers' own tmux server (runner.json
+  `--mcp-config` takes several values and would take the prompt as one; a prompt over the 96 KiB
+  budget is not passed itself, the argument tells the session to read the file), on the workers' own tmux server (runner.json
   `claude.tmux_socket`, `tmux -L <socket>`: apart from the owner's, whose
   `kill-server` would end them). The MCP configuration names the coordinator as the worker agent; the
   settings carry a SessionEnd hook (`coordinator runner-hook session-end`) and the worker's GitHub

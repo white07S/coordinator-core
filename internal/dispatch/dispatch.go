@@ -595,60 +595,37 @@ func (d *Dispatcher) queueStart(ctx context.Context, tx pgx.Tx, sid string, revi
 	p.Public = d.publicIdentity(p.Repo)
 	p.Worktree = fmt.Sprintf("%s-%d", p.Repo[strings.LastIndex(p.Repo, "/")+1:], p.Issue)
 	p.Remote = fmt.Sprintf("%s#%d", p.Repo[strings.LastIndex(p.Repo, "/")+1:], p.Issue)
+	var amendments []reviews.Amendment
+	if state == "review" && pull != nil {
+		if amendments, err = reviews.Amendments(ctx, tx, p.Repo, *pull); err != nil {
+			return err
+		}
+		p.FixPull, p.AmendmentCount = *pull, len(amendments)
+	}
+	spec := amendmentSection(amendments)
 	switch {
 	case state == "review" && pull != nil && (reason == "conflict" || reason == "merge"):
-		p.Prompt = mergeBasePrompt(p, d.rules(p.Repo), *pull, reason == "conflict")
+		p.Prompt = mergeBasePrompt(p, d.rules(p.Repo), *pull, reason == "conflict") + spec
 	case state == "review" && pull != nil && reason == "checks":
-		p.Prompt = ChecksPrompt(p, d.rules(p.Repo), *pull, failures)
+		p.Prompt = ChecksPrompt(p, d.rules(p.Repo), *pull, failures) + spec
 	case state == "review" && pull != nil:
-		p.Prompt = FixPrompt(p, d.rules(p.Repo), *pull, review)
+		p.Prompt = FixPrompt(p, d.rules(p.Repo), *pull, review, spec)
 	case paused:
 		p.Prompt = ResumePrompt(p, d.rules(p.Repo), sid)
 	default:
 		p.Prompt = Prompt(p, d.rules(p.Repo), sid)
 	}
-	if state == "review" && pull != nil {
-		amendments, err := reviews.Amendments(ctx, tx, p.Repo, *pull)
-		if err != nil {
-			return err
-		}
-		p.FixPull = *pull
-		p.Prompt, p.AmendmentCount = withAmendments(p.Prompt, amendments)
-	}
 	if _, err := tx.Exec(ctx, `update sessions set repo = $2, issue = $3, worktree = $4, remote_name = $5 where id = $1::uuid`,
 		sid, p.Repo, p.Issue, p.Worktree, p.Remote); err != nil {
 		return err
-	}
-	return d.queue(ctx, tx, sid, p)
-}
-
-// queue hands a session's start to the runner. A prompt over MaxPrompt is never sent: the start
-// is recorded as failed, with what follows any failed start.
-func (d *Dispatcher) queue(ctx context.Context, tx pgx.Tx, sid string, p Payload) error {
-	var failed string
-	if n := len(p.Prompt); n > MaxPrompt {
-		failed = fmt.Sprintf("its prompt is %d bytes, over the budget of %d", n, MaxPrompt)
-		p.Prompt = ""
 	}
 	payload, err := json.Marshal(p)
 	if err != nil {
 		return err
 	}
-	var id int64
-	err = tx.QueryRow(ctx, `insert into dispatches (session_id, kind, payload) values ($1::uuid, 'start', $2::jsonb)
-		on conflict (session_id, kind) do nothing returning id`, sid, string(payload)).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil // queued before
-	}
-	if err != nil || failed == "" {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `update dispatches set state = 'failed', done_at = now(), error = $2,
-		payload = payload #- '{review,token}' where id = $1`, id, failed); err != nil {
-		return err
-	}
-	d.log().Warn("dispatch: a start failed", "session", sid, "err", failed)
-	return startFailed(ctx, tx, d.Claims, sid, failed)
+	_, err = tx.Exec(ctx, `insert into dispatches (session_id, kind, payload) values ($1::uuid, 'start', $2::jsonb)
+		on conflict (session_id, kind) do nothing`, sid, string(payload))
+	return err
 }
 
 // silentAfter is how long a started session may show no activity at all before the owner hears.
@@ -867,6 +844,33 @@ func (d *Dispatcher) notices(ctx context.Context, starting bool, paused []string
 				Route: d.Route, Severity: "warning",
 				Title: fmt.Sprintf("A worker session for %s#%d could not start (claim %s)", repo, issue, claim),
 				Body:  "Why: " + why + ". " + next})
+		}
+		return rows.Err()
+	}); err != nil {
+		return err
+	}
+	// A fix prompt the SPEC amendments took over its budget: the session has all of them and no
+	// review comments. Told while the claim of that prompt is open.
+	if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			select c.repo, (x.payload->>'fix_pull')::int, octet_length(x.payload->>'prompt')
+			  from claims c join dispatches x on x.session_id = c.session_id and x.kind = 'start'
+			 where c.closed_at is null and x.payload ? 'fix_pull' and octet_length(x.payload->>'prompt') > $1`, MaxPrompt)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var repo string
+			var pull, size int
+			if err := rows.Scan(&repo, &pull, &size); err != nil {
+				return err
+			}
+			firing = append(firing, notify.Notice{Incident: fmt.Sprintf("spec-budget-%s-%d", strings.ReplaceAll(repo, "/", "-"), pull),
+				Route: d.Route, Severity: "warning",
+				Title: fmt.Sprintf("The specification of %s pull request #%d has outgrown the prompt budget", repo, pull),
+				Body: fmt.Sprintf("Its fix prompt is %d bytes, over the budget of %d. The session gets every amendment and no "+
+					"review comments, which it can read on the pull request.", size, MaxPrompt)})
 		}
 		return rows.Err()
 	}); err != nil {

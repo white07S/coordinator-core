@@ -1199,17 +1199,27 @@ func TestFixRoundThatCannotStart(t *testing.T) {
 	t.Fatalf("no notice: %+v", w.mine())
 }
 
-// A prompt over the budget is never handed to the runner: its start fails like any other.
-func TestPromptOverBudgetFailsTheStart(t *testing.T) {
-	w := newWorld(t)
-	w.d.WorkRules = strings.Repeat("r", MaxPrompt)
-	w.issue(8, "S", "")
+// Amendments that take a fix prompt over the budget do not stop it: the session starts with
+// every one of them, and a notice names the pull request.
+func TestAmendmentsOverBudgetStillStart(t *testing.T) {
+	w, claim := reviewWorld(t)
+	branch := ""
+	w.one(`select branch from claims where id = $1::uuid`, []any{&branch}, claim)
+	w.pulls.heads[branch] = sha("1")
+	w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
+	big := []string{"first " + strings.Repeat("a", 65000), "second " + strings.Repeat("b", 65000)}
+	w.exec(`insert into review_loops (repo, pull, amendments) values ($1, 31, $2)`, w.repo, big)
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`) // not a quick death
 	w.round()
-	if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 0 {
-		t.Fatalf("handed out: %d", len(starts))
+	starts := w.actions(w.sync(SyncRequest{}), "start")
+	if len(starts) != 1 || !strings.Contains(starts[0].Payload.Prompt, big[0]) || !strings.Contains(starts[0].Payload.Prompt, big[1]) {
+		t.Fatalf("%d starts, or an amendment is missing", len(starts))
 	}
-	sid, state, _ := w.session()
-	if _, _, closed := w.claimOf(sid); state != "failed" || !closed {
-		t.Fatalf("session %s, claim closed %v", state, closed)
+	w.round()
+	for _, n := range w.mine() {
+		if strings.HasPrefix(n.Incident, "spec-budget-") && strings.Contains(n.Title, "pull request #31") {
+			return
+		}
 	}
+	t.Fatalf("no notice: %+v", w.mine())
 }

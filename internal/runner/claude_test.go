@@ -250,8 +250,14 @@ func TestClaudeStartInAPublicRepository(t *testing.T) {
 }
 
 // A prompt far over tmux's command limit starts, through a real tmux, and reaches the tool
-// whole, as its last argument, with nothing in it read by the shell.
+// whole, as its last argument, with nothing in it read by the shell. Over the budget, which is
+// near what Linux takes in one argument, the tool is told to read the prompt's file instead.
 func TestClaudeStartLongPrompt(t *testing.T) {
+	t.Run("within the budget", func(t *testing.T) { startLongPrompt(t, dispatch.MaxPrompt/32) })
+	t.Run("over one argument", func(t *testing.T) { startLongPrompt(t, dispatch.MaxPrompt/8) })
+}
+
+func startLongPrompt(t *testing.T, lines int) {
 	tmux, err := exec.LookPath("tmux")
 	if err != nil {
 		t.Skip("no tmux")
@@ -267,7 +273,7 @@ func TestClaudeStartLongPrompt(t *testing.T) {
 	t.Cleanup(func() { _, _ = c.tmux(context.Background(), "kill-server") })
 	long := spec
 	long.Worktree = dir
-	long.Payload.Prompt = strings.Repeat("- `x` $(id) 'q' \"d\" é\n", dispatch.MaxPrompt/32) + "end"
+	long.Payload.Prompt = strings.Repeat("- `x` $(id) 'q' \"d\" é\n", lines) + "end"
 	if len(long.Payload.Prompt) < 48<<10 {
 		t.Fatalf("only %d bytes", len(long.Payload.Prompt))
 	}
@@ -277,6 +283,14 @@ func TestClaudeStartLongPrompt(t *testing.T) {
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		b, err := os.ReadFile(got)
 		if err == nil {
+			if len(long.Payload.Prompt) > dispatch.MaxPrompt {
+				file := filepath.Join(c.StateDir, "sessions", long.SessionID, "prompt.txt")
+				whole, err := os.ReadFile(file)
+				if err != nil || string(whole) != long.Payload.Prompt || len(b) > 1000 || !strings.Contains(string(b), file) {
+					t.Fatalf("the tool got %d bytes, the file holds %d (%v)", len(b), len(whole), err)
+				}
+				return
+			}
 			if string(b) != long.Payload.Prompt {
 				t.Fatalf("the tool got %d bytes of %d", len(b), len(long.Payload.Prompt))
 			}

@@ -21,7 +21,9 @@ import (
 // (--remote-control "<repo>#<n>", which the owner sees in the app), on the chosen model and
 // effort, with the coordinator as its only MCP server (as the worker agent) and the worker's
 // GitHub token as GH_TOKEN. The prompt is a file of the session's own (0600): tmux refuses a
-// command over its message size (about 16 kB), so the pane's shell reads it (promptScript). tmux
+// command over its message size (about 16 kB), so the pane's shell reads it (promptScript). A
+// prompt over dispatch.MaxPrompt is near what Linux takes in one argument: the argument then only
+// tells the session to read that file. tmux
 // is given the command as arguments, and no value is ever part of a shell line; the tokens are in
 // the session's own files, never on a command line, which other users of the machine can read.
 //
@@ -183,8 +185,17 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Handle, error) {
 	if err := os.WriteFile(prompt, []byte(s.Payload.Prompt), 0o600); err != nil {
 		return nil, err
 	}
+	first := prompt // the file whose text is the argument
+	if len(s.Payload.Prompt) > dispatch.MaxPrompt {
+		first = filepath.Join(dir, "first.txt")
+		if err := os.WriteFile(first, []byte("Your instructions are too long for one message. They are in the file "+
+			prompt+". Before anything else, read all of it to its end, in parts if need be, and follow it as your "+
+			"first message.\n"), 0o600); err != nil {
+			return nil, err
+		}
+	}
 	args := []string{"new-session", "-d", "-s", name, "-c", s.Worktree, "--",
-		"/bin/sh", "-c", promptScript, "sh", prompt, c.Command, "--session-id", s.SessionID}
+		"/bin/sh", "-c", promptScript, "sh", first, c.Command, "--session-id", s.SessionID}
 	if s.Payload.Review == nil {
 		args = append(args, "--remote-control", s.Payload.Remote)
 	}
