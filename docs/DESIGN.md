@@ -2119,6 +2119,7 @@ Without the section the feature is off and nothing changes.
 ```json
 "build_host": {
   "ssh": "build@build.example.com",
+  "port": 22,
   "agent_identity_file": "~/.config/coordinator/build-agent-key",
   "copy_identity_file": "~/.config/coordinator/build-copy-key",
   "known_hosts_file": "~/.config/coordinator/build-known-hosts",
@@ -2127,8 +2128,22 @@ Without the section the feature is off and nothing changes.
 }
 ```
 
-The first four are required; the values shown for the other two are the defaults. Unknown keys are
-refused, as elsewhere in the file. The root, the slots, the disk limit and how long folders are kept
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `ssh` | the account and address, `user@host`, without a port | required |
+| `port` | the port the host is reached at, a forwarded one included; a whole number from 1 to 65535 | `22` |
+| `agent_identity_file` | the private key that may only talk to the agent | required |
+| `copy_identity_file` | the private key that may only copy | required |
+| `known_hosts_file` | the host's key, filed under this address and port | required |
+| `connect_timeout` | how long a connection may take | `5s` |
+| `max_duration` | how long a whole remote attempt may take | `15m` |
+
+Both programs that connect get the port: the SSH call as `-p`, and `rsync` inside the SSH command
+of its remote-shell option (`-e`). In the known-hosts file the entry for port 22 starts with the
+address alone, and for any other port with `[address]:port`, as in
+`[build.example.com]:2222 ssh-ed25519 <host key>`.
+
+Unknown keys are refused, as elsewhere in the file. The root, the slots, the disk limit and how long folders are kept
 are the host's, in the agent key's line above.
 
 - **In the session's and the runner's log:** each command starts with one line, `build: on the build
@@ -2165,10 +2180,12 @@ that falls back runs in the session's environment, so its output lands in the pr
 Each is one pull request, off by default until the slice that uses it:
 
 1. `runner.Sandboxed` takes the writable cache folders as arguments (reproducers unchanged).
-2. The `build_host` section, its checks and the README's rows.
+2. The `build_host` section, its checks (the port's range and default of 22 among them) and the
+   README's rows, which say that the known-hosts entry is for the address and port.
 3. `coordinator build-agent`: its flags, job folders, locks and slots, the toolchain report, the
    sandbox, the result file, the disk limit and the expiry of old folders.
 4. `coordinator build`: the copies, the SSH calls, `--out`, `--local` and every fallback, with a test
+   that the configured port reaches both the SSH call and the copy's remote shell, a test
    that a second Cargo command on unchanged sources rebuilds nothing, and tests of the scan: a
    credential file by name, a token in a changed source file and a token in an argument each send
    nothing and run locally; a clean tree is sent; an unchanged file that was scanned before is not
