@@ -720,6 +720,22 @@ func TestReconcileLimits(t *testing.T) {
 	if !abandoned || len(w.outbox()) != before {
 		t.Fatal("a round's end resumed the worker")
 	}
+	// An answer marked fixed awaits review, even when a late decision triggers reconciliation.
+	w.exec(`update review_findings set answer = 'fixed', answer_commit = 'abc1234', answered_at = now() where repo = $1`, w.repo)
+	inTx(t, w.s, func(ctx context.Context, tx pgx.Tx) error { return Reconcile(ctx, tx, w.repo, 8, true) })
+	w.one(`select fix_abandoned_at is not null from claims where id = $1::uuid`, []any{&abandoned}, w.claim)
+	if !abandoned || len(w.outbox()) != before {
+		t.Fatal("a fixed answer resumed the worker")
+	}
+	// An upheld dispute still needs a fix; the guard must not strand it.
+	w.exec(`update review_findings set answer = 'disputed', decision = 'upheld', decided_by = 'arbiter', decided_at = now()
+		where repo = $1`, w.repo)
+	inTx(t, w.s, func(ctx context.Context, tx pgx.Tx) error { return Reconcile(ctx, tx, w.repo, 8, true) })
+	w.one(`select fix_abandoned_at is not null from claims where id = $1::uuid`, []any{&abandoned}, w.claim)
+	if abandoned {
+		t.Fatal("an upheld dispute did not resume the worker")
+	}
+	w.exec(`update claims set fix_abandoned_at = now() where id = $1::uuid`, w.claim)
 	// Waiting for the owner: no resume on a decision either.
 	w.exec(`update review_findings set state = 'spec_unclear' where repo = $1`, w.repo)
 	inTx(t, w.s, func(ctx context.Context, tx pgx.Tx) error { return Reconcile(ctx, tx, w.repo, 8, true) })

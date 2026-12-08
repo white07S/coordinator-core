@@ -5,6 +5,10 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- review: a late dispute decision no longer requests another fix for findings already answered.
+  A fix round with every finding settled can proceed to review without a new commit; `/review`
+  also refreshes a waiting round on the current head without increasing its round budget.
+
 - dispatcher: a claim waiting in review keeps holding its Touches, so an overlapping issue starts
   only once the pull request is merged or closed, or the claim is released. The status page names
   what a held issue waits for.

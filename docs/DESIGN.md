@@ -1410,9 +1410,12 @@ Evidence and the arbiter decide only an undecided finding (a late outcome never 
 owner); the owner may decide any. A dropped finding is never raised again. When no blocking
 finding is left open, `changes-requested` is taken off and `review:clean` put on, but only when
 the review stage itself asked for the changes (`review_loops.requested_at`, cleared when a push
-answers it): the owner's own request is never taken back. After a decision, with findings left,
-none waiting for the owner and no dispute pending, the worker is resumed; decisions that came
-while it was fixing are applied when its round ends, which never resumes it (that would loop).
+answers it): the owner's own request is never taken back. Settling every finding also allows a
+review of the current head without a new commit, once any active fix round ends. After a decision,
+the worker is resumed only for a blocking finding that still needs an answer (unanswered, or a
+dispute upheld), with none waiting for the owner and no dispute pending. A finding answered fixed
+awaits review, so a late decision cannot request another fix for it. Decisions that came while
+it was fixing are applied when its round ends, which never resumes it (that would loop).
 A review waits while its pull request is busy (a fix or conflict round under way or asked for,
 a dispute open) and does not hold up the others; a conflict round waits while the review runs.
 
@@ -1439,7 +1442,9 @@ head as it is, or a newer one if pushed (`review_loops.review_current`), once it
 green. When a fix is owed (an open blocking finding the worker has not answered, or one upheld
 since it answered), the worker is asked first (`changes-requested`) and the round follows the end
 of that fix round, whatever it pushed; an unsuccessful one has its request dropped. When none is
-owed, a request left over from an earlier round is dropped at once.
+owed, a request left over from an earlier round is dropped at once. On a loop with a waiting
+review, `/review` asks the dispatcher to refresh that round on the current head without granting
+another round. Waiting reviews follow newer heads even when no reviewer place is available.
 
 *Reviewing again* (`coordinator review-again <repo> <pull> [all]`, on the owner's word: new rules, a
 stronger model, a review that failed). A failed review is set aside and its head reviewed again.

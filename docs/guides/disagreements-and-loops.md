@@ -76,9 +76,11 @@ disputed ──▶ has a reproducer? ── yes ──▶ run it in a sandbox on
   an answer, or the worker disputes a finding again after its one arbitration, you get one
   comment on the pull request naming the finding and the commands to decide it.
 
-After a decision, if blocking findings are left, nothing waits for you and the loop is not
-stopped, the worker is started again to fix them. If none is left, `changes-requested` comes off the issue and `review:clean`
-goes on the pull request (only when the review stage itself had asked for the changes).
+After a decision, the worker starts again only for blocking findings that still need an answer,
+with no pending dispute or question for you and the loop not stopped. Findings answered `fixed`
+await review. If every finding is settled, once any active fix session ends, `changes-requested`
+comes off the issue and `review:clean` goes on the pull request (only when the review stage itself
+had asked for the changes). The next review can use the current head without a new commit.
 
 ## Settled findings are never raised again
 
@@ -122,7 +124,7 @@ When the loop stops:
 | `/uphold 3` | F3 stands until it is fixed. Final for this pull request. |
 | `/drop 3` | F3 is dropped and never raised again. Final, also over an earlier `upheld`. |
 | `/spec <text>` | Amends the issue for this pull request: every later SPEC, for the reviewer and the arbiter, carries the text, wherever you wrote it. Findings waiting for you are open again with their dispute ended: the worker fixes them, or disputes them against the amended spec. |
-| `/review` | Only on a stopped loop: lifts the stop, removes `review:stuck` and allows one more round. The round reviews the current head, or a newer one if pushed, once its checks are green; it never waits for a new commit. If a fix is owed (an open blocking finding the worker has not answered, or one upheld since its answer), the worker is asked for it first and the round follows the end of that fix round, pushed or not. |
+| `/review` | On a stopped loop: lifts the stop, removes `review:stuck` and allows one more round. The round reviews the current head, or a newer one if pushed, once its checks are green; it never waits for a new commit. If a fix is owed (an open blocking finding the worker has not answered, or one upheld since its answer), the worker is asked for it first and the round follows the end of that fix round, pushed or not. On a loop with a waiting review, refreshes that round on the current head without increasing the round budget. |
 
 An amendment recorded while the fix session runs reaches its next heartbeat. Amendments
 recorded before a restart are included in that restart's prompt. Heartbeats repeat all amendments
