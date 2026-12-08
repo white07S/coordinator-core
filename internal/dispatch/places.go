@@ -202,18 +202,19 @@ func (d *Dispatcher) roomIn(ctx context.Context, tx pgx.Tx, provider, repo strin
 }
 
 // clearOf says whether a held claim may run again (a fix round, paused work resumed): its issue's
-// Touches overlap no other claim at work in its repository.
-func (d *Dispatcher) clearOf(ctx context.Context, tx pgx.Tx, claim string) (bool, error) {
+// Touches overlap no other claim's in its repository, counted as claims.Blockers does with inReview.
+func (d *Dispatcher) clearOf(ctx context.Context, tx pgx.Tx, claim string, inReview bool) (bool, error) {
 	var repo, body string
 	if err := tx.QueryRow(ctx, `select c.repo, coalesce(i.body, '') from claims c
 		  left join issues i on i.repo = c.repo and i.number = c.issue where c.id = $1::uuid`, claim).Scan(&repo, &body); err != nil {
 		return false, err
 	}
-	return claims.Clear(ctx, tx, repo, body, claim)
+	blockers, err := claims.Blockers(ctx, tx, repo, body, claim, inReview)
+	return len(blockers) == 0, err
 }
 
 // within is claim_next's limit for a new session of the provider: the repositories with room
-// (none: nothing starts), and no issue beside running work its Touches overlap.
+// (none: nothing starts), and no issue whose Touches overlap an open claim's.
 func (d *Dispatcher) within(ctx context.Context, tx pgx.Tx, provider, only string) (*claims.Within, error) {
 	repos, err := d.room(ctx, tx, provider, only, false)
 	if err != nil {

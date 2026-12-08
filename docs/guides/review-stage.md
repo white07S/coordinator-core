@@ -32,7 +32,8 @@ The dispatcher looks at each worker pull request at most every 2 minutes. A roun
 - the pull request is open and is a worker's (opened by the machine user, or by a maintainer with
   `coordinator handoff-push`), and belongs to an open claim in review of one of the dispatcher's
   worker agents, in the write scope (a pull request without such a claim is not reviewed);
-- its head is new: no review of that commit exists yet;
+- its head is new, or another review of the current head is due after every blocking finding
+  was settled without a push or the owner's `/review` resumed a stopped loop;
 - its checks are green on that head;
 - nothing else is under way: no `changes-requested` on the issue, no fix round running, no
   dispute or question for the owner pending, the loop not stopped, and fewer than 3 rounds used
@@ -41,6 +42,9 @@ The dispatcher looks at each worker pull request at most every 2 minutes. A roun
 So every push that turns green gets a review of its own. A review of an older head that is still
 waiting or running is dropped when a newer head is queued, and `review:clean` comes off the pull
 request at the same time.
+
+A waiting review follows a newer green head even when no reviewer place is available. `/review`
+can clear a spent fix request that holds a waiting round back, without increasing its round budget.
 
 ## When the reviewed branch is behind its base
 
@@ -139,6 +143,10 @@ A finding that quotes one of these files' lines is a blocking finding with a RUL
 
 ## What a reviewer session is given
 
+A reviewer's `TMPDIR`, `GOCACHE` and `CARGO_TARGET_DIR` (and a Claude reviewer's
+`CLAUDE_CODE_TMPDIR`) point into a private `.coordinator-review-*` folder in its worktree, which
+is removed with the worktree.
+
 A reviewer is given no way to write to GitHub, but it is not contained: it runs as the runner's
 user, so a reviewer (or the tests it runs) that went looking could find whatever credentials that
 user can read. What it is given:
@@ -221,7 +229,7 @@ It is read-only. It prints one line per check and exits with an error unless all
 
 | You want | Do |
 |---|---|
-| One more round after the loop stopped | Comment `/review` on the pull request or its issue ([Disagreements and loops](disagreements-and-loops.md)). It does nothing on a loop that is not stopped. |
+| One more round after the loop stopped | Comment `/review` on the pull request or its issue ([Disagreements and loops](disagreements-and-loops.md)). On a loop with a waiting review, it refreshes that round on the current head instead. |
 | The last head reviewed again (new rules, a stronger model, a failed review) | `coordinator review-again acme/shop 34`: the last review is set aside and its round undone; findings it raised are withdrawn (it may raise them again); findings of earlier rounds stay as they are, and one closed as fixed stays fixed. |
 | A review from scratch | `coordinator review-again acme/shop 34 all`: every review set aside, every finding withdrawn, the loop starts over. |
 

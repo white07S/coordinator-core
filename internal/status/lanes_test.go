@@ -63,7 +63,7 @@ func TestLanes(t *testing.T) {
 		11: `[{"name":"checks green","ok":true,"detail":"success on abc1234","head":"abc1234"}]`,
 		12: `[{"name":"checks green","ok":false,"detail":"failure on def5678","head":"def5678"}]`,
 	} {
-		todo(t, s, b, n, n, "S", "", old)
+		todo(t, s, b, n, n, "S", touches("assets"), old)
 		exec(t, s, `insert into claims (repo, issue, agent, state, pull_number, gate_checks, gate_checked_at, conflict_at)
 			values ($1, $2::int, 'w-claude', 'review', $2::int + 100, $3::jsonb, now(), case when $2::int = 12 then now() end)`, b, n, gate)
 	}
@@ -107,7 +107,7 @@ func TestLanes(t *testing.T) {
 
 	snap := read()
 	api, web := snap.Lanes[0], snap.Lanes[1]
-	check("api queue", queue(api), "8:, 2:Touches overlap, 3:size L, 4:blocked, 5:human-only, 6:grace period, 7:")
+	check("api queue", queue(api), "8:, 2:Touches overlap: the claim on #1, 3:size L, 4:blocked, 5:human-only, 6:grace period, 7:")
 	check("web queue", queue(web), "1:no place, 2:no place")
 	check("api places", fmt.Sprintf("%+v", api.Places), "[{Provider:claude Workers:1 WorkersMax:2 Reviewers:0 ReviewerMax:1}]")
 	if len(api.Working) != 1 || api.Working[0].Agent != "w-claude" || api.Working[0].Model == nil || *api.Working[0].Model != "opus" {
@@ -159,5 +159,5 @@ func TestLanes(t *testing.T) {
 
 	// At the routine limit only urgent work may start.
 	usage(80)
-	check("over budget", queue(read().Lanes[0]), "8:, 2:Touches overlap, 3:size L, 4:blocked, 5:human-only, 6:grace period, 7:budget")
+	check("over budget", queue(read().Lanes[0]), "8:, 2:Touches overlap: the claim on #1, 3:size L, 4:blocked, 5:human-only, 6:grace period, 7:budget")
 }

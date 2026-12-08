@@ -119,8 +119,15 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Handle, error) {
 	if rv := s.Payload.Review; rv != nil {
 		// A reviewer: no GitHub token, no memory of other work, and the review endpoint as
 		// its only MCP server, with this review's own token.
-		env := ReviewEnv()
-		env["PATH"] = ToolPath(c.Home)
+		env, priv, err := reviewerEnv(s.Worktree, c.Home)
+		if err != nil {
+			return nil, err
+		}
+		// Claude Code's own temporary files (its scratchpad) would go to the system's.
+		env["CLAUDE_CODE_TMPDIR"] = filepath.Join(priv, "claude")
+		if err := os.Mkdir(env["CLAUDE_CODE_TMPDIR"], 0o700); err != nil {
+			return nil, err
+		}
 		settings["env"], settings["autoMemoryEnabled"] = env, false
 		// The owner's user settings are not loaded (reviewFlags): their answer to the bypass
 		// question is given here, or the session would stop at it with nobody to answer.
@@ -359,6 +366,26 @@ func ReviewEnv() map[string]string {
 		"SSH_AUTH_SOCK":    "",
 		"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
 		"RUSTC_WRAPPER": "", "CARGO_BUILD_RUSTC_WRAPPER": "", "CARGO_NET_OFFLINE": "true"}
+}
+
+// reviewerEnv is a reviewer's environment, whatever its provider: ReviewEnv, the toolchains, and
+// temporary files and build output in a folder of its own in the worktree (new, a name nobody
+// chose), so no review reads another's and all of it goes when the worktree is removed. It makes
+// that folder, priv, where a provider may add what is its own.
+func reviewerEnv(worktree, home string) (env map[string]string, priv string, err error) {
+	priv, err = os.MkdirTemp(worktree, ".coordinator-review-")
+	if err != nil {
+		return nil, "", err
+	}
+	env = ReviewEnv()
+	env["PATH"], env["GOFLAGS"] = ToolPath(home), "-mod=readonly"
+	for key, dir := range map[string]string{"TMPDIR": "tmp", "GOCACHE": "go-build", "CARGO_TARGET_DIR": "cargo-target"} {
+		env[key] = filepath.Join(priv, dir)
+		if err := os.Mkdir(env[key], 0o700); err != nil {
+			return nil, "", err
+		}
+	}
+	return env, priv, nil
 }
 
 // WorkerEnv is a worker's environment for GitHub: the worker's token, used by gh and, through

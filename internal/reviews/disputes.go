@@ -105,12 +105,17 @@ func decide(ctx context.Context, tx pgx.Tx, findingID, verdict, by, reason strin
 	return true, Reconcile(ctx, tx, repo, pull, true)
 }
 
+// UnansweredSQL is the predicate for an open finding that still needs a worker's answer.
+// A fixed answer awaits review; a pending dispute awaits a decision, not another fix session.
+const UnansweredSQL = `(answer is null or (answer = 'disputed' and decision = 'upheld'))`
+
 // Reconcile moves the pull request on after a decision, or after a fix round ended without a
 // push. Nothing blocking left: the worker's changes are no longer requested and the pull request
-// is ready for the gate. After a decision (resume), blocking findings left and no dispute pending,
-// while the worker is not fixing: it is resumed, once per decision (its round's end no longer bars
-// a new one). After a round's end (not resume) it never resumes: that would loop. Not while
-// stuck (the owner decides there), nor while a finding is being verified (conclude follows).
+// can be reviewed on its current head. After a decision (resume), unanswered findings left and
+// no dispute pending, while the worker is not fixing: it is resumed, once per decision (its
+// round's end no longer bars a new one). After a round's end (not resume) it never resumes: that
+// would loop. Not while stuck (the owner decides there), nor while a finding is being verified
+// (conclude follows).
 func Reconcile(ctx context.Context, tx pgx.Tx, repo string, pull int, resume bool) error {
 	var stuck bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from review_loops where repo = $1 and pull = $2 and stuck_at is not null)`,
@@ -125,10 +130,21 @@ func Reconcile(ctx context.Context, tx pgx.Tx, repo string, pull int, resume boo
 	if stuck || verifying {
 		return nil
 	}
-	var all, open, unclear, pending int
+	var issue int
+	var requested, fixing bool
+	err := tx.QueryRow(ctx, `select issue, changes_requested, fix_base_sha is not null from claims
+		 where repo = $1 and pull_number = $2 and closed_at is null and state = 'review' for update`, repo, pull).Scan(&issue, &requested, &fixing)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var all, open, unclear, pending, owed int
 	if err := tx.QueryRow(ctx, `select count(*), count(*) filter (where state = 'open'), count(*) filter (where state = 'spec_unclear'),
-		       count(*) filter (where state = 'open' and answer = 'disputed' and decision is null)
-		  from review_findings where repo = $1 and pull = $2 and severity = 'blocking'`, repo, pull).Scan(&all, &open, &unclear, &pending); err != nil {
+		       count(*) filter (where state = 'open' and answer = 'disputed' and decision is null),
+		       count(*) filter (where state = 'open' and `+UnansweredSQL+`)
+		  from review_findings where repo = $1 and pull = $2 and severity = 'blocking'`, repo, pull).Scan(&all, &open, &unclear, &pending, &owed); err != nil {
 		return err
 	}
 	if all == 0 {
@@ -141,26 +157,19 @@ func Reconcile(ctx context.Context, tx pgx.Tx, repo string, pull int, resume boo
 		repo, pull).Scan(&ours); err != nil {
 		return err
 	}
-	var issue int
-	var requested, fixing bool
-	err := tx.QueryRow(ctx, `select issue, changes_requested, fix_base_sha is not null from claims
-		 where repo = $1 and pull_number = $2 and closed_at is null and state = 'review'`, repo, pull).Scan(&issue, &requested, &fixing)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
 	switch {
-	case open == 0 && unclear == 0 && requested && ours && !fixing:
-		if _, err := tx.Exec(ctx, `update review_loops set requested_at = null, requested_seen = false, requested_by = null
+	case open == 0 && unclear == 0 && ours && !fixing:
+		// Decisions can settle every finding without a commit. Consume the request once and
+		// let the dispatcher review the current head; never start an empty fix round.
+		if _, err := tx.Exec(ctx, `update review_loops set review_current = true
 			 where repo = $1 and pull = $2`, repo, pull); err != nil {
 			return err
 		}
-		return outbox.Enqueue(ctx, tx,
-			outbox.Write{Repo: repo, Issue: issue, Payload: outbox.Label{Name: "changes-requested", Present: false}},
-			outbox.Write{Repo: repo, Issue: pull, Payload: outbox.Label{Name: Label, Present: true}})
-	case resume && open > 0 && unclear == 0 && pending == 0 && !fixing: // nothing waits for the owner
+		if err := dropSpentRequest(ctx, tx, repo, pull); err != nil {
+			return err
+		}
+		return outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: pull, Payload: outbox.Label{Name: Label, Present: true}})
+	case resume && owed > 0 && unclear == 0 && pending == 0 && !fixing: // nothing waits for the owner
 		return requestChanges(ctx, tx, repo, issue, pull, requested, "")
 	}
 	return nil
@@ -171,7 +180,7 @@ func Reconcile(ctx context.Context, tx pgx.Tx, repo string, pull int, resume boo
 // owner's not yet worked on, stay.
 func dropSpentRequest(ctx context.Context, tx pgx.Tx, repo string, pull int) error {
 	var issue int
-	err := tx.QueryRow(ctx, `update claims c set changes_requested = false
+	err := tx.QueryRow(ctx, `update claims c set changes_requested = false, fix_waiting = null
 		  from review_loops l
 		 where c.repo = $1 and c.pull_number = $2 and c.closed_at is null and c.state = 'review' and c.fix_base_sha is null
 		   and l.repo = c.repo and l.pull = c.pull_number
@@ -190,7 +199,7 @@ func dropSpentRequest(ctx context.Context, tx pgx.Tx, repo string, pull int) err
 // owner's /review waits for it: the round it asked for reviews the head as it is.
 func FixRoundAbandoned(ctx context.Context, tx pgx.Tx, repo string, pull int) error {
 	var issue int
-	err := tx.QueryRow(ctx, `update claims c set changes_requested = false
+	err := tx.QueryRow(ctx, `update claims c set changes_requested = false, fix_waiting = null
 		  from review_loops l
 		 where c.repo = $1 and c.pull_number = $2 and c.closed_at is null and c.state = 'review'
 		   and l.repo = c.repo and l.pull = c.pull_number and l.review_current and l.stuck_at is null
@@ -440,7 +449,16 @@ func Owner(ctx context.Context, tx pgx.Tx, repo string, pull int, command, arg, 
 		if err != nil {
 			return "", err
 		}
+		var waiting bool
 		if tag.RowsAffected() == 0 {
+			// A queued round may still name an older head. Refresh it without spending or
+			// granting another round, and clear a spent fix request that would bar the check.
+			if err := tx.QueryRow(ctx, `select exists (select 1 from reviews where repo = $1 and pull = $2
+				and kind = 'review' and state = 'waiting')`, repo, pull).Scan(&waiting); err != nil {
+				return "", err
+			}
+		}
+		if tag.RowsAffected() == 0 && !waiting {
 			var head string
 			if err := tx.QueryRow(ctx, `select coalesce((select last_head from review_loops where repo = $1 and pull = $2), '')`, repo, pull).Scan(&head); err != nil {
 				return "", err
@@ -471,8 +489,12 @@ func Owner(ctx context.Context, tx pgx.Tx, repo string, pull int, command, arg, 
 			and state = 'review' limit 1), 0)`, repo, pull).Scan(&issue); err != nil {
 			return "", err
 		}
-		if _, err := tx.Exec(ctx, `update review_loops set review_current = true where repo = $1 and pull = $2`, repo, pull); err != nil {
-			return "", err
+		// A waiting round already authorizes its head. Do not leave a second authorization
+		// behind if it is still current when the dispatcher checks it.
+		if !waiting || owed > 0 {
+			if _, err := tx.Exec(ctx, `update review_loops set review_current = true where repo = $1 and pull = $2`, repo, pull); err != nil {
+				return "", err
+			}
 		}
 		if owed > 0 && issue > 0 {
 			if err := requestChanges(ctx, tx, repo, issue, pull, false, ""); err != nil {
@@ -488,6 +510,9 @@ func Owner(ctx context.Context, tx pgx.Tx, repo string, pull int, command, arg, 
 		// No fix is owed: a request left by an earlier fix round would hold the round back.
 		if err := dropSpentRequest(ctx, tx, repo, pull); err != nil {
 			return "", err
+		}
+		if waiting {
+			return fmt.Sprintf("`/review`: the dispatcher refreshes the waiting round of #%d on its current head once its checks are green.", pull), nil
 		}
 		return fmt.Sprintf("`/review`: the review loop of #%d resumes for one more round, on its current head (or a newer one, if pushed) once its checks are green.", pull), nil
 	}

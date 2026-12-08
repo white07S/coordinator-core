@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -254,21 +253,18 @@ func (c *Codex) startReview(ctx context.Context, s Spec) (Handle, error) {
 		return Handle{"thread_id": id, "cwd": s.Worktree}, nil
 	}
 	// It runs like a worker: full access and no approvals, so its
-	// tests and its one tool are never refused. Its temporary files and build cache are in a
-	// folder of its own in the worktree (new, a name nobody chose), so no review reads another's.
-	// The environment is the core one plus these, never the daemon's own (which may carry
-	// secrets): no GitHub token.
-	priv, err := os.MkdirTemp(s.Worktree, ".coordinator-review-")
+	// tests and its one tool are never refused. The environment is the core one plus
+	// reviewerEnv, never the daemon's own (which may carry secrets): no GitHub token.
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
 	}
-	for _, d := range []string{"tmp", "go-build"} {
-		if err := os.Mkdir(filepath.Join(priv, d), 0o700); err != nil {
-			return nil, err
-		}
+	env, _, err := reviewerEnv(s.Worktree, home)
+	if err != nil {
+		return nil, err
 	}
 	config["shell_environment_policy.inherit"] = "core"
-	config["shell_environment_policy.set"] = reviewerShellEnv(priv)
+	config["shell_environment_policy.set"] = env
 	// A new stored thread, never resumed (an ephemeral one is dropped by the daemon once the runner
 	// disconnects, before its turn ends: seen on 0.174). It reads and
 	// writes no memories of other threads.
@@ -318,19 +314,6 @@ func readStatus(ctx context.Context, r *rpc, thread string) (string, error) {
 		} `json:"thread"`
 	}
 	return read.Thread.Status.Type, json.Unmarshal(res, &read)
-}
-
-// reviewerShellEnv is a Codex reviewer's environment over the core one: ReviewEnv, and temporary
-// files and the build cache in the review's own folder.
-func reviewerShellEnv(priv string) map[string]string {
-	env := ReviewEnv()
-	if home, err := os.UserHomeDir(); err == nil {
-		env["PATH"] = ToolPath(home)
-	}
-	env["TMPDIR"] = filepath.Join(priv, "tmp")
-	env["GOCACHE"] = filepath.Join(priv, "go-build")
-	env["GOFLAGS"], env["CARGO_NET_OFFLINE"] = "-mod=readonly", "true"
-	return env
 }
 
 // stopEphemeral asks an ephemeral reviewer thread (started before reviewers had stored threads)

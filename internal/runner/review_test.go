@@ -67,6 +67,33 @@ func TestRunnerReviewWorktree(t *testing.T) {
 	}
 }
 
+// checkReviewerEnv checks what every reviewer's environment has: ReviewEnv, and temporary files
+// and build output in the review's private folder priv, in its worktree.
+func checkReviewerEnv(t *testing.T, worktree, priv string, env map[string]string) {
+	t.Helper()
+	if filepath.Dir(priv) != worktree || !strings.HasPrefix(filepath.Base(priv), ".coordinator-review-") || !isDir(priv) {
+		t.Fatalf("its folder %q", priv)
+	}
+	for key, dir := range map[string]string{"TMPDIR": "tmp", "GOCACHE": "go-build", "CARGO_TARGET_DIR": "cargo-target"} {
+		if env[key] != filepath.Join(priv, dir) || !isDir(env[key]) {
+			t.Errorf("%s %q", key, env[key])
+		}
+	}
+	for key, want := range ReviewEnv() {
+		if got, ok := env[key]; !ok || got != want {
+			t.Errorf("%s %q, want %q", key, got, want)
+		}
+	}
+	if env["GOFLAGS"] != "-mod=readonly" || env["CARGO_NET_OFFLINE"] != "true" || !strings.Contains(env["PATH"], "/.cargo/bin:") {
+		t.Errorf("env %v", env)
+	}
+}
+
+func isDir(path string) bool {
+	fi, err := os.Lstat(path)
+	return err == nil && fi.IsDir()
+}
+
 // A Claude reviewer: restricted, read-only tools, dontAsk (nothing else runs, nobody asked), no
 // bypass and no remote control, auto-memory off, no GitHub token, and the review endpoint with
 // its own token as its only MCP server. No token on the command line.
@@ -74,7 +101,7 @@ func TestClaudeReviewStart(t *testing.T) {
 	f := &fakeRun{}
 	c := claude(t, f)
 	c.ReviewDirs = []string{"/home/x/rules"}
-	s := Spec{SessionID: "44444444-4444-4444-8444-444444444444", Worktree: "/home/x/.cache/worktrees/review-coordinator-90-aaaaaaa-11111111",
+	s := Spec{SessionID: "44444444-4444-4444-8444-444444444444", Worktree: t.TempDir(),
 		Payload: reviewPayload()}
 	if _, err := c.Start(context.Background(), s); err != nil {
 		t.Fatal(err)
@@ -110,6 +137,11 @@ func TestClaudeReviewStart(t *testing.T) {
 		settings.Env["GIT_CONFIG_GLOBAL"] != "/dev/null" || settings.Env["SSH_AUTH_SOCK"] != "" ||
 		strings.Contains(string(b), "gh-secret") {
 		t.Fatalf("settings %s", b)
+	}
+	priv := filepath.Dir(settings.Env["TMPDIR"])
+	checkReviewerEnv(t, s.Worktree, priv, settings.Env)
+	if dir := settings.Env["CLAUDE_CODE_TMPDIR"]; dir != filepath.Join(priv, "claude") || !isDir(dir) {
+		t.Fatalf("CLAUDE_CODE_TMPDIR %q", dir)
 	}
 	b, _ = os.ReadFile(filepath.Join(dir, "mcp.json"))
 	var mcp struct {
@@ -159,15 +191,12 @@ func TestCodexReviewStart(t *testing.T) {
 	env, _ := cfg["shell_environment_policy.set"].(map[string]any)
 	tmpdir, _ := env["TMPDIR"].(string)
 	priv := filepath.Dir(tmpdir)
-	want := map[string]any{}
-	for k, v := range reviewerShellEnv(priv) {
-		want[k] = v
+	got := map[string]string{}
+	for k, v := range env {
+		got[k], _ = v.(string)
 	}
-	if fi, err := os.Lstat(priv); err != nil || !fi.IsDir() || filepath.Dir(priv) != ws ||
-		!strings.HasPrefix(filepath.Base(priv), ".coordinator-review-") {
-		t.Fatalf("its folder %q: %v", priv, err)
-	}
-	if mustJSON(env) != mustJSON(want) || env["GH_TOKEN"] != "" ||
+	checkReviewerEnv(t, ws, priv, got)
+	if _, ok := env["CLAUDE_CODE_TMPDIR"]; ok || env["GH_TOKEN"] != "" ||
 		st["sandbox"] != "danger-full-access" || cfg["shell_environment_policy.inherit"] != "core" ||
 		st["approvalPolicy"] != "never" || st["model"] != "opus" ||
 		review["url"] != "http://127.0.0.1:8536/review" || !strings.Contains(mustJSON(review["http_headers"]), "Bearer review-secret") ||

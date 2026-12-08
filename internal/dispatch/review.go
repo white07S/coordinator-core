@@ -33,10 +33,10 @@ import (
 // GitHub's label events in resumeOne).
 var resumable = `
 	select c.id::text, c.repo, c.issue, c.branch, c.pull_number,
-	       greatest(c.fix_abandoned_at, case when c.fix_pushed_at is null then null else coalesce(
+	       greatest(c.fix_abandoned_at, c.fix_pushed_at,
 	         (select max(o.done_at) from outbox o where o.kind = $2 and o.payload->>'repo' = c.repo
 	             and (o.payload->>'issue')::int = c.issue and o.payload->'args'->>'name' = 'changes-requested'
-	             and o.created_at >= c.fix_pushed_at), c.fix_pushed_at) end)
+	             and o.created_at >= greatest(c.fix_pushed_at, c.fix_abandoned_at)))
 	  from claims c join sessions s on s.id = c.session_id
 	 where c.agent = $1 and c.closed_at is null and c.state = 'review' and c.changes_requested
 	   and c.pull_number is not null and coalesce(c.branch, '') <> '' and c.fix_base_sha is null
@@ -203,7 +203,7 @@ func (d *Dispatcher) resume(ctx context.Context, provider string, w Worker, c ca
 			return err
 		}
 		// Never beside work that started meanwhile and that its Touches overlap: it waits.
-		if ok, err := d.clearOf(ctx, tx, c.claim); err != nil || !ok {
+		if ok, err := d.clearOf(ctx, tx, c.claim, false); err != nil || !ok {
 			return err
 		}
 		var sid string
@@ -246,7 +246,7 @@ func (d *Dispatcher) ownersOnly(all []github.Feedback) []github.Feedback {
 // answer: open with none, or its dispute overruled (it must now be fixed).
 const unanswered = `exists (select 1 from review_findings u where u.repo = claims.repo and u.pull = claims.pull_number
 	and u.severity = 'blocking' and u.state = 'open'
-	and (u.answer is null or (u.answer = 'disputed' and u.decision = 'upheld')))`
+	and ` + reviews.UnansweredSQL + `)`
 
 // fixesPushed ends fix rounds. A conflict or checks round ends once its session has pushed: the
 // branch's head is a commit made after that session started. A changes round is judged only when
@@ -358,7 +358,7 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 			// A push may have resolved a conflict too: its evidence is cleared and GitHub asked again.
 			err := tx.QueryRow(ctx, `update claims set fix_base_sha = null, fix_reason = null, fix_pushed_at = now(), changes_requested = false,
 				conflict_seen_at = null, conflict_checked_at = null, checks_checked_at = null, checks_red_at = null, checks_red_head = null,
-				fix_tokens_from = null, last_activity_at = now()
+				fix_tokens_from = null, fix_waiting = null, last_activity_at = now()
 				 where id = $1::uuid and fix_base_sha = $2 and closed_at is null
 				   and not `+unanswered+` returning issue`,
 				f.claim, f.base).Scan(&issue)

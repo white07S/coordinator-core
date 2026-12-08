@@ -168,7 +168,7 @@ func newWorld(t *testing.T) *world {
 	name := fmt.Sprintf("d%x", b)
 	w := &world{t: t, s: s, repo: "t/" + name, worker: name + "-claude", pulls: &pulls{open: map[string]string{}, heads: map[string]string{}}, rec: &recorder{}}
 	w.svc = &claims.Service{Store: s, Board: board.IDs{Login: name, Number: 1, ProjectID: "PVT_t",
-		Status: board.Field{ID: "F_Status", Options: map[string]string{"Todo": "O_Todo", "In Progress": "O_IP", "In Review": "O_IR"}}}}
+		Status: board.Field{ID: "F_Status", Options: map[string]string{"Todo": "O_Todo", "In Progress": "O_IP", "In Review": "O_IR", "Done": "O_Done"}}}}
 	w.exec(`insert into leader (name) values ($1)`, name)
 	lease := leader.New(s, name, time.Minute)
 	if ok, err := lease.TryAcquire(context.Background()); !ok || err != nil {

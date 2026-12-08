@@ -598,9 +598,9 @@ func TestDecisionDuringAFixRound(t *testing.T) {
 	}
 }
 
-// A fix round ends the changes request only if, when its session ends, there is a new head and
-// every blocking finding is answered: then the label and the flag go and the new head is
-// reviewed. Otherwise both stay and the claim records why.
+// A fix round ends the changes request when its session ends with a new head and every blocking
+// finding answered, or every finding has been settled without a push. The label and flag go,
+// and the current head is reviewed. Otherwise both stay and the claim records why.
 func TestFixRoundClearsChangesRequested(t *testing.T) {
 	const noHead, unanswered = "unpushed", "unanswered"
 	for _, tc := range []struct {
@@ -608,7 +608,9 @@ func TestFixRoundClearsChangesRequested(t *testing.T) {
 		after string // what happens between the push with an answer and the session's end
 		why   string // empty: the request is met
 	}{{"pushed and answered", "", ""}, {"no new head", "", noHead}, {"unanswered", "", unanswered},
-		{"branch reset", "reset", noHead}, {"dispute upheld", "upheld", unanswered}} {
+		{"branch reset", "reset", noHead}, {"dispute upheld", "upheld", unanswered},
+		{"drop during fix", "drop during", ""}, {"drop after fix", "drop after", ""},
+		{"all dropped without push", "drop all", ""}, {"all dropped after fix", "drop all after", ""}} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, claim := reviewWorld(t)
 			var branch string
@@ -619,7 +621,19 @@ func TestFixRoundClearsChangesRequested(t *testing.T) {
 				values ($1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 'posted', 'changes') returning id::text`, []any{&rid}, w.repo, claim, sha("1"))
 			w.one(`insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, fingerprint)
 				values ($1, 31, 1, $2::uuid, 1, 'blocking', 'b.go', 'x', 'rule', 'r', 'fp') returning id::text`, []any{&fid}, w.repo, rid)
-			w.exec(`insert into review_loops (repo, pull, rounds, last_head) values ($1, 31, 1, $2)`, w.repo, sha("1"))
+			w.exec(`insert into review_loops (repo, pull, rounds, last_head, requested_at, requested_seen)
+				values ($1, 31, 1, $2, now(), true)`, w.repo, sha("1"))
+			var arbiter string
+			if strings.HasPrefix(tc.after, "drop") {
+				var disputed string
+				w.one(`insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, fingerprint,
+					answer, answer_reason, answer_evidence, answered_at)
+					values ($1, 31, 2, $2::uuid, 1, 'blocking', 'c.go', 'y', 'rule', 'r', 'fp2', 'disputed', 'r', 'e', now())
+					returning id::text`, []any{&disputed}, w.repo, rid)
+				w.one(`insert into reviews (kind, repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, finding_id)
+					values ('arbiter', $1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 'running', $4::uuid) returning id::text`,
+					[]any{&arbiter}, w.repo, claim, sha("1"), disputed)
+			}
 			w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
 			w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
 			deliver, labelled := w.github(30, "changes-requested")
@@ -629,13 +643,15 @@ func TestFixRoundClearsChangesRequested(t *testing.T) {
 				t.Fatalf("starts %+v", starts)
 			}
 			w.sync(SyncRequest{Done: []DoneReport{{ID: starts[0].ID, OK: true}}})
-			if tc.name != "no new head" {
+			if tc.name != "no new head" && !strings.HasPrefix(tc.after, "drop all") {
 				w.pulls.heads[branch], w.pulls.pr.Head.SHA = sha("2"), sha("2")
 			}
 			switch {
 			case tc.after == "upheld":
 				w.exec(`update review_findings set answer = 'disputed', answer_reason = 'r', answer_evidence = 'e', answered_at = now()
 					where id = $1::uuid`, fid)
+			case strings.HasPrefix(tc.after, "drop all"):
+				w.exec(`update review_findings set state = 'dropped' where id = $1::uuid`, fid)
 			case tc.name != "unanswered":
 				w.exec(`update review_findings set answer = 'fixed', answer_commit = $2, answered_at = now() where id = $1::uuid`, fid, sha("2"))
 			}
@@ -646,6 +662,10 @@ func TestFixRoundClearsChangesRequested(t *testing.T) {
 				t.Fatalf("decided while the session runs: requested %v, under way %v", requested, underWay)
 			}
 			switch tc.after {
+			case "drop during", "drop all":
+				if _, err := reviews.Arbitrate(context.Background(), w.s, arbiter, reviews.Arbitration{Verdict: "dropped", Reason: "The rule permits this behavior."}); err != nil {
+					t.Fatal(err)
+				}
 			case "reset":
 				w.pulls.heads[branch] = sha("1")
 			case "upheld":
@@ -653,33 +673,63 @@ func TestFixRoundClearsChangesRequested(t *testing.T) {
 			}
 			w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: starts[0].SessionID, Alive: false}}})
 			w.round()
+			deliver()
+			if tc.after == "drop after" || tc.after == "drop all after" {
+				if _, err := reviews.Arbitrate(context.Background(), w.s, arbiter, reviews.Arbitration{Verdict: "dropped", Reason: "The rule permits this behavior."}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.d.reviewChecked = nil
 			w.round()
 			deliver()
 
 			var reviews int
 			w.one(`select changes_requested, fix_base_sha is not null from claims where id = $1::uuid`, []any{&requested, &underWay}, claim)
-			w.one(`select count(*) from reviews where repo = $1 and head_sha = $2 and kind = 'review'`, []any{&reviews}, w.repo, sha("2"))
+			w.one(`select count(*) from reviews where repo = $1 and round = 2 and kind = 'review' and state <> 'superseded' and head_sha = $2`, []any{&reviews}, w.repo, w.pulls.pr.Head.SHA)
 			met := tc.why == ""
 			if underWay || requested == met || labelled() == met || (reviews == 1) != met {
 				t.Fatalf("under way %v, requested %v, labelled %v, reviews of the new head %d", underWay, requested, labelled(), reviews)
+			}
+			if met {
+				var additions, removals, starts int
+				w.one(`select count(*) filter (where (payload->'args'->>'present')::bool),
+					count(*) filter (where not (payload->'args'->>'present')::bool)
+					from outbox where payload->>'repo' = $1 and payload->'args'->>'name' = 'changes-requested'`,
+					[]any{&additions, &removals}, w.repo)
+				w.one(`select count(*) from dispatches where payload->>'claim_id' = $1 and payload->'review' is null and kind = 'start'`, []any{&starts}, claim)
+				if additions != 0 || removals != 1 || starts != 2 {
+					t.Fatalf("label additions %d, removals %d, starts %d", additions, removals, starts)
+				}
 			}
 			var why string
 			w.one(`select coalesce(fix_waiting, '') from claims where id = $1::uuid`, []any{&why}, claim)
 			if why != tc.why {
 				t.Fatalf("waiting %q, want %q", why, tc.why)
 			}
+			if strings.HasPrefix(tc.after, "drop all") {
+				// The label removal itself is newer than the round's abandonment. A stale
+				// mirror must not mistake that event for another request from the owner.
+				w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
+				w.one(`select max(done_at) from outbox where payload->>'repo' = $1
+					and payload->'args'->>'name' = 'changes-requested'`, []any{&w.pulls.label}, w.repo)
+				started, err := w.d.resumeOne(context.Background(), "claude", w.d.Workers["claude"], w.repo)
+				if err != nil || started {
+					t.Fatalf("stale mirror resumed the settled round: %v, %v", started, err)
+				}
+			}
 		})
 	}
 }
 
 // github gives the world's issue n a copy on a fake GitHub carrying the label. deliver sends the
-// issue's pending label writes there; labelled reads the label.
+// issue's pending label writes there; labelled reads the label. Issue n+1 represents its pull
+// request so review labels can be delivered too.
 func (w *world) github(n int, label string) (deliver func(), labelled func() bool) {
 	w.t.Helper()
 	f := fake.New()
 	w.t.Cleanup(f.Close)
 	f.AddRepo(w.repo)
-	for f.AddIssue(w.repo, "x") < n {
+	for f.AddIssue(w.repo, "x") < n+1 {
 	}
 	f.EditIssue(w.repo, n, func(is *fake.Issue) { is.Labels = []string{label} })
 	out := &outbox.Worker{Store: w.s, Leader: w.d.Lease, Scopes: []string{w.repo}, Settle: 10 * time.Millisecond,
@@ -841,6 +891,7 @@ func (w *world) workStarts(resp SyncResponse) []Action {
 func TestReviewPlacesApartFromWorkers(t *testing.T) {
 	w, _ := reviewWorld(t)
 	w.issue(32, "S", "")
+	w.touches(32, "site/web") // beside the claim in review
 	w.d.Places.Repo[w.repo] = map[string]int{"claude": 0, "codex": 0}
 	w.d.Places.Review[w.repo]["codex"] = 0
 	review := func(resp SyncResponse) (Action, bool) {
@@ -1046,6 +1097,62 @@ func TestReviewCommandNeverWaitsForAPush(t *testing.T) {
 			w.one(`select changes_requested from claims where id = $1::uuid`, []any{&requested}, claim)
 			if queued() != 1 || got != head || requested || labelled() {
 				t.Fatalf("queued %d on %s, requested %v, labelled %v", queued(), got, requested, labelled())
+			}
+		})
+	}
+}
+
+// A waiting round follows the newest head without needing a reviewer place. /review can also
+// refresh it when an earlier empty fix round left a changes request and an unpushed wait.
+func TestWaitingReviewFollowsLatestHead(t *testing.T) {
+	for _, command := range []bool{false, true} {
+		t.Run(fmt.Sprintf("command=%v", command), func(t *testing.T) {
+			w, claim := reviewWorld(t)
+			ctx := context.Background()
+			delete(w.d.Workers, "codex") // no reviewer place yet
+			w.round()
+			if st, _, _ := w.reviewState(sha("1")); st != "waiting" {
+				t.Fatalf("review %s", st)
+			}
+			w.exec(`insert into review_loops (repo, pull) values ($1, 31)`, w.repo)
+			w.exec(`update claims set fix_abandoned_at = now(), fix_waiting = 'unpushed', changes_requested = $2
+				where id = $1::uuid`, claim, command)
+			w.pulls.pr.Head.SHA = sha("2")
+			if command {
+				if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+					reply, err := reviews.Owner(ctx, tx, w.repo, 31, "review", "", "")
+					if err == nil && !strings.Contains(reply, "refreshes the waiting round") {
+						t.Fatalf("reply %q", reply)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var again bool
+				w.one(`select review_current from review_loops where repo = $1 and pull = 31`, []any{&again}, w.repo)
+				if again {
+					t.Fatal("refresh authorized an extra review of the same head")
+				}
+			}
+			w.d.reviewChecked = nil
+			w.round()
+			if st, _, _ := w.reviewState(sha("1")); st != "superseded" {
+				t.Fatalf("older review %s", st)
+			}
+			if st, _, _ := w.reviewState(sha("2")); st != "waiting" {
+				t.Fatalf("newer review %s", st)
+			}
+			var rounds, maxRounds int
+			w.one(`select rounds, max_rounds from review_loops where repo = $1 and pull = 31`, []any{&rounds, &maxRounds}, w.repo)
+			if rounds != 0 || maxRounds != 3 {
+				t.Fatalf("refresh changed round budget: %d/%d", rounds, maxRounds)
+			}
+			if command {
+				var waiting string
+				w.one(`select coalesce(fix_waiting, '') from claims where id = $1::uuid`, []any{&waiting}, claim)
+				if waiting != "" {
+					t.Fatalf("spent wait %q", waiting)
+				}
 			}
 		})
 	}

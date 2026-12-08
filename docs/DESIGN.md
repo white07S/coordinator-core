@@ -1410,9 +1410,12 @@ Evidence and the arbiter decide only an undecided finding (a late outcome never 
 owner); the owner may decide any. A dropped finding is never raised again. When no blocking
 finding is left open, `changes-requested` is taken off and `review:clean` put on, but only when
 the review stage itself asked for the changes (`review_loops.requested_at`, cleared when a push
-answers it): the owner's own request is never taken back. After a decision, with findings left,
-none waiting for the owner and no dispute pending, the worker is resumed; decisions that came
-while it was fixing are applied when its round ends, which never resumes it (that would loop).
+answers it): the owner's own request is never taken back. Settling every finding also allows a
+review of the current head without a new commit, once any active fix round ends. After a decision,
+the worker is resumed only for a blocking finding that still needs an answer (unanswered, or a
+dispute upheld), with none waiting for the owner and no dispute pending. A finding answered fixed
+awaits review, so a late decision cannot request another fix for it. Decisions that came while
+it was fixing are applied when its round ends, which never resumes it (that would loop).
 A review waits while its pull request is busy (a fix or conflict round under way or asked for,
 a dispute open) and does not hold up the others; a conflict round waits while the review runs.
 
@@ -1439,7 +1442,9 @@ head as it is, or a newer one if pushed (`review_loops.review_current`), once it
 green. When a fix is owed (an open blocking finding the worker has not answered, or one upheld
 since it answered), the worker is asked first (`changes-requested`) and the round follows the end
 of that fix round, whatever it pushed; an unsuccessful one has its request dropped. When none is
-owed, a request left over from an earlier round is dropped at once.
+owed, a request left over from an earlier round is dropped at once. On a loop with a waiting
+review, `/review` asks the dispatcher to refresh that round on the current head without granting
+another round. Waiting reviews follow newer heads even when no reviewer place is available.
 
 *Reviewing again* (`coordinator review-again <repo> <pull> [all]`, on the owner's word: new rules, a
 stronger model, a review that failed). A failed review is set aside and its head reviewed again.
@@ -1572,12 +1577,13 @@ watches, ends and cleans up what runs.
 - **Touches **: the Task form's Touches (and `submit_task`'s `touches`) lists the paths or
   crate folders a change will touch, one per line or comma. A new session's `claim_next` is
   limited to the repositories with a place (`claims.Within`) and passes over an issue whose
-  Touches overlap a running claim's in its repository (working, one paused for urgent work until
-  its session is gone, or in a fix round), checked again on the issue as locked for the claim:
+  Touches overlap an open claim's in its repository (working, one paused for urgent work until
+  its session is gone, in a fix round, or waiting in review until its pull request is merged or
+  closed or the claim is released, a stopped review loop's too), checked again on the issue as locked for the claim:
   overlap is one path being the other or under it, by whole segments. An issue with none ("none",
-  "n/a", empty; "all" too) is the whole repository: it waits until nothing runs there, and
-  nothing starts beside it. A held claim that runs again (a fix round, paused work resumed) waits
-  the same way for work started meanwhile. (a conflicting pull request back to its worker)
+  "n/a", empty; "all" too) is the whole repository: it waits until no claim is open there, and
+  nothing starts beside it. Paused work resumes under the same rule; a fix round waits only for
+  claims at work, since two pull requests in review would otherwise wait for each other. (a conflicting pull request back to its worker)
   stays the fallback. Urgent work asks for a place the same way; when it cannot start, the
   routine session of the agent in its way (Touches) is paused, or with every place there taken
   the one started last, and the urgent issue waits until that session is gone; when no pause
@@ -1707,7 +1713,7 @@ watches, ends and cleans up what runs.
   `warning` to the owner, naming its remote-control session to answer from the phone. A runner
   silent for 5 minutes while the dispatcher is on is a `warning` too (`runner-down`). Notices go
   by the route `dispatch`.
-*Tests:* `TestStartsWithinConcurrency`, `TestPlacesPerRepository`, `TestMachineCap`, `TestTouchesOverlap`,
+*Tests:* `TestStartsWithinConcurrency`, `TestPlacesPerRepository`, `TestMachineCap`, `TestTouchesOverlap`, `TestTouchesHeldInReview`,
 `TestBudgetOverPlaces`, `TestUrgentOverlapPauses`, `TestUrgentBlockedByOthersPausesNothing`, `TestTouches`, `TestOverlap`, `TestTouchesSection`, `TestRepoWorkersAndMachineCap`, `TestIssueModelAndNoWork`, `TestGoneWithoutPullIsReleased`,
 `TestGoneWithPullStays`, `TestEnds`, `TestStartFailures`, `TestRetakeAndRepeat`, `TestOrphans`, `TestHandoffNotice`, `TestHandoff`, `TestHandoffRefused`, `TestPushHandoff`, `TestPushHandoffRefused`,
 `TestIdleNotice`, `TestAPIRefuses`, `TestSyncGuardedByTheLease`, `TestEndedButRunning`,

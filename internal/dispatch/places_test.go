@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/white07S/coordinator-core/internal/budget"
+	"github.com/white07S/coordinator-core/internal/claims"
 )
 
 // twoRepos is a world with a Codex worker too and a second repository, each with 2 Claude and 2
@@ -101,6 +102,68 @@ func TestTouchesOverlap(t *testing.T) {
 	w2.round()
 	if starts := w2.actions(w2.sync(SyncRequest{}), "start"); len(starts) != 1 || starts[0].Payload.Issue != 1 {
 		t.Fatalf("beside the whole repository: %+v", starts)
+	}
+}
+
+// A claim in review holds its Touches until its pull request is merged: an overlapping issue
+// waits, named by what it waits for, and one beside it starts.
+func TestTouchesHeldInReview(t *testing.T) {
+	w := newWorld(t)
+	w.places(4, 0)
+	w.issueIn(w.repo, 1, "S", "### Touches\n\ninternal\n")
+	w.round()
+	w.exec(`update claims set state = 'review', lease_until = null, pull_number = 31 where repo = $1 and issue = 1`, w.repo)
+	w.issueIn(w.repo, 2, "S", "### Touches\n\ninternal/pricing\n")
+	w.issueIn(w.repo, 3, "S", "### Touches\n\nsite/web\n")
+	claimed := func() (issues []int) {
+		w.one(`select array_agg(issue order by issue) from claims where repo = $1 and closed_at is null`, []any{&issues}, w.repo)
+		return issues
+	}
+	w.round()
+	if got := claimed(); !slices.Equal(got, []int{1, 3}) {
+		t.Fatalf("claims with #1 in review: %v, want [1 3]", got)
+	}
+	var queue []claims.Queued
+	if err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) (err error) {
+		queue, err = w.d.Queue(ctx, tx)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := HoldTouches + ": the claim on #1 (pull request #31)"
+	if !slices.ContainsFunc(queue, func(q claims.Queued) bool { return q.Repo == w.repo && q.Issue == 2 && q.Hold == want }) {
+		t.Fatalf("queue %+v, want #2 held by %q", queue, want)
+	}
+
+	// A fix round of #1 does not wait for another claim in review, even one that overlaps.
+	var first string
+	w.one(`select id::text from claims where repo = $1 and issue = 1`, []any{&first}, w.repo)
+	w.exec(`update claims set state = 'review', lease_until = null, pull_number = 33 where repo = $1 and issue = 3`, w.repo)
+	w.exec(`update issues set body = E'### Touches\n\ninternal/api\n' where repo = $1 and number = 3`, w.repo)
+	for inReview, want := range map[bool]bool{false: true, true: false} {
+		if err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+			got, err := w.d.clearOf(ctx, tx, first, inReview)
+			if got != want {
+				t.Errorf("clear with inReview %v: %v, want %v", inReview, got, want)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		var branch string
+		if err := tx.QueryRow(ctx, `select branch from claims where repo = $1 and issue = 1`, w.repo).Scan(&branch); err != nil {
+			return err
+		}
+		return w.svc.MergePull(ctx, tx, claims.Pull{Repo: w.repo, HeadRepo: w.repo, Issue: 1, Number: 31, Branch: branch, Cause: "t"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.round()
+	if got := claimed(); !slices.Equal(got, []int{2, 3}) {
+		t.Fatalf("claims after the merge: %v, want [2 3]", got)
 	}
 }
 
