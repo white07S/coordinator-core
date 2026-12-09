@@ -5,6 +5,14 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.2.6
+
+Upgrading: no schema change; `coordinator migrate` has nothing to do. The runner now checks a
+worker's push to a public repository before it leaves the machine, so the runner's machine needs
+Python 3, and `push_check` in the runner's file sets its options (all have defaults). The new
+`build_host` section is optional and unused. To go back, install the previous release; nothing
+else changes.
+
 - runner: a worker's push to a public repository is checked on the machine before it leaves it, as
   is `handoff-push`: added build output, files over 5 MiB and anything the leak scan refuses are
   refused by name. The runner's machine needs Python 3 for it. Options: `push_check` in the
