@@ -145,7 +145,9 @@ A finding that quotes one of these files' lines is a blocking finding with a RUL
 
 A reviewer's `TMPDIR`, `GOCACHE` and `CARGO_TARGET_DIR` (and a Claude reviewer's
 `CLAUDE_CODE_TMPDIR`) point into a private `.coordinator-review-*` folder in its worktree, which
-is removed with the worktree.
+is removed with the worktree. A reviewer builds and tests with those variables as given and does
+not set its own target, cache or temporary folder elsewhere (for example under `/tmp`): output
+there outlives the review and can fill the system's temporary folder when reviews run in parallel.
 
 A reviewer is given no way to write to GitHub, but it is not contained: it runs as the runner's
 user, so a reviewer (or the tests it runs) that went looking could find whatever credentials that

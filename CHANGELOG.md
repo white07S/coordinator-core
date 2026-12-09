@@ -23,6 +23,8 @@ delete from schema_migrations where version = 49;
 commit;
 ```
 
+- review: the review-stage guide says where a review's build output goes: the folders the runner
+  sets for both providers, not a folder the reviewer picks under the system's temporary directory.
 - handoff: a fix round's commit that changes `.github/workflows` is handed to a maintainer like a
   first round's: the claim keeps the commit, the pull request is told, the notice
   `worker-handoff-<repo>-<issue>` fires until the branch contains that commit, and `coordinator
