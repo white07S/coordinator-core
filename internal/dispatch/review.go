@@ -398,8 +398,8 @@ func answerFix(ctx context.Context, tx pgx.Tx, claim, repo string, base *string)
 		Payload: outbox.Label{Name: "changes-requested", Present: false}})
 }
 
-// handoffsPushed ends the wait of a fix round's hand-off (see claims.Handoff) once the branch's
-// head is the handed-off commit: a maintainer pushed it. When that round was abandoned as
+// handoffsPushed ends the wait of a fix round's hand-off (see claims.Handoff) once the branch
+// contains the handed-off commit (its head is that commit or descends from it): a maintainer pushed it. When that round was abandoned as
 // unpushed (its session ended before the push was possible), the head is taken as the round's
 // push, as if the worker had pushed it: the round ends as pushed and the review runs.
 // A round still under way is left to fixesPushed. Runs with the dispatcher off too.
@@ -428,7 +428,15 @@ func (d *Dispatcher) handoffsPushed(ctx context.Context) error {
 			continue
 		}
 		if head.SHA != w.sha {
-			continue
+			// A later commit, or a merge of the base, on top of the handed-off one ends the wait too.
+			cmp, err := d.GitHub.Compare(ctx, github.Repo(w.repo), w.sha, head.SHA)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if cmp.Status != "ahead" {
+				continue
+			}
 		}
 		errs = append(errs, d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `update claims set handoff_waiting = false where id = $1::uuid and handoff_sha = $2`, w.claim, w.sha); err != nil {

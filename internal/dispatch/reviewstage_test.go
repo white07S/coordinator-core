@@ -1224,6 +1224,91 @@ func TestAmendmentsOverBudgetStillStart(t *testing.T) {
 	t.Fatalf("no notice: %+v", w.mine())
 }
 
+// A head that sits on top of the handed-off commit (a later commit, or a merge of the base)
+// ends the wait like the commit itself; one that does not contain it leaves the notice firing.
+func TestFixRoundHandoffWithACommitOnTop(t *testing.T) {
+	w, claim := reviewWorld(t)
+	ctx := context.Background()
+	var branch string
+	var fence int64
+	w.one(`select branch, fence from claims where id = $1::uuid`, []any{&branch, &fence}, claim)
+	w.pulls.heads[branch] = sha("1")
+	w.exec(`insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, verdict)
+		values ($1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 'posted', 'changes')`, w.repo, claim, sha("1"))
+	w.exec(`insert into review_loops (repo, pull, rounds, last_head, requested_at, requested_seen)
+		values ($1, 31, 1, $2, now(), true)`, w.repo, sha("1"))
+	w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+	deliver, labelled := w.github(30, "changes-requested")
+	w.round()
+	starts := w.workStarts(w.sync(SyncRequest{}))
+	if len(starts) != 1 {
+		t.Fatalf("starts %+v", starts)
+	}
+	w.sync(SyncRequest{Done: []DoneReport{{ID: starts[0].ID, OK: true}}})
+	if err := w.svc.Handoff(ctx, w.worker, claim, fence, "33333333-3333-4333-8333-333333333333", sha("2"), []string{".github/workflows/ci.yml"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.svc.Handoff(ctx, w.worker, claim, fence, "44444444-4444-4444-8444-444444444444", sha("2"), []string{".github/workflows/ci.yml"}); err == nil {
+		t.Fatal("a second hand-off while the first waits")
+	}
+	var kept string
+	var waiting bool
+	var comments int
+	w.one(`select handoff_sha, handoff_waiting from claims where id = $1::uuid`, []any{&kept, &waiting}, claim)
+	w.one(`select count(*) from outbox where kind = 'comment' and payload->>'repo' = $1 and (payload->>'issue')::int = 31`, []any{&comments}, w.repo)
+	if kept != sha("2") || !waiting || comments != 1 {
+		t.Fatalf("kept %q waiting %v, %d comments on the pull request", kept, waiting, comments)
+	}
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: starts[0].SessionID, Alive: false}}})
+	w.rec.sent = nil
+	w.round()
+	var why *string
+	w.one(`select fix_waiting from claims where id = $1::uuid`, []any{&why}, claim)
+	if why == nil || *why != "unpushed" {
+		t.Fatalf("the round is %v, want abandoned as unpushed", why)
+	}
+	notified := func() bool {
+		for _, n := range w.mine() {
+			if strings.HasPrefix(n.Incident, "worker-handoff-") && strings.Contains(n.Body, "open pull request") && n.Until.After(time.Now()) {
+				return true
+			}
+		}
+		return false
+	}
+	if !notified() {
+		t.Fatalf("no notice: %+v", w.mine())
+	}
+	// The maintainer pushes the commit, and a merge of the base lands on top of it: the head
+	// descends from the handed-off commit. Until then, a head that does not contain it waits.
+	w.pulls.heads[branch] = sha("3")
+	w.pulls.comparisons = map[string]github.Comparison{sha("2") + "..." + sha("3"): {Status: "diverged"}}
+	w.round()
+	w.one(`select handoff_waiting from claims where id = $1::uuid`, []any{&waiting}, claim)
+	if !waiting || !notified() {
+		t.Fatalf("a head without the commit ended the wait (waiting %v)", waiting)
+	}
+	w.pulls.heads[branch], w.pulls.pr.Head.SHA = sha("3"), sha("3")
+	w.pulls.comparisons[sha("2")+"..."+sha("3")] = github.Comparison{Status: "ahead", Total: 1}
+	w.rec.sent = nil
+	w.round()
+	var requested bool
+	w.one(`select changes_requested, handoff_waiting from claims where id = $1::uuid`, []any{&requested, &waiting}, claim)
+	if requested || waiting {
+		t.Fatalf("changes requested %v, waiting %v after the push", requested, waiting)
+	}
+	if notified() {
+		t.Fatal("the notice still fires after the push")
+	}
+	deliver()
+	if labelled() {
+		t.Fatal("changes-requested was not removed")
+	}
+	if _, ok := w.reviewStart(); !ok {
+		t.Fatal("no review of the pushed head")
+	}
+}
+
 // A fix round's session hands a workflow commit to a maintainer: the claim keeps it, the notice
 // fires while the pull request's branch is not at it, and the round ends abandoned as unpushed.
 // The maintainer's push of that commit is then taken as the round's push: it ends as pushed,

@@ -48,8 +48,8 @@ once and lasts until the pull request is open.
 **In a fix round.** A fix round's session (the claim is in review, with an open pull request)
 hands off the same way. The claim keeps the commit and records that it waits for a push; the
 pull request gets a comment, and Status and the claim's state do not change. The notice
-`worker-handoff-<repo>-<issue>` fires at once and lasts until the pull request's branch is at
-that commit. `coordinator handoff-push` pushes the commit to that branch, with the same checks,
+`worker-handoff-<repo>-<issue>` fires at once and lasts until the pull request's branch contains
+that commit (its head is the commit or descends from it, so a merge of the base on top does not keep it waiting). `coordinator handoff-push` pushes the commit to that branch, with the same checks,
 and opens no second pull request. When the round was judged before the push (its session ended,
 so it was abandoned as unpushed and `changes-requested` stayed), the push of the handed-off
 commit is taken as the round's own: the round ends as pushed, the coordinator removes

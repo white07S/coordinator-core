@@ -6,18 +6,26 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 ## Unreleased
 
 Upgrading: the database schema goes from 48 to 50 (`coordinator migrate`). Migration 0050 adds
-`claims.handoff_waiting` (to go back: `alter table claims drop column handoff_waiting;
-delete from schema_migrations where version = 50;`). Migration 0049 adds
-`issues.github_labels` (what GitHub shows, filled from `labels`) and `issues.labels_read_at`;
-`issues.labels` is now the labels the coordinator decides by. After the upgrade the poller reads
-the label history of each open issue once. The previous release does not start against schema 50
-(it refuses a newer schema). To go back, as the database's owner run
-`alter table issues drop column github_labels, drop column labels_read_at;
-delete from schema_migrations where version = 49;` (after the 0050 statement above) and start the previous release.
+`claims.handoff_waiting`. Migration 0049 adds `issues.github_labels` (what GitHub shows, filled
+from `labels`) and `issues.labels_read_at`; `issues.labels` is now the labels the coordinator
+decides by. After the upgrade the poller reads the label history of each open issue once. The
+previous release does not start against schema 50 (it refuses a newer schema). To go back, stop
+the coordinator and, as the database's owner, run this in one transaction, in this order, then
+start the previous release:
+
+```sql
+begin;
+alter table claims drop column handoff_waiting;
+delete from schema_migrations where version = 50;
+update issues set labels = github_labels;
+alter table issues drop column github_labels, drop column labels_read_at;
+delete from schema_migrations where version = 49;
+commit;
+```
 
 - handoff: a fix round's commit that changes `.github/workflows` is handed to a maintainer like a
   first round's: the claim keeps the commit, the pull request is told, the notice
-  `worker-handoff-<repo>-<issue>` fires until the branch is at that commit, and `coordinator
+  `worker-handoff-<repo>-<issue>` fires until the branch contains that commit, and `coordinator
   handoff-push` pushes it to the open pull request's branch. A maintainer's push of it ends a
   round that was abandoned as unpushed as pushed: `changes-requested` is removed and the review
   runs. See "In a fix round" in the hand-offs guide.
