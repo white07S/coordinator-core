@@ -152,6 +152,10 @@ func (h *Handler) apply(ctx context.Context, tx pgx.Tx, repo string, issue int, 
 	case "uphold", "drop", "spec", "review":
 		return h.review(ctx, tx, repo, issue, comment, cmd)
 	}
+	if !slices.Contains(issueCommands, cmd.Name) { // answered whatever the target is: a pull request is no mirrored issue
+		return fmt.Sprintf("`/%s`: not a command. The commands: /approve, /reject, /assign claude|codex, /release, /urgent, "+
+			"/split-ok, /dup-ok, /dup-of #n; on a reviewed pull request /uphold n, /drop n, /spec <text>, /review.", cmd.Name), nil
+	}
 	var node, status string
 	var open bool
 	var labels []string
@@ -346,8 +350,7 @@ func (h *Handler) apply(ctx context.Context, tx pgx.Tx, repo string, issue int, 
 		return "`/urgent`: labelled `urgent`: it goes first, may use the budget up to the urgent limit, and a routine " +
 			"session is paused for it if every place is taken." + note, outbox.Enqueue(ctx, tx, writes...)
 	}
-	return fmt.Sprintf("`/%s`: not a command. The commands: /approve, /reject, /assign claude|codex, /release, /urgent, "+
-		"/split-ok, /dup-ok, /dup-of #n; on a reviewed pull request /uphold n, /drop n, /spec <text>, /review.", cmd.Name), nil
+	return "", fmt.Errorf("issue command /%s has no handler", cmd.Name)
 }
 
 // review applies the owner's word on a pull request's independent review, written on the
