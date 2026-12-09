@@ -45,23 +45,12 @@ var ruleLine = regexp.MustCompile(`^─{10,}$`)
 // interrupt hints, whatever the key and case.
 var busyHint = regexp.MustCompile(`(?i)to (run in background|interrupt)`)
 
-// working says whether the footer line belongs to a running command or to the input box's status
-// area, not to a dialog: the line holds a busy hint, or the nearest rule above it closes the input
-// box (a rule, a prompt line, then that rule), so the footer is the status line below the box.
-func working(lines []string, footer int) bool {
-	if busyHint.MatchString(lines[footer]) {
-		return true
-	}
-	for i := footer - 1; i >= 0 && i >= footer-titleReach; i-- {
-		if ruleLine.MatchString(lines[i]) {
-			return i >= 2 && strings.HasPrefix(lines[i-1], "❯") && ruleLine.MatchString(lines[i-2])
-		}
-	}
-	return false
-}
-
 // Dialog says whether a captured pane shows a dialog, and its title (its first line, clipped);
 // "" when none. The runner never answers one: that stays the owner's.
+//
+// A key hint footer is not a dialog's when it carries a busy hint (a running command or tool), or
+// when the rule just above it closes the input box (a rule, a prompt line starting with "❯" and
+// any continuation lines, then that rule), which makes the footer the status line below the box.
 func Dialog(pane string) string {
 	var lines []string
 	for _, l := range strings.Split(pane, "\n") {
@@ -76,18 +65,30 @@ func Dialog(pane string) string {
 			break
 		}
 	}
-	if footer < 0 || working(lines, footer) {
+	if footer < 0 || busyHint.MatchString(lines[footer]) {
 		return ""
 	}
 	// The title: the first line after the rule just above the footer (within titleReach); with no
 	// rule there, the footer itself names it.
 	title := lines[footer]
+	rule := -1
 	for i := footer - 1; i >= 0 && i >= footer-titleReach; i-- {
 		if ruleLine.MatchString(lines[i]) {
-			if i+1 < footer {
-				title = lines[i+1]
-			}
+			rule = i
 			break
+		}
+	}
+	if rule >= 0 {
+		for j := rule - 1; j >= 0 && j >= rule-titleReach; j-- {
+			if ruleLine.MatchString(lines[j]) {
+				if strings.HasPrefix(lines[j+1], "❯") {
+					return ""
+				}
+				break
+			}
+		}
+		if rule+1 < footer {
+			title = lines[rule+1]
 		}
 	}
 	if r := []rune(title); len(r) > 120 {

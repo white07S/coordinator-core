@@ -21,21 +21,34 @@ func pane(t *testing.T, name string) string {
 	return string(b)
 }
 
-// Panes as Claude Code draws them (written for these tests): the folder trust dialog, the
-// autocompact announcement, an idle prompt, and a busy session whose tool output quotes a
-// dialog's footer higher up: only the first two are dialogs.
+// Panes laid out as Claude Code draws them (written for these tests, not captured from a live
+// session): the folder trust dialog, the autocompact announcement, an idle prompt, a busy session
+// whose tool output quotes a dialog's footer higher up, and a running command: only the first two
+// are dialogs.
 func TestDialog(t *testing.T) {
 	for _, c := range []struct{ pane, want string }{
 		{"trust.txt", "Accessing workspace:"},
 		{"autocompact.txt", "Autocompact now defaults to 400k tokens"},
 		{"idle.txt", ""},
 		{"busy.txt", ""},
-		{"running.txt", ""},
-		{"permission.txt", "Bash command"},
 	} {
 		if got := Dialog(pane(t, c.pane)); got != c.want {
 			t.Errorf("%s: %q, want %q", c.pane, got, c.want)
 		}
+	}
+	rule := strings.Repeat("─", 40) + "\n"
+	running := "● Bash(just test-all)\n  ⎿  Running… (3m 12s)\n     ctrl+b ctrl+b (twice) to run in background\n\n" +
+		"✻ Waiting… (192s · esc to interrupt)\n\n" + rule + "❯ \n" + rule + "  Sonnet 5.5 · acme-shop-12 · Esc to interrupt\n"
+	if got := Dialog(running); got != "" {
+		t.Errorf("a running command: %q", got)
+	}
+	permission := "● Bash(just test-all)\n\n" + rule + " Bash command\n\n   just test-all\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend\n"
+	if got := Dialog(permission); got != "Bash command" {
+		t.Errorf("a permission dialog: %q", got)
+	}
+	// A multi-line input box: the status line below it is no title.
+	if got := Dialog(rule + "❯ first line\ncontinuation\n" + rule + "Enter to confirm · acme-shop-12\n"); got != "" {
+		t.Errorf("status line under a multi-line input box: %q", got)
 	}
 	if got := Dialog("❯ 1. Yes\n  2. No\n\nEnter to select · Esc to go back\n"); got != "Enter to select · Esc to go back" {
 		t.Errorf("a dialog with no rule above: %q", got)
