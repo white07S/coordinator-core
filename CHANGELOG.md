@@ -23,6 +23,8 @@ delete from schema_migrations where version = 49;
 commit;
 ```
 
+- tests: a composed test follows the changes-requested label through a review restart for both
+  accounts: only the maintainer's label starts or cancels a round, the workers' account does neither.
 - review: the review-stage guide says where a review's build output goes: the folders the runner
   sets for both providers, not a folder the reviewer picks under the system's temporary directory.
 - handoff: a fix round's commit that changes `.github/workflows` is handed to a maintainer like a
