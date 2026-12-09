@@ -41,6 +41,25 @@ const titleReach = 12
 // ruleLine is the horizontal rule Claude Code draws above a dialog.
 var ruleLine = regexp.MustCompile(`^─{10,}$`)
 
+// busyHint marks the footer of a session that is running a command or tool: its background and
+// interrupt hints, whatever the key and case.
+var busyHint = regexp.MustCompile(`(?i)to (run in background|interrupt)`)
+
+// working says whether the footer line belongs to a running command or to the input box's status
+// area, not to a dialog: the line holds a busy hint, or the nearest rule above it closes the input
+// box (a rule, a prompt line, then that rule), so the footer is the status line below the box.
+func working(lines []string, footer int) bool {
+	if busyHint.MatchString(lines[footer]) {
+		return true
+	}
+	for i := footer - 1; i >= 0 && i >= footer-titleReach; i-- {
+		if ruleLine.MatchString(lines[i]) {
+			return i >= 2 && strings.HasPrefix(lines[i-1], "❯") && ruleLine.MatchString(lines[i-2])
+		}
+	}
+	return false
+}
+
 // Dialog says whether a captured pane shows a dialog, and its title (its first line, clipped);
 // "" when none. The runner never answers one: that stays the owner's.
 func Dialog(pane string) string {
@@ -57,7 +76,7 @@ func Dialog(pane string) string {
 			break
 		}
 	}
-	if footer < 0 {
+	if footer < 0 || working(lines, footer) {
 		return ""
 	}
 	// The title: the first line after the rule just above the footer (within titleReach); with no

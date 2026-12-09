@@ -30,6 +30,8 @@ func TestDialog(t *testing.T) {
 		{"autocompact.txt", "Autocompact now defaults to 400k tokens"},
 		{"idle.txt", ""},
 		{"busy.txt", ""},
+		{"running.txt", ""},
+		{"permission.txt", "Bash command"},
 	} {
 		if got := Dialog(pane(t, c.pane)); got != c.want {
 			t.Errorf("%s: %q, want %q", c.pane, got, c.want)
@@ -56,6 +58,12 @@ func TestDialog(t *testing.T) {
 	far := "──────────────\nGH_TOKEN=secret-from-output\n" + strings.Repeat("output line\n", 20) + "❯ 1. Yes\nEnter to confirm\n"
 	if got := Dialog(far); got != "Enter to confirm" {
 		t.Errorf("title from far above: %q", got)
+	}
+	// The status line below the input box is never a title, with or without a hint in it.
+	for _, st := range []string{"Sonnet 5.5 · acme-shop-12 · 63% weekly left", "Enter to confirm · acme-shop-12"} {
+		if got := Dialog("──────────────\n❯ \n──────────────\n  " + st + "\n"); got != "" {
+			t.Errorf("status line %q: %q", st, got)
+		}
 	}
 	if got := Dialog(""); got != "" {
 		t.Errorf("an empty pane: %q", got)

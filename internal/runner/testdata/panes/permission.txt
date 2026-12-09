@@ -1,0 +1,16 @@
+ Claude Code
+ ~/work/acme-shop
+
+● Bash(just test-all)
+
+────────────────────────────────────────────────────────────────────────
+ Bash command
+
+   just test-all
+   Run the whole test suite
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+
+ Esc to cancel · Tab to amend

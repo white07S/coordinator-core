@@ -312,7 +312,8 @@ and its session is ended. The work converges without you
 
 For `worker-paused-<provider>`, the runner's log says why: a token file, the login, a checkout
 Claude Code does not trust yet, or the tool itself. For a dialog, attach to the pane the notice
-names and answer it yourself.
+names and answer it yourself. A session busy running a command or tool is not at a dialog,
+and the notice ends once the pane no longer shows one.
 
 ### Prompts and failed starts
 

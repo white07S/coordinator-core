@@ -18,6 +18,9 @@ delete from schema_migrations where version = 49;` and start the previous releas
   `possible-duplicate`, `blocked`) count only as the owner and the coordinator left them; a
   `blocked` the workers' account took off while a blocker is open is put back. See "Whose labels
   count" in the picking-up-work guide.
+- runner: a session busy running a command or tool (its "to run in background" and "to interrupt"
+  hints, or the status line below the input box) is no longer reported as held at a dialog, and
+  the status line is never taken as a dialog's title.
 - commands: every command line is answered. A command with extra words (`/drop 2 because ...`)
   is answered with what was wrong and not carried out, an unknown command on a pull request is
   answered too, and a `/spec` (also `/SPEC`) takes the lines after it up to a blank line, a
