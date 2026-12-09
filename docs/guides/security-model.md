@@ -40,6 +40,11 @@ token is written only to the session's own files (mode 0600) or, for Codex, sent
 daemon's socket; it is never on a command line. A worker's comment is never a command, because
 commands count only from the owner's login.
 
+**Pushes to a public repository.** A worker's push there is checked on the machine first, for
+build output, oversized files and private text ([A refused
+push](handoffs-conflicts-checks.md#a-refused-push-to-a-public-repository)). It is a guard against
+mistakes, not against a session that skips its git hooks.
+
 **Agent tokens over MCP.** Every agent reaches `/mcp` with a bearer token made by `agenttoken`
 (printed once; only its SHA-256 hash is stored). The service listens on loopback only
 (`server.listen`), and every request is refused unless its Host is a loopback name with the

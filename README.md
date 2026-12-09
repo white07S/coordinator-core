@@ -277,6 +277,12 @@ A path may start with `~/`, the runner's home.
 | `build_host.known_hosts_file` | absolute path or `~/` | required with `build_host` | the host's key; the entry is for the address and port: `build.example.com ssh-ed25519 …` for port 22, `[build.example.com]:2222 ssh-ed25519 …` for any other | `"~/.config/coordinator/build-known-hosts"` |
 | `build_host.connect_timeout` | duration | `5s` | how long a connection may take | `"5s"` |
 | `build_host.max_duration` | duration | `15m` | how long a whole remote attempt may take | `"15m"` |
+| `push_check.max_file_bytes` | whole number | `5242880` (5 MiB) | a push to a public repository may add or change no larger file | `1048576` |
+| `push_check.build_output` | list of name patterns | `["target*/", "node_modules", "*.o", "*.rlib", "*.rmeta"]` | a push to a public repository may add no path with a part matching one; a pattern ending in `/` matches folders only; a list given replaces the default | `["target*/", "*.log"]` |
+| `push_check.deny_list_file` | absolute path or `~/` | the one `DENY_LIST_FILE` or git's `leakscan.denyList` names | private words a push to a public repository may not hold (format: `scripts/leakscan.py`) | `"~/.config/coordinator/deny-list"` |
+
+Workers' pushes to a public repository are checked on the runner's machine, which needs Python 3
+for it ([what is checked, and what to do on a refusal](docs/guides/handoffs-conflicts-checks.md#a-refused-push-to-a-public-repository)).
 
 ### Environment
 

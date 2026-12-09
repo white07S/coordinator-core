@@ -46,7 +46,11 @@ func Spec(body string, ownerComments []string) string {
 		}
 	}
 	for _, c := range ownerComments {
-		fmt.Fprintf(&b, "### The owner's later comment\n\n%s\n\n", strings.TrimSpace(c))
+		head := "The owner's later comment"
+		if ForReviewerOnly(c) {
+			head = "The owner's note to the reviewer (the author is not given it: no requirement of the work)"
+		}
+		fmt.Fprintf(&b, "### %s\n\n%s\n\n", head, strings.TrimSpace(c))
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -111,7 +115,8 @@ func Lists(ctx context.Context, tx pgx.Tx, repo string, pull int) (settled, open
 		       coalesce(answer, ''), coalesce(answer_reason, ''), coalesce(answer_evidence, ''),
 		       (select count(*) from review_amendment_deliveries d where d.repo = f.repo and d.pull = f.pull
 		          and d.session_id = f.answered_session_id and d.delivered_at <= f.answered_at),
-		       coalesce((select cardinality(amendments) from review_loops l where l.repo = f.repo and l.pull = f.pull), 0)
+		       (select count(*) from review_loops l cross join lateral unnest(l.amendments) a(body)
+		          where l.repo = f.repo and l.pull = f.pull and `+workersAmendments+`)
 		  from review_findings f where repo = $1 and pull = $2 and severity = 'blocking' order by n`, repo, pull)
 	if err != nil {
 		return "", "", err

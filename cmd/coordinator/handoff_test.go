@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/white07S/coordinator-core/internal/runner"
 )
 
 // fakeGit answers a maintainer's push as told, and records the commands.
@@ -66,12 +68,20 @@ func TestPushHandoff(t *testing.T) {
 // In a public repository the pull request names no agent.
 func TestPushHandoffInAPublicRepository(t *testing.T) {
 	f := &fakeGit{head: handed, files: ".github/workflows/ci.yml\n"}
-	h := handoff{repo: "o/r", issue: 37, agent: "claude-worker", branch: "37-x-f1-abc", sha: handed, title: "x", public: true}
+	var checked []runner.PushedRef
+	h := handoff{repo: "o/r", issue: 37, agent: "claude-worker", branch: "37-x-f1-abc", sha: handed, title: "x", public: true,
+		check: func(_ context.Context, _ string, refs []runner.PushedRef) error {
+			checked = refs
+			return nil
+		}}
 	if _, err := pushHandoff(context.Background(), f.run, "/home/x/r", h); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range f.calls {
 		if c[0] == "gh" {
+			if len(checked) != 1 || checked[0].LocalSHA != handed {
+				t.Fatalf("checked %v", checked)
+			}
 			if body := c[len(c)-1]; !strings.HasPrefix(body, "Closes #37\n\n## Summary\n") || strings.Contains(body, "claude-worker") ||
 				!strings.Contains(body, "## Why") || !strings.Contains(body, "## Breaking changes") || !strings.Contains(body, "## Changelog") ||
 				strings.Contains(body, "worker") || strings.Contains(body, "token") {
@@ -80,7 +90,22 @@ func TestPushHandoffInAPublicRepository(t *testing.T) {
 			return
 		}
 	}
-	t.Fatal("no pull request opened")
+	t.Fatalf("no pull request opened; checked %v", checked)
+}
+
+// A public repository's handed-off commit that fails the push check is not pushed.
+func TestPushHandoffFailsTheCheck(t *testing.T) {
+	f := &fakeGit{head: handed, files: ".github/workflows/ci.yml\n"}
+	h := handoff{repo: "o/r", issue: 37, branch: "b", sha: handed, public: true,
+		check: func(context.Context, string, []runner.PushedRef) error { return errors.New(`build output: "target/"`) }}
+	if _, err := pushHandoff(context.Background(), f.run, "/c", h); err == nil || !strings.Contains(err.Error(), "target/") {
+		t.Fatalf("%v", err)
+	}
+	for _, c := range f.calls {
+		if c[0] == "gh" || (len(c) > 3 && c[3] == "push") {
+			t.Fatalf("pushed or opened: %q", c)
+		}
+	}
 }
 
 // Nothing is pushed when the branch moved since the hand-off, or its change touches no workflow.

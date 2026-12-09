@@ -62,8 +62,40 @@ var specLine = regexp.MustCompile(`(?i)^/spec[ \t]+(\S.*?)[ \t]*$`)
 // are examples, never commands; anything else is conversation.
 func Parse(body string) []Command {
 	var out []Command
+	scan(lines(body), func(c Command, _, _ int) { out = append(out, c) })
+	return out
+}
+
+// WithoutReviewerNotes is body without its `/spec reviewer: ...` commands, which are not for the
+// worker.
+func WithoutReviewerNotes(body string) string {
+	all := lines(body)
+	drop := make([]bool, len(all))
+	found := false
+	scan(all, func(c Command, from, to int) {
+		if c.Name == "spec" && reviews.ForReviewerOnly(c.Arg) {
+			for i := from; i <= to; i++ {
+				drop[i], found = true, true
+			}
+		}
+	})
+	if !found {
+		return body
+	}
+	var kept []string
+	for i, l := range all {
+		if !drop[i] {
+			kept = append(kept, l)
+		}
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n"))
+}
+
+func lines(body string) []string { return strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") }
+
+// scan calls found for each command, with the first and last of the lines it takes.
+func scan(lines []string, found func(c Command, from, to int)) {
 	fenced := false
-	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
 	for i := 0; i < len(lines); i++ {
 		l := lines[i]
 		t := strings.TrimSpace(l)
@@ -75,7 +107,7 @@ func Parse(body string) []Command {
 			continue
 		}
 		if m := specLine.FindStringSubmatch(t); m != nil {
-			text := m[1]
+			text, from := m[1], i
 			for i+1 < len(lines) {
 				next := strings.TrimSpace(lines[i+1])
 				if next == "" || line.MatchString(next) || strings.HasPrefix(next, "```") ||
@@ -85,12 +117,11 @@ func Parse(body string) []Command {
 				text += "\n" + next
 				i++
 			}
-			out = append(out, Command{Name: "spec", Arg: text})
+			found(Command{Name: "spec", Arg: text}, from, i)
 		} else if m := line.FindStringSubmatch(t); m != nil {
-			out = append(out, Command{Name: strings.ToLower(m[1]), Arg: m[2]})
+			found(Command{Name: strings.ToLower(m[1]), Arg: m[2]}, i, i)
 		}
 	}
-	return out
 }
 
 // isCode: an indented line is an example, never a command.

@@ -184,7 +184,7 @@ func (c *Codex) Start(ctx context.Context, s Spec) (Handle, error) {
 			"mcp_servers.coordinator": map[string]any{"url": c.MCPURL,
 				"http_headers": map[string]string{"Authorization": "Bearer " + mcpToken}},
 			// The worker's GitHub token and git over HTTPS, for the thread's commands.
-			"shell_environment_policy.set": PublicEnv(WorkerEnv(gh), s.Payload.Public),
+			"shell_environment_policy.set": sessionEnv(gh, s),
 		},
 	}
 	if s.Payload.Model != "" {

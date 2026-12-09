@@ -51,6 +51,16 @@ type Runner struct {
 	// BuildHost is the optional machine that builds and tests for the sessions (DESIGN, "Build
 	// host"); absent, the feature is off. Defaults are filled in when the file is loaded.
 	BuildHost *BuildHost `json:"build_host"`
+	// PushCheck is what a worker's push to a public repository is checked for; absent, the
+	// defaults.
+	PushCheck PushCheck `json:"push_check"`
+}
+
+// PushCheck is the check of a push to a public repository (a zero field takes its default).
+type PushCheck struct {
+	MaxFileBytes int64    `json:"max_file_bytes"` // default 5 MiB
+	BuildOutput  []string `json:"build_output"`   // name patterns; "name/" folders only
+	DenyListFile string   `json:"deny_list_file"` // empty: the one git's leakscan.denyList names
 }
 
 // BuildHost describes the build host the runner connects to over SSH.
@@ -188,6 +198,21 @@ func LoadRunner(path string) (Runner, error) {
 		expand(&r.Codex.MCPTokenFile)
 	}
 	var errs []error
+	if r.PushCheck.MaxFileBytes < 0 {
+		errs = append(errs, errors.New("push_check.max_file_bytes must not be negative"))
+	}
+	for _, p := range r.PushCheck.BuildOutput {
+		name := strings.TrimSuffix(p, "/")
+		if _, err := filepath.Match(name, ""); err != nil || name == "" || strings.Contains(name, "/") {
+			errs = append(errs, fmt.Errorf("push_check.build_output %q: a pattern for one file or folder name", p))
+		}
+	}
+	if f := &r.PushCheck.DenyListFile; *f != "" {
+		expand(f)
+		if !filepath.IsAbs(*f) {
+			errs = append(errs, fmt.Errorf("push_check.deny_list_file %q: an absolute path or starting with ~/", *f))
+		}
+	}
 	if r.BuildHost != nil {
 		errs = append(errs, checkBuildHost(r.BuildHost, expand)...)
 	}

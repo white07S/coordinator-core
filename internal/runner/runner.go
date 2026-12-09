@@ -35,6 +35,8 @@ type Spec struct {
 	SessionID string
 	Payload   dispatch.Payload
 	Worktree  string // absolute path
+	// Hooks is the git hooks folder of a session in a public repository (its pushes are checked).
+	Hooks string
 }
 
 // Handle is what a tool keeps to find its session again (a tmux name, a thread id).
@@ -123,6 +125,11 @@ type Runner struct {
 	// code and output; nil: exec, within ReproTimeout (default 15 minutes).
 	Reproduce    func(ctx context.Context, dir string, env, args []string) (int, string, error)
 	ReproTimeout time.Duration
+
+	// Self is this program, for the pre-push hook of sessions in public repositories, which
+	// checks their pushes for what PushCheck says.
+	Self      string
+	PushCheck PushCheck
 
 	// Proposer drafts the splits of size L issues; nil: this runner drafts none (each job
 	// is answered so).
@@ -402,7 +409,14 @@ func (r *Runner) do(ctx context.Context, a dispatch.Action) dispatch.DoneReport 
 		if err != nil {
 			return fail(retry, err)
 		}
-		h, err := tool.Start(ctx, Spec{SessionID: a.SessionID, Payload: a.Payload, Worktree: wt})
+		spec := Spec{SessionID: a.SessionID, Payload: a.Payload, Worktree: wt}
+		if a.Payload.Public != nil && a.Payload.Review == nil {
+			// Without its check a session in a public repository does not start.
+			if spec.Hooks, err = installPushHooks(r.StateDir, r.Self, r.PushCheck); err != nil {
+				return fail(true, fmt.Errorf("the pre-push check: %w", err))
+			}
+		}
+		h, err := tool.Start(ctx, spec)
 		if err != nil {
 			return fail(false, err)
 		}

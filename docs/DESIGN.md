@@ -1623,6 +1623,12 @@ watches, ends and cleans up what runs.
   undo the environment and use the owner's SSH key, `gh` login or the runner's own tokens. A real
   boundary is a Unix user of the workers' own with only the worker token, its own checkouts and
   logins; that is a change of the deployment.
+- **The push check** (public repositories; `internal/runner/pushcheck.go`): either tool's
+  session gets `core.hooksPath` in its environment, a folder the runner writes under its state
+  folder. Its hooks hand on to the repository's own; `pre-push` first runs `coordinator
+  runner-hook pre-push`, which refuses by what the commits being pushed hold (`git log` against
+  the remote's refs, merges by their remerge diff; `scripts/leakscan.py`, built into the
+  program). A convention like the rest of the environment: `--no-verify` skips it.
 - **The runner's start** (Codex): a thread on the owner's app-server daemon, over
   its Unix socket (JSON-RPC over WebSocket, `github.com/coder/websocket`): `thread/start` in the
   worktree on the chosen model, with no approvals, and per-thread `config` that replaces the

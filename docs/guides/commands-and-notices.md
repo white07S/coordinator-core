@@ -52,7 +52,7 @@ claim. See [The review stage](review-stage.md).
 |---|---|---|
 | `/uphold <n>` | Blocking finding F*n* is upheld. Final for this pull request, over any earlier decision. | no blocking finding F*n*; it is already fixed or dropped |
 | `/drop <n>` | Blocking finding F*n* is dropped and never raised again. Final. | as `/uphold` |
-| `/spec <text>` | Amends the issue's SPEC for this pull request: every later review reads it. Findings that waited for you are open again, for the worker to fix or dispute anew. | no text on the line |
+| `/spec <text>` | Amends the issue's SPEC for this pull request: every later review reads it. Findings that waited for you are open again, for the worker to fix or dispute anew. A text starting `reviewer:` is a [note to the reviewer alone](disagreements-and-loops.md#your-commands). | no text on the line |
 | `/review` | A stopped review loop gets one more round. The current head, or a newer one, is reviewed. If a fix is owed (a finding the worker has not answered, or one upheld since), the worker is asked for it first (`changes-requested`) and the review follows the end of that fix round, pushed or not. | the loop is not stopped |
 
 Extra words after `/uphold`, `/drop` or `/review` refuse the command: the reply says "not done" and

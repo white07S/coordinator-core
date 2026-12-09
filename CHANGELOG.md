@@ -5,6 +5,12 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- runner: a worker's push to a public repository is checked on the machine before it leaves it, as
+  is `handoff-push`: added build output, files over 5 MiB and anything the leak scan refuses are
+  refused by name. The runner's machine needs Python 3 for it. Options: `push_check` in the
+  runner's file.
+- review: `/spec reviewer: <text>` is a note to the reviewer alone; workers are not given it, and
+  their prompts say that lines addressed to the reviewer are not for them.
 - config: the runner's file takes an optional `build_host` section (the account and address, the
   port, which defaults to 22, two identity files, the known-hosts file, and two time limits). It is
   checked when the runner starts and refused with its reason when invalid; absent, nothing changes.

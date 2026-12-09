@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -155,7 +156,7 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Handle, error) {
 		if err != nil {
 			return nil, fmt.Errorf("the worker's MCP token: %w", err)
 		}
-		settings["env"] = PublicEnv(WorkerEnv(gh), s.Payload.Public)
+		settings["env"] = sessionEnv(gh, s)
 		if s.Payload.Public != nil {
 			// Nothing of the tool in a public repository's commits and pull requests: no
 			// co-author line, no generated-with line, no session link.
@@ -426,6 +427,18 @@ func WorkerEnv(githubToken string) map[string]string {
 		"GIT_CONFIG_KEY_2":   "credential.https://github.com.helper",
 		"GIT_CONFIG_VALUE_2": "!gh auth git-credential",
 	}
+}
+
+// sessionEnv is a worker session's environment, whatever its provider: WorkerEnv, the public
+// identity, and the hooks that check its pushes.
+func sessionEnv(githubToken string, s Spec) map[string]string {
+	env := PublicEnv(WorkerEnv(githubToken), s.Payload.Public)
+	if s.Hooks != "" {
+		n, _ := strconv.Atoi(env["GIT_CONFIG_COUNT"])
+		env["GIT_CONFIG_KEY_"+strconv.Itoa(n)], env["GIT_CONFIG_VALUE_"+strconv.Itoa(n)] = "core.hooksPath", s.Hooks
+		env["GIT_CONFIG_COUNT"] = strconv.Itoa(n + 1)
+	}
+	return env
 }
 
 // PublicEnv is env with, in a public repository, its commits made as the public identity (author

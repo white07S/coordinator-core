@@ -1386,3 +1386,55 @@ func TestFixRoundHandoffPushedByMaintainer(t *testing.T) {
 		t.Fatal("no review of the pushed head")
 	}
 }
+
+// A note to the reviewer reaches the reviewer's SPEC and nothing a worker is given.
+func TestReviewerNotesStayFromTheWorker(t *testing.T) {
+	w, _ := reviewWorld(t)
+	ctx := context.Background()
+	const note = "reviewer: build output goes to the review folder."
+	if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		for _, text := range []string{note, "Grids are in scope."} {
+			if _, err := reviews.Owner(ctx, tx, w.repo, 31, "spec", text, ""); err != nil {
+				return err
+			}
+		}
+		got, err := reviews.Amendments(ctx, tx, w.repo, 31)
+		if err == nil && (len(got) != 1 || got[0].Text != "Grids are in scope.") {
+			t.Errorf("the worker's amendments: %+v", got)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Deliveries are recorded under the amendment's own number: the second, past the note.
+	var sid string
+	w.one(`insert into sessions (agent, provider, started_by, state, last_seen_at)
+		values ($1, 'claude', 'dispatcher', 'running', now()) returning id::text`, []any{&sid}, w.worker)
+	if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		return reviews.RecordAmendmentDelivery(ctx, tx, w.repo, 31, sid, 1, "prompt")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	w.one(`select n from review_amendment_deliveries where session_id = $1::uuid`, []any{&n}, sid)
+	if n != 2 {
+		t.Fatalf("delivered amendment %d", n)
+	}
+	spec := reviews.Spec("", []string{note, "Grids are in scope."})
+	if !strings.Contains(spec, "note to the reviewer (the author is not given it") || !strings.Contains(spec, note) {
+		t.Fatalf("the reviewer's SPEC: %s", spec)
+	}
+	login := w.svc.Board.Login
+	d := &Dispatcher{Claims: w.svc}
+	feedback := d.ownersOnly([]github.Feedback{{Author: login, Body: "/spec " + note}, {Author: login, Body: "Rename it."}})
+	if len(feedback) != 1 || feedback[0].Body != "Rename it." {
+		t.Fatalf("feedback: %+v", feedback)
+	}
+	p := Payload{Repo: "acme/shop", Issue: 1, Public: &Identity{Name: "acme", Email: "user@example.com"}}
+	for _, prompt := range []string{Prompt(p, Rules{}, "s"), FixPrompt(p, Rules{}, 2, feedback, ""),
+		ChecksPrompt(p, Rules{}, 2, nil), ConflictPrompt(p, Rules{}, 2)} {
+		if !strings.Contains(prompt, "A note addressed to the reviewer") || strings.Contains(prompt, "review folder") {
+			t.Fatalf("a worker's prompt: %s", prompt)
+		}
+	}
+}

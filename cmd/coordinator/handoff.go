@@ -17,8 +17,9 @@ import (
 // handoff is a claim waiting for a maintainer's push.
 type handoff struct {
 	repo, agent, branch, sha, title string
-	issue, pull                     int  // pull: the open pull request a fix round's commit goes to; 0 for a first round's
-	public                          bool // a public repository: no agent's name in the pull request
+	issue, pull                     int                                                                       // pull: the open pull request a fix round's commit goes to; 0 for a first round's
+	public                          bool                                                                      // a public repository: checked before the push; no agent's name in the pull request
+	check                           func(ctx context.Context, checkout string, refs []runner.PushedRef) error // public only
 }
 
 // handoffPush pushes a worker's handed-off branch as the owner and opens its pull request (a fix round's commit goes to the open one):
@@ -60,6 +61,9 @@ func handoffPush(ctx context.Context, path, runnerPath, repo, issue string) erro
 	}
 	if err != nil {
 		return err
+	}
+	h.check = func(ctx context.Context, checkout string, refs []runner.PushedRef) error {
+		return runner.PushCheck(rc.PushCheck).Check(ctx, checkout, "origin", refs)
 	}
 	url, err := pushHandoff(ctx, runner.Exec, checkout, h)
 	if err == nil {
@@ -105,6 +109,12 @@ func pushHandoff(ctx context.Context, run runner.Run, checkout string, h handoff
 	commits, err := git("log", "--format=- %s", base+".."+h.sha)
 	if err != nil {
 		return "", err
+	}
+	if h.public {
+		ref := "refs/heads/" + h.branch
+		if err := h.check(ctx, checkout, []runner.PushedRef{{LocalRef: ref, LocalSHA: h.sha, RemoteRef: ref}}); err != nil {
+			return "", fmt.Errorf("handoff-push: not pushed, %s#%d would publish:\n%w", h.repo, h.issue, err)
+		}
 	}
 	if _, err := git("push", "origin", h.sha+":refs/heads/"+h.branch); err != nil {
 		return "", err

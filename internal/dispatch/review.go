@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/white07S/coordinator-core/internal/commands"
 	"github.com/white07S/coordinator-core/internal/github"
 	"github.com/white07S/coordinator-core/internal/outbox"
 	"github.com/white07S/coordinator-core/internal/reviews"
@@ -236,7 +237,10 @@ func (d *Dispatcher) ownersOnly(all []github.Feedback) []github.Feedback {
 	var out []github.Feedback
 	for _, f := range all {
 		if owner != "" && strings.EqualFold(f.Author, owner) {
-			out = append(out, f)
+			// Without the notes to the reviewer; a comment that was only such notes is left out.
+			if f.Body = commands.WithoutReviewerNotes(f.Body); f.Body != "" || f.State != "" {
+				out = append(out, f)
+			}
 		}
 	}
 	return out

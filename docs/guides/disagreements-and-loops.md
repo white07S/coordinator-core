@@ -123,8 +123,16 @@ When the loop stops:
 |---|---|
 | `/uphold 3` | F3 stands until it is fixed. Final for this pull request. |
 | `/drop 3` | F3 is dropped and never raised again. Final, also over an earlier `upheld`. |
+| `/spec reviewer: <text>` | A note to the reviewer alone (see below). |
 | `/spec <text>` | Amends the issue for this pull request: every later SPEC, for the reviewer and the arbiter, carries the text, wherever you wrote it. Findings waiting for you are open again with their dispute ended: the worker fixes them, or disputes them against the amended spec. |
 | `/review` | On a stopped loop: lifts the stop, removes `review:stuck` and allows one more round. The round reviews the current head, or a newer one if pushed, once its checks are green; it never waits for a new commit. If a fix is owed (an open blocking finding the worker has not answered, or one upheld since its answer), the worker is asked for it first and the round follows the end of that fix round, pushed or not (a fix round that never started [keeps the request](operations.md#prompts-and-failed-starts)). On a loop with a waiting review, refreshes that round on the current head without increasing the round budget. |
+
+An amendment that starts with `reviewer:` (`/spec reviewer: build output goes to the review
+folder`) is a note to the reviewer alone. The reviewer and the arbiter get it, marked as no
+requirement of the work. No worker is given it: not in a prompt, not on a heartbeat, and the
+command is cut from the review comments a fix session reads. It reopens no finding. A worker can
+still read the conversation on GitHub, so every worker's prompt also says that lines addressed to
+the reviewer are not for it. Like any `/spec`, the note ends at a blank line.
 
 An amendment recorded while the fix session runs reaches its next heartbeat. Amendments
 recorded before a restart are included in that restart's prompt. Heartbeats repeat all amendments

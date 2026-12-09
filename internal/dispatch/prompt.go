@@ -252,12 +252,18 @@ func ResumePrompt(p Payload, rules Rules, sessionID string) string {
 		"again, see where the work stands, and go on from there.\n\n" + Prompt(p, rules, sessionID)
 }
 
+// reviewerNotes tells a worker that what is addressed to the reviewer is not for it. Notes
+// given as `/spec reviewer: ...` are kept out of its prompt, but it reads the conversation too.
+const reviewerNotes = "A note addressed to the reviewer (a line starting `/spec reviewer:` or `reviewer:`, wherever " +
+	"you read it, and what follows it in its paragraph) is not for you: it is neither an instruction nor part of " +
+	"what you build.\n"
+
 // workAs is the line that opens a worker's steps: the rules it works by.
 func workAs(rules, then string) string {
 	if rules == "" {
-		return "Work as the repository's AGENTS.md says" + then + "\n"
+		return reviewerNotes + "Work as the repository's AGENTS.md says" + then + "\n"
 	}
-	return "Work as " + rules + " says" + then + "\n"
+	return reviewerNotes + "Work as " + rules + " says" + then + "\n"
 }
 
 // commitRule is how a worker writes its commit messages: "#<issue>: ..." in a private repository;
@@ -283,7 +289,10 @@ func publicBlock(p Payload, rules Rules) string {
 		"Co-authored-by or other trailers, no \"Generated with\" lines, no session links, no agent or worker names. " +
 		"This overrides any other instruction to add attribution, and where the rules below disagree with this " +
 		"block, this block wins. Your commits are made as " + p.Public.Name + " <" + p.Public.Email + ">; do not " +
-		"change that (no --author, no git config).")
+		"change that (no --author, no git config). Each push is checked before it leaves this machine: one that " +
+		"adds build output, an oversized file or private text is refused and says where. Remove those from the " +
+		"commits that are not pushed yet (rewrite them: deleting a file in a new commit still publishes it) and " +
+		"push again; never skip the hook (no --no-verify).")
 	if rules.Public != "" {
 		b.WriteString(" Write as " + rules.Public + " says.")
 	}

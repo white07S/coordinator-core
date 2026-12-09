@@ -467,7 +467,7 @@ func runRunner(path string) error {
 	}
 	r := &runner.Runner{Proposer: proposer, URL: cfg.URL, Token: readFile(cfg.TokenFile), Tools: tools, Worktrees: cfg.Worktrees,
 		Checkouts: cfg.Checkouts, StateDir: cfg.StateDir, Git: runner.Exec, Interval: cfg.Interval.Duration,
-		Log: logger}
+		Self: self, PushCheck: runner.PushCheck(cfg.PushCheck), Log: logger}
 	if cfg.GitHubTokenFile != "" {
 		gh := &http.Client{Timeout: 30 * time.Second}
 		r.WorkerTokenExpiry = func(ctx context.Context) (time.Time, error) {
@@ -482,8 +482,12 @@ func runRunner(path string) error {
 	return err
 }
 
-// runnerHook is a worker's hook (Claude Code's SessionEnd): it records why the session ended.
+// runnerHook is a worker's hook: Claude Code's SessionEnd records why the session ended; git's
+// pre-push checks what a push to a public repository would publish.
 func runnerHook(event, stateDir string) error {
+	if event == "pre-push" {
+		return runner.PrePushHook(context.Background(), stateDir, ".", os.Getenv("PUSH_REMOTE"), os.Stdin)
+	}
 	if event != "session-end" {
 		return fmt.Errorf("runner-hook: unknown event %q", event)
 	}

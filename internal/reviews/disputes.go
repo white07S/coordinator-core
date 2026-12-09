@@ -424,6 +424,10 @@ func Owner(ctx context.Context, tx pgx.Tx, repo string, pull int, command, arg, 
 				return "", err
 			}
 		}
+		if ForReviewerOnly(arg) {
+			// The worker never reads it, so nothing goes back to the worker.
+			return "`/spec reviewer:`: noted for the reviewer; every later review of this pull request reads it, the worker is not given it.", nil
+		}
 		// The findings waiting for it are open again, their dispute ended: the worker fixes them
 		// (or disputes them anew, against the amended SPEC), and its new head is reviewed.
 		tag, err := tx.Exec(ctx, `update review_findings set state = 'open', answer = null, answer_reason = null,

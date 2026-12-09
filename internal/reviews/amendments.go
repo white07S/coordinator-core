@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,13 +17,25 @@ type Amendment struct {
 	URL  string `json:"url"`
 }
 
-// Amendments reads the same text used by reviewers, with its source. Old amendments without
-// source metadata link to the pull request's conversation.
+// reviewerOnly marks an amendment for the reviewer alone (`/spec reviewer: ...`).
+var reviewerOnly = regexp.MustCompile(`(?i)^\s*reviewer\s*:`)
+
+// ForReviewerOnly says whether an amendment's text is a note to the reviewer, which no worker is
+// given.
+func ForReviewerOnly(text string) bool { return reviewerOnly.MatchString(text) }
+
+// workersAmendments is the SQL condition, on an amendment's text a.body, of ForReviewerOnly's
+// opposite: what workers are given and what their deliveries count.
+const workersAmendments = `a.body !~* '^\s*reviewer\s*:'`
+
+// Amendments are those a worker is given: the reviewers' text, with its source, but for the notes
+// to the reviewer alone. Old amendments without source metadata link to the pull request's
+// conversation.
 func Amendments(ctx context.Context, tx pgx.Tx, repo string, pull int) ([]Amendment, error) {
 	rows, err := tx.Query(ctx, `select a.body, coalesce(s.url, $3)
 		from review_loops l cross join lateral unnest(l.amendments) with ordinality a(body, n)
 		left join review_amendment_sources s on s.repo = l.repo and s.pull = l.pull and s.n = a.n
-		where l.repo = $1 and l.pull = $2 order by a.n`, repo, pull,
+		where l.repo = $1 and l.pull = $2 and `+workersAmendments+` order by a.n`, repo, pull,
 		fmt.Sprintf("https://github.com/%s/pull/%d", repo, pull))
 	if err != nil {
 		return nil, err
@@ -35,7 +48,9 @@ func Amendments(ctx context.Context, tx pgx.Tx, repo string, pull int) ([]Amendm
 // issued. Heartbeats replay all amendments so a lost response never consumes an update.
 func RecordAmendmentDelivery(ctx context.Context, tx pgx.Tx, repo string, pull int, session string, count int, via string) error {
 	_, err := tx.Exec(ctx, `insert into review_amendment_deliveries (repo, pull, n, session_id, via)
-		select $1, $2, n, $3::uuid, $5 from generate_series(1, $4::int) n
+		select $1, $2, a.n, $3::uuid, $5
+		from review_loops l cross join lateral unnest(l.amendments) with ordinality a(body, n)
+		where l.repo = $1 and l.pull = $2 and `+workersAmendments+` order by a.n limit $4
 		on conflict (repo, pull, n, session_id) do nothing`, repo, pull, session, count, via)
 	return err
 }

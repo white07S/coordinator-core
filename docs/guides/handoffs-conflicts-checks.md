@@ -91,6 +91,33 @@ claim as they end a working one (it has no pull request to close).
 **Not covered:** a fix, conflict or checks round whose commit touches `.github/workflows/`. Its
 push fails, and the round is abandoned like any other that does not push.
 
+## A refused push to a public repository
+
+A branch of a public repository is public as soon as it is pushed, so the push is checked before
+it leaves the runner's machine. In a session for a public repository the runner puts git hooks in
+front of the repository's own (through `core.hooksPath`, set in the session's environment; the
+repository's hooks still run). The `pre-push` hook looks at the commits the remote does not have
+yet, one by one, never at the working tree, and refuses the push when they hold:
+
+- an added path with a part matching `push_check.build_output` (by default `target*` folders,
+  `node_modules`, `*.o`, `*.rlib`, `*.rmeta`);
+- an added or changed file over `push_check.max_file_bytes` (by default 5 MiB);
+- anything `scripts/leakscan.py` refuses: a word of the deny-list in a file, a path, a branch or
+  tag name or a commit message, a tool or session trailer, a tool as author.
+
+It also refuses when it cannot decide (no Python 3, a named deny-list that is missing, a merge of
+more than two commits). The refusal names the paths or commits, never the private text. The same
+check runs before `coordinator handoff-push` pushes a handed-off commit.
+
+**What to do.** The worker is told to remove the named files from the commits that are not pushed
+yet and push again. Rewriting those commits is needed: deleting a file in a new commit still
+publishes it. Nothing already pushed is touched. If the check is wrong for your repository (a
+real folder named `targets/`, a large asset), change `push_check` in the runner's file; it takes
+effect at the next session the runner starts.
+
+The check catches mistakes. A session that runs `git push --no-verify` or changes its own
+environment skips it, so keep your CI's leak check as well.
+
 ## Changes requested
 
 A claim in review whose issue carries the label `changes-requested` gets the same worker agent

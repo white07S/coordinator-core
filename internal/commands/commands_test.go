@@ -517,3 +517,17 @@ func TestSplitOkWithoutProposal(t *testing.T) {
 		t.Fatalf("%s", got)
 	}
 }
+
+// A note to the reviewer is cut from what a worker is given; the rest of the comment stays.
+func TestWithoutReviewerNotes(t *testing.T) {
+	for body, want := range map[string]string{
+		"Please rename it.\n\n/spec reviewer: build output goes\nto the review folder.\n\nThanks": "Please rename it.\n\n\nThanks",
+		"/spec Reviewer : only a note":               "",
+		"/spec Tests may use floats.\n/review":       "/spec Tests may use floats.\n/review",
+		"```\n/spec reviewer: an example, kept\n```": "```\n/spec reviewer: an example, kept\n```",
+	} {
+		if got := WithoutReviewerNotes(body); got != want {
+			t.Fatalf("%q: %q, want %q", body, got, want)
+		}
+	}
+}

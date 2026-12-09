@@ -6,6 +6,9 @@
                                        its message, author and committer
     leakscan.py text <file>            a pull request's title and body, or any text
     leakscan.py code <file>            the deny-list only (code may name its own agents)
+    leakscan.py push <list>            what a push would make public (the runner's pre-push hook):
+                                       NUL-separated records "commit <sha>" (as in `commits`),
+                                       "name <path or ref>" and "object <sha> <label>" (as in `code`)
 
 Always refused: trailers that credit or link a tool or a session (Co-Authored-By, *-Session,
 Signed-off-by, Agent, Generated-by, in the message's trailer block), the names of automated
@@ -150,9 +153,45 @@ def commit_range(base, head):
     return git("rev-list", head).split()
 
 
+def check_commit(sha, entries):
+    msg = git("log", "-1", "--format=%B", sha)
+    ids = git("log", "-1", "--format=%an <%ae>%n%cn <%ce>", sha).splitlines()
+    found = check_message(msg, entries) + check_ident("author", ids[0], entries) + check_ident("committer", ids[1], entries)
+    return [f"{sha[:12]}: {p}" for p in found]
+
+
+def check_push(records, entries):
+    """Findings for the records of `push`. One `git cat-file` reads every object."""
+    problems, fields = [], records.split("\0")[:-1]
+    reader = subprocess.Popen(["git", "--no-replace-objects", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    i = 0
+    while i < len(fields):
+        kind, value = fields[i], fields[i + 1]
+        i += 2
+        if kind == "commit":
+            problems += check_commit(value, entries)
+        elif kind == "name":
+            problems += [f"{value!r}: {p} in its name" for p in denied(value, entries)]
+        elif kind == "object":
+            label = fields[i]
+            i += 1
+            reader.stdin.write(value.encode() + b"\n")
+            reader.stdin.flush()
+            head = reader.stdout.readline().split()
+            if len(head) != 3:
+                raise ScanError(f"git cat-file: no object {value[:12]}")
+            body = reader.stdout.read(int(head[2]) + 1)[:-1]
+            problems += [f"{label!r}: {p}" for p in denied(body.decode(errors="replace"), entries)]
+        else:
+            raise ScanError("an unknown record")
+    reader.stdin.close()
+    reader.wait()
+    return list(dict.fromkeys(problems))
+
+
 def main():
-    if len(sys.argv) < 3 or sys.argv[1] not in ("commit-msg", "commits", "text", "code") or (sys.argv[1] == "commits" and len(sys.argv) < 4):
-        print("\n".join(__doc__.strip().splitlines()[2:6]), file=sys.stderr)
+    if len(sys.argv) < 3 or sys.argv[1] not in ("commit-msg", "commits", "text", "code", "push") or (sys.argv[1] == "commits" and len(sys.argv) < 4):
+        print("\n".join((__doc__ or "").strip().splitlines()[2:9]), file=sys.stderr)
         return 2
     try:
         entries = deny_list()
@@ -170,10 +209,10 @@ def main():
         elif sys.argv[1] == "commits":
             base, head = sys.argv[2], sys.argv[3]
             for sha in commit_range(base, head):
-                msg = git("log", "-1", "--format=%B", sha)
-                ids = git("log", "-1", "--format=%an <%ae>%n%cn <%ce>", sha).splitlines()
-                found = check_message(msg, entries) + check_ident("author", ids[0], entries) + check_ident("committer", ids[1], entries)
-                problems += [f"{sha[:12]}: {p}" for p in found]
+                problems += check_commit(sha, entries)
+        elif sys.argv[1] == "push":
+            with open(sys.argv[2], encoding="utf-8", errors="replace", newline="") as f:
+                problems = check_push(f.read(), entries)
         else:
             with open(sys.argv[2], encoding="utf-8", errors="replace") as f:
                 text = f.read()

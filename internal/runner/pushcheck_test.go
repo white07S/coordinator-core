@@ -1,0 +1,207 @@
+package runner
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/white07S/coordinator-core/internal/dispatch"
+)
+
+// pushRepo is a clone with its remote: what is committed in it is pushed to a bare repository.
+type pushRepo struct {
+	t    *testing.T
+	dir  string
+	deny string // the deny-list file
+}
+
+func newPushRepo(t *testing.T) *pushRepo {
+	t.Helper()
+	root := t.TempDir()
+	p := &pushRepo{t: t, dir: filepath.Join(root, "work"), deny: filepath.Join(root, "deny")}
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
+		t.Setenv(k, "acme")
+	}
+	for _, k := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
+		t.Setenv(k, "user@example.com")
+	}
+	if err := os.WriteFile(p.deny, []byte("secret-word\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	remote := filepath.Join(root, "remote.git")
+	for _, args := range [][]string{{"init", "-q", "--bare", "-b", "main", remote}, {"clone", "-q", remote, p.dir}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s", args, out)
+		}
+	}
+	p.commit("start", "README.md", "hello\n")
+	p.git("push", "-q", "origin", "HEAD:main")
+	p.git("checkout", "-q", "-b", "work")
+	return p
+}
+
+func (p *pushRepo) git(args ...string) string {
+	p.t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", p.dir}, args...)...).CombinedOutput()
+	if err != nil {
+		p.t.Fatalf("git %v: %s", args, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (p *pushRepo) write(name, text string) {
+	p.t.Helper()
+	full := filepath.Join(p.dir, name)
+	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+		p.t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(text), 0o600); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+func (p *pushRepo) commit(message, name, text string) {
+	p.t.Helper()
+	p.write(name, text)
+	p.git("add", "-f", name)
+	p.git("commit", "-q", "-m", message)
+}
+
+func (p *pushRepo) check(c PushCheck) string {
+	p.t.Helper()
+	c.DenyListFile = p.deny
+	head := p.git("rev-parse", "HEAD")
+	err := c.Check(context.Background(), p.dir, "origin", []PushedRef{{LocalRef: "refs/heads/work", LocalSHA: head,
+		RemoteRef: "refs/heads/work", RemoteSHA: strings.Repeat("0", 40)}})
+	if err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+func TestPushCheckRefuses(t *testing.T) {
+	for name, c := range map[string]struct {
+		make func(p *pushRepo)
+		want []string
+	}{
+		"build folder": {func(p *pushRepo) {
+			p.write("sub/target-x/a", "1")
+			p.write("sub/target-x/b", "2")
+			p.git("add", "-f", "sub")
+			p.git("commit", "-q", "-m", "work: build")
+		}, []string{`build output: "sub/target-x/" (2 files)`}},
+		"node_modules":   {func(p *pushRepo) { p.commit("work: x", "web/node_modules/m/i.js", "x") }, []string{`"web/node_modules/"`}},
+		"objects":        {func(p *pushRepo) { p.commit("work: x", "a/b.rlib", "x") }, []string{`"a/b.rlib"`}},
+		"a large file":   {func(p *pushRepo) { p.commit("work: x", "big.bin", strings.Repeat("x", 101)) }, []string{`size limit of 100 bytes: "big.bin"`}},
+		"private text":   {func(p *pushRepo) { p.commit("work: x", "notes.md", "the Secret-Word\n") }, []string{`'notes.md': deny-list entry 1`}},
+		"a private name": {func(p *pushRepo) { p.commit("work: x", "secret-word.md", "x") }, []string{`'secret-word.md': deny-list entry 1 in its name`}},
+		"a message":      {func(p *pushRepo) { p.commit("work: secret-word", "x", "x") }, []string{"deny-list entry 1"}},
+		"a trailer":      {func(p *pushRepo) { p.commit("work: x\n\nCo-Authored-By: a <a@example.com>", "x", "x") }, []string{"trailer is not allowed"}},
+		"added then removed": {func(p *pushRepo) {
+			p.commit("work: add", "target/out", "x")
+			p.git("rm", "-q", "-r", "target")
+			p.git("commit", "-q", "-m", "work: remove")
+		}, []string{`"target/"`}},
+		"added by a merge itself": {func(p *pushRepo) {
+			p.commit("work: mine", "mine", "1")
+			p.git("checkout", "-q", "main")
+			p.commit("main: theirs", "theirs", "2")
+			p.git("push", "-q", "origin", "main")
+			p.git("checkout", "-q", "work")
+			p.git("merge", "-q", "--no-commit", "main")
+			p.write("target/out", "x")
+			p.git("add", "-f", "target")
+			p.git("commit", "-q", "-m", "work: merge")
+		}, []string{`"target/"`}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPushRepo(t)
+			c.make(p)
+			got := p.check(PushCheck{MaxFileBytes: 100})
+			for _, want := range c.want {
+				if !strings.Contains(got, want) {
+					t.Fatalf("refusal lacks %q:\n%s", want, got)
+				}
+			}
+			if strings.Contains(strings.ToLower(got), "the secret-word") {
+				t.Fatalf("the refusal repeats the file's text:\n%s", got)
+			}
+		})
+	}
+}
+
+// What is committed counts, not the working tree; what the remote has already is not checked
+// again; a file merely named like a target folder is no build output.
+func TestPushCheckPasses(t *testing.T) {
+	p := newPushRepo(t)
+	p.git("checkout", "-q", "main")
+	p.commit("main: published", "target/old", "x")
+	p.git("push", "-q", "origin", "main")
+	p.git("checkout", "-q", "work")
+	p.commit("work: mine", "internal/target_test.go", "package x\n")
+	p.git("merge", "-q", "--no-edit", "main")
+	p.write("target/new", "not committed")
+	p.write("internal/target_test.go", "secret-word, not committed")
+	if got := p.check(PushCheck{}); got != "" {
+		t.Fatalf("refused:\n%s", got)
+	}
+}
+
+func TestPushCheckFailsClosed(t *testing.T) {
+	p := newPushRepo(t)
+	p.commit("work: x", "x", "x")
+	p.deny = filepath.Join(p.dir, "missing")
+	if got := p.check(PushCheck{}); !strings.Contains(got, "could not run") {
+		t.Fatalf("a missing deny-list passed: %q", got)
+	}
+}
+
+// The hooks in a real push: a session's environment turns them on, git runs the check, and the
+// repository's own hooks still run.
+func TestPushHooks(t *testing.T) {
+	p := newPushRepo(t)
+	state, bin := t.TempDir(), filepath.Join(t.TempDir(), "it's")
+	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/coordinator").CombinedOutput(); err != nil {
+		t.Fatalf("build: %s", out)
+	}
+	hooks, err := installPushHooks(state, bin, PushCheck{DenyListFile: p.deny})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := filepath.Join(t.TempDir(), "ran")
+	for _, name := range []string{"pre-push", "commit-msg"} {
+		p.write(".githooks/"+name, "#!/bin/sh\necho "+name+" >>'"+ran+"'\n")
+		if err := os.Chmod(filepath.Join(p.dir, ".githooks", name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.git("config", "core.hooksPath", ".githooks")
+	for k, v := range sessionEnv("token", Spec{Hooks: hooks, Payload: dispatch.Payload{}}) {
+		if strings.HasPrefix(k, "GIT_CONFIG_") {
+			t.Setenv(k, v)
+		}
+	}
+	push := func() (string, error) {
+		out, err := exec.Command("git", "-C", p.dir, "push", "origin", "work").CombinedOutput()
+		return string(out), err
+	}
+	p.commit("work: build", "target/out", "x")
+	out, err := push()
+	if err == nil || !strings.Contains(out, `"target/"`) || !strings.Contains(out, "rewrite those commits") {
+		t.Fatalf("push: %v\n%s", err, out)
+	}
+	p.git("reset", "-q", "--hard", "HEAD~1")
+	p.commit("work: code", "code", "x")
+	if out, err := push(); err != nil {
+		t.Fatalf("push: %v\n%s", err, out)
+	}
+	b, _ := os.ReadFile(ran)
+	if !strings.Contains(string(b), "commit-msg") || strings.Count(string(b), "pre-push") != 1 {
+		t.Fatalf("the repository's own hooks ran: %q", b)
+	}
+}

@@ -17,6 +17,10 @@
     "socket": "~/.codex/app-server-control/app-server-control.sock",
     "mcp_token_file": "~/.config/coordinator/mcp-codex-worker-token"
   },
+  "push_check": {
+    "max_file_bytes": 5242880,
+    "build_output": ["target*/", "node_modules", "*.o", "*.rlib", "*.rmeta"]
+  },
   "build_host": {
     "ssh": "build@build.example.com",
     "port": 22,
