@@ -1117,7 +1117,7 @@ func TestChangesRequestedIsTheOwnersAlone(t *testing.T) {
 			w := newWorld(t)
 			n := w.issue("x")
 			c := w.claimDelivered(w.agent())
-			exec(t, w.s, `update claims set state = 'review' where id = $1::uuid`, c.ID)
+			exec(t, w.s, `update claims set state = 'review', lease_until = null, pull_number = 7 where id = $1::uuid`, c.ID)
 			client := w.owner
 			if by == "workers" {
 				client = w.workers
