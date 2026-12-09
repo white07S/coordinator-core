@@ -100,16 +100,24 @@ func isCode(l string) bool { return strings.HasPrefix(l, "    ") || strings.HasP
 // them out. Any other name on a pull request is the review stage's, or unknown and answered as such.
 var issueCommands = []string{"approve", "ready", "reject", "assign", "release", "urgent", "split-ok", "dup-ok", "dup-of"}
 
-// forPull keeps the commands a pull request's comment may carry: the review stage's, and those
-// that are no command at all (answered "not a command").
-func forPull(cmds []Command) []Command {
-	var keep []Command
-	for _, cmd := range cmds {
-		if !slices.Contains(issueCommands, cmd.Name) {
-			keep = append(keep, cmd)
-		}
+// takesNothing are the issue commands that accept no words after them.
+var takesNothing = []string{"approve", "ready", "reject", "release", "urgent", "split-ok", "dup-ok"}
+
+// extraWords answers a command that takes nothing but has words after it; "" when there are none.
+func extraWords(cmd Command) string {
+	if cmd.Arg == "" || !slices.Contains(takesNothing, cmd.Name) {
+		return ""
 	}
-	return keep
+	return fmt.Sprintf("`/%s %s`: `/%s` takes nothing after it; not done.", cmd.Name, cmd.Arg, cmd.Name)
+}
+
+// onPull answers an issue command written on a pull request: never carried out, never silent.
+func onPull(cmd Command) string {
+	if a := extraWords(cmd); a != "" {
+		return a
+	}
+	return fmt.Sprintf("`%s`: `/%s` acts on an issue; say it on the issue, not on a pull request. Not done.",
+		strings.TrimSpace("/"+cmd.Name+" "+cmd.Arg), cmd.Name)
 }
 
 // Handle applies the comment's commands in the poller's transaction (no I/O: outbox writes only).
@@ -119,9 +127,6 @@ func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, e poller.Event) error {
 		return nil
 	}
 	cmds := Parse(c.Body)
-	if e.Kind == poller.PullComment { // on a pull request, only the review stage's commands count
-		cmds = forPull(cmds)
-	}
 	if len(cmds) == 0 || h.Owner == "" || !strings.EqualFold(c.User.Login, h.Owner) {
 		return nil // conversation, or not the owner's: not a command
 	}
@@ -133,7 +138,13 @@ func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, e poller.Event) error {
 			answers = append(answers, fmt.Sprintf("`/%s`: one closing command per comment; this one is not done.", cmd.Name))
 			continue
 		}
-		answer, err := h.apply(ctx, tx, repo, issue, c.ID, cmd, &closed)
+		var answer string
+		var err error
+		if e.Kind == poller.PullComment && slices.Contains(issueCommands, cmd.Name) {
+			answer = onPull(cmd)
+		} else {
+			answer, err = h.apply(ctx, tx, repo, issue, c.ID, cmd, &closed)
+		}
 		if err != nil {
 			return fmt.Errorf("/%s on %s#%d: %w", cmd.Name, repo, issue, err)
 		}
@@ -168,11 +179,8 @@ func (h *Handler) apply(ctx context.Context, tx pgx.Tx, repo string, issue int, 
 	if err != nil {
 		return "", err
 	}
-	switch cmd.Name {
-	case "approve", "reject", "release", "dup-ok", "split-ok", "urgent", "ready":
-		if cmd.Arg != "" {
-			return fmt.Sprintf("`/%s %s`: `/%s` takes nothing after it; not done.", cmd.Name, cmd.Arg, cmd.Name), nil
-		}
+	if a := extraWords(cmd); a != "" {
+		return a, nil
 	}
 	// The open claim, if any: its id, agent, state and pull request.
 	var claimID, claimAgent, claimState string

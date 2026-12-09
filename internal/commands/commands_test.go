@@ -54,22 +54,12 @@ func TestParseSpecEnds(t *testing.T) {
 		{"/spec One\n/drop 2", []Command{{"spec", "One"}, {"drop", "2"}}},
 		{"/spec One\n/frobnicate now", []Command{{"spec", "One"}, {"frobnicate", "now"}}},
 		{"/spec One line", []Command{{"spec", "One line"}}},
+		{"/spec One\n\nthen prose\n/review", []Command{{"spec", "One"}, {"review", ""}}},
+		{"/spec One\ntwo\n```\n/drop 1\n```", []Command{{"spec", "One\ntwo"}}},
 	} {
 		if got := Parse(tc.in); fmt.Sprint(got) != fmt.Sprint(tc.want) {
 			t.Errorf("%q: got %q, want %q", tc.in, got, tc.want)
 		}
-	}
-}
-
-// On a pull request, issue commands are not carried out; the review stage's and unknown ones stay.
-func TestForPull(t *testing.T) {
-	var in []Command
-	for _, n := range append([]string{"uphold", "drop", "spec", "review", "frobnicate"}, issueCommands...) {
-		in = append(in, Command{Name: n, Arg: "x"})
-	}
-	got := forPull(in)
-	if len(got) != 5 {
-		t.Fatalf("%q", got)
 	}
 }
 
@@ -89,43 +79,103 @@ func TestCommandsNeverSkippedInSilence(t *testing.T) {
 	}
 }
 
-// Every command with extra words on its line is answered with what was wrong and not carried
-// out: no write but the reply. Unknown commands are answered on a pull request too.
-func TestExtraWordsAreAnsweredAndNotDone(t *testing.T) {
-	w := newWorld(t)
-	w.exec(`update claims set state = 'review', lease_until = null, pull_number = 4 where repo = $1`, w.repo)
-	n := 0
-	for _, c := range []string{"approve", "ready", "reject", "release", "dup-ok", "split-ok", "urgent", "review", "uphold 1", "drop 1"} {
-		w.comment(1, "the-owner", "/"+c+" and more words")
-		n++
-		got := w.writes(1)
-		if len(got) != n || !strings.Contains(got[len(got)-1], "comment ") {
-			t.Fatalf("/%s: want only an answer more, got %v", c, got)
-		}
-	}
-	w.comment(1, "the-owner", "/assign codex now")
-	w.comment(1, "the-owner", "/dup-of #3 now")
-	for _, bad := range w.writes(1) {
-		if !strings.HasPrefix(bad, "comment ") {
-			t.Fatalf("a rejected command acted: %s", bad)
-		}
-	}
+// state is what the commands could change: the claims, the ready marks and the owner's amendments.
+func (w *world) state() string {
+	w.t.Helper()
+	var out string
 	if err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		var claimsNow string
+		var marks, amendments int
+		if err := tx.QueryRow(ctx, `select coalesce(string_agg(issue::text || state || coalesce(pull_number::text, '') ||
+			(closed_at is null)::text, ',' order by issue), '') from claims where repo = $1`, w.repo).Scan(&claimsNow); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `select count(*) from ready_marks where repo = $1`, w.repo).Scan(&marks); err != nil {
+			return err
+		}
 		a, err := reviews.Amendments(ctx, tx, w.repo, 4)
-		if err == nil && len(a) != 0 {
-			t.Fatalf("amendments: %v", a)
+		if err != nil {
+			return err
 		}
-		return err
+		amendments = len(a)
+		out = fmt.Sprintf("%s|%d|%d", claimsNow, marks, amendments)
+		return nil
 	}); err != nil {
-		t.Fatal(err)
+		w.t.Fatal(err)
 	}
-	pr := github.Comment{ID: 99, Body: "/frobnicate now", UpdatedAt: time.Now()}
-	pr.User.Login = "the-owner"
+	return out
+}
+
+// onPullRequest hands the handler a comment on pull request n.
+func (w *world) onPullRequest(n int, author, body string) {
+	w.t.Helper()
+	w.id++
+	c := github.Comment{ID: w.id, Body: body, UpdatedAt: time.Now()}
+	c.User.Login = author
 	if err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
-		return w.h.Handle(ctx, tx, poller.Event{Kind: poller.PullComment, Repo: github.Repo(w.repo), Number: 4, Comment: &pr})
+		return w.h.Handle(ctx, tx, poller.Event{Kind: poller.PullComment, Repo: github.Repo(w.repo), Number: n, Comment: &c})
 	}); err != nil {
-		t.Fatal(err)
+		w.t.Fatal(err)
 	}
+}
+
+// Every command with extra words on its line is answered, where it is valid and on a pull
+// request, with the words and the accepted form, and is not carried out: no write but the reply
+// and no change of state.
+func TestExtraWordsAreAnsweredAndNotDone(t *testing.T) {
+	const extra = "and more words"
+	for _, tc := range []struct {
+		cmd, form string
+		onPull    bool // the review stage's commands are valid on the pull request, the others on the issue
+	}{
+		{"approve", "takes nothing after it", false}, {"ready", "takes nothing after it", false},
+		{"reject", "takes nothing after it", false}, {"release", "takes nothing after it", false},
+		{"urgent", "takes nothing after it", false}, {"split-ok", "takes nothing after it", false},
+		{"dup-ok", "takes nothing after it", false}, {"assign codex", "use `/assign claude` or `/assign codex`", false},
+		{"dup-of #3", "give the original as `/dup-of #<n>`", false},
+		{"review", "takes nothing after it", true}, {"uphold 1", "takes the finding alone, as `/uphold 3`", true},
+		{"drop 1", "takes the finding alone, as `/drop 3`", true},
+	} {
+		for _, place := range []string{"valid", "pull request"} {
+			t.Run(tc.cmd+" on "+place, func(t *testing.T) {
+				w := newWorld(t)
+				w.exec(`update claims set state = 'review', lease_until = null, pull_number = 4 where repo = $1`, w.repo)
+				before := w.state()
+				text := "/" + tc.cmd + " " + extra
+				n := 1
+				switch {
+				case place == "pull request":
+					n = 4
+					w.onPullRequest(4, "the-owner", text)
+				case tc.onPull:
+					n = 4
+					w.onPullRequest(4, "the-owner", text)
+				default:
+					w.comment(1, "the-owner", text)
+				}
+				got := w.writes(n)
+				if len(got) != 1 || !strings.HasPrefix(got[0], "comment ") {
+					t.Fatalf("want only a reply, got %v", got)
+				}
+				if place == "valid" || tc.onPull {
+					if !strings.Contains(got[0], extra) || !strings.Contains(got[0], tc.form) {
+						t.Fatalf("the reply lacks the words or the form %q: %s", tc.form, got[0])
+					}
+				} else if !strings.Contains(got[0], "/"+tc.cmd) || !strings.Contains(got[0], "not done") && !strings.Contains(got[0], "Not done") {
+					t.Fatalf("an issue command on a pull request: %s", got[0])
+				}
+				if after := w.state(); after != before {
+					t.Fatalf("state changed: %s -> %s", before, after)
+				}
+			})
+		}
+	}
+}
+
+// An unknown command is answered on an issue and on a pull request.
+func TestUnknownCommandIsAnswered(t *testing.T) {
+	w := newWorld(t)
+	w.onPullRequest(4, "the-owner", "/frobnicate now")
 	if got := strings.Join(w.writes(4), "\n"); !strings.Contains(got, "`/frobnicate`: not a command") {
 		t.Fatalf("no answer on the pull request: %s", got)
 	}
