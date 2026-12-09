@@ -131,6 +131,19 @@ func TestBuildHostFullSectionLoads(t *testing.T) {
 	}
 }
 
+// An explicit null is no value: it must not read as an omitted port or an absent section.
+func TestBuildHostNullIsRefused(t *testing.T) {
+	for _, c := range []struct{ body, reason string }{
+		{`"build_host": null`, "build_host must not be null"},
+		{`"build_host": {"ssh": "build@host", "port": null, ` + buildHostKeys + `}`, "build_host.port must not be null"},
+	} {
+		_, err := LoadRunner(withSection(t, c.body))
+		if err == nil || !strings.Contains(err.Error(), c.reason) {
+			t.Errorf("%s: %v, want %q", c.body, err, c.reason)
+		}
+	}
+}
+
 // Each invalid value is refused, with its reason.
 func TestBuildHostRefuses(t *testing.T) {
 	for _, c := range []struct{ section, reason string }{

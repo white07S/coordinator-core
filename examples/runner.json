@@ -16,5 +16,14 @@
   "codex": {
     "socket": "~/.codex/app-server-control/app-server-control.sock",
     "mcp_token_file": "~/.config/coordinator/mcp-codex-worker-token"
+  },
+  "build_host": {
+    "ssh": "build@build.example.com",
+    "port": 22,
+    "agent_identity_file": "~/.config/coordinator/build-agent-key",
+    "copy_identity_file": "~/.config/coordinator/build-copy-key",
+    "known_hosts_file": "~/.config/coordinator/build-known-hosts",
+    "connect_timeout": "5s",
+    "max_duration": "15m"
   }
 }

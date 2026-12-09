@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -103,6 +104,32 @@ func checkBuildHost(b *BuildHost, expand func(*string)) []error {
 	return errs
 }
 
+// refuseBuildHostNull refuses an explicit null for build_host or its port: decoding into a pointer
+// turns null into "absent", which would silently switch the feature off or pick the default port.
+func refuseBuildHostNull(raw []byte) error {
+	var top struct {
+		BuildHost json.RawMessage `json:"build_host"`
+	}
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return err
+	}
+	if string(top.BuildHost) == "null" {
+		return errors.New("build_host must not be null: leave the section out to turn the feature off")
+	}
+	var section struct {
+		Port json.RawMessage `json:"port"`
+	}
+	if top.BuildHost != nil {
+		if err := json.Unmarshal(top.BuildHost, &section); err != nil {
+			return err
+		}
+	}
+	if string(section.Port) == "null" {
+		return errors.New("build_host.port must not be null: a whole number from 1 to 65535, or leave it out for 22")
+	}
+	return nil
+}
+
 // sshTarget checks "user@host": both parts present, no port (that is its own option), no
 // whitespace, and neither part starting with "-" so that ssh never reads it as an option.
 func sshTarget(s string) error {
@@ -121,15 +148,17 @@ func sshTarget(s string) error {
 
 // LoadRunner reads and checks the runner's file, with "~/" expanded.
 func LoadRunner(path string) (Runner, error) {
-	f, err := os.Open(path)
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return Runner{}, err
 	}
-	defer f.Close()
-	dec := json.NewDecoder(f)
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var r Runner
 	if err := dec.Decode(&r); err != nil {
+		return Runner{}, fmt.Errorf("runner config %s: %w", path, err)
+	}
+	if err := refuseBuildHostNull(raw); err != nil {
 		return Runner{}, fmt.Errorf("runner config %s: %w", path, err)
 	}
 	home, err := os.UserHomeDir()
