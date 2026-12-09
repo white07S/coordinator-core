@@ -5,6 +5,12 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- runner: `runner.Sandboxed` takes the folders for `GOCACHE` and `CARGO_TARGET_DIR` as arguments and
+  makes them, with the worktree, the only places the sandbox writes. Empty arguments keep the
+  output in memory as before, which is what reproducers use: their behaviour is unchanged.
+
+## v0.2.5
+
 Upgrading: the database schema goes from 48 to 50 (`coordinator migrate`). Migration 0050 adds
 `claims.handoff_waiting`. Migration 0049 adds `issues.github_labels` (what GitHub shows, filled
 from `labels`) and `issues.labels_read_at`; `issues.labels` is now the labels the coordinator
@@ -23,9 +29,6 @@ delete from schema_migrations where version = 49;
 commit;
 ```
 
-- runner: `runner.Sandboxed` takes the folders for `GOCACHE` and `CARGO_TARGET_DIR` as arguments and
-  makes them, with the worktree, the only places the sandbox writes. Empty arguments keep the
-  output in memory as before, which is what reproducers use: their behaviour is unchanged.
 - tests: a composed test follows the changes-requested label through a review restart for both
   accounts: only the maintainer's label starts or cancels a round, the workers' account does neither.
 - review: the review-stage guide says where a review's build output goes: the folders the runner
