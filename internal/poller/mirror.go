@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,22 +16,22 @@ import (
 func (p *Poller) mirrorIssues(ctx context.Context, repo github.Repo, issues []github.Issue) error {
 	for len(issues) > 0 {
 		page := issues[:min(100, len(issues))]
+		trusted, err := p.trustedLabels(ctx, repo, page)
+		if err != nil {
+			return err
+		}
 		if err := p.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			batch := &pgx.Batch{}
-			for _, is := range page {
-				labels := is.Labels
-				if labels == nil {
-					labels = []string{}
-				}
-				batch.Queue(`insert into issues(repo,number,database_id,node_id,title,body,state,labels,is_pr,created_at,updated_at,closed_at)
-                    values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+			for i, is := range page {
+				batch.Queue(`insert into issues(repo,number,database_id,node_id,title,body,state,labels,is_pr,created_at,updated_at,closed_at,github_labels)
+                    values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
                     on conflict(repo,number) do update set database_id=excluded.database_id,node_id=excluded.node_id,
-                        title=excluded.title,body=excluded.body,state=excluded.state,labels=excluded.labels,
+                        title=excluded.title,body=excluded.body,state=excluded.state,labels=excluded.labels,github_labels=excluded.github_labels,
                         is_pr=excluded.is_pr,created_at=excluded.created_at,updated_at=excluded.updated_at,closed_at=excluded.closed_at,
                         state_observed_at=case when (issues.state,issues.closed_at) is distinct from
                             (excluded.state,excluded.closed_at) then now() else issues.state_observed_at end
                     where issues.updated_at <= excluded.updated_at`,
-					string(repo), is.Number, is.ID, is.NodeID, is.Title, is.Body, is.State, labels, is.IsPR, is.CreatedAt, is.UpdatedAt, is.ClosedAt)
+					string(repo), is.Number, is.ID, is.NodeID, is.Title, is.Body, is.State, trusted[i], is.IsPR, is.CreatedAt, is.UpdatedAt, is.ClosedAt, nonNil(is.Labels))
 			}
 			results := tx.SendBatch(ctx, batch)
 			accepted := make([]int, 0, len(page))
@@ -57,6 +58,70 @@ func (p *Poller) mirrorIssues(ctx context.Context, repo github.Repo, issues []gi
 		issues = issues[len(page):]
 	}
 	return nil
+}
+
+type snapshot struct {
+	github, trusted []string
+	updatedAt       time.Time
+}
+
+// trustedLabels is, for each issue, the labels the coordinator decides by (its `labels`): its labels on GitHub
+// less the edits of the workers' account (github.TrustedLabels). The timeline is read only for an
+// issue that changed since the last snapshot; a pull request has none.
+func (p *Poller) trustedLabels(ctx context.Context, repo github.Repo, page []github.Issue) ([][]string, error) {
+	out := make([][]string, len(page))
+	stored := map[int]snapshot{}
+	if p.Config.WorkerLogin != "" {
+		if err := p.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			clear(stored)
+			numbers := make([]int, len(page))
+			for i, is := range page {
+				numbers[i] = is.Number
+			}
+			rows, err := tx.Query(ctx, `select number, github_labels, labels, updated_at from issues where repo=$1 and number=any($2)`, string(repo), numbers)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var n int
+				var l snapshot
+				if err := rows.Scan(&n, &l.github, &l.trusted, &l.updatedAt); err != nil {
+					return err
+				}
+				stored[n] = l
+			}
+			return rows.Err()
+		}); err != nil {
+			return nil, err
+		}
+	}
+	for i, is := range page {
+		raw := nonNil(is.Labels)
+		out[i] = raw
+		if p.Config.WorkerLogin == "" || is.IsPR {
+			continue
+		}
+		// An issue's snapshot that has not moved has the same timeline; one that has may hold a
+		// worker's add and remove that cancel out, so it is read again even if its labels are equal.
+		if old, ok := stored[is.Number]; ok && old.updatedAt.Equal(is.UpdatedAt) && slices.Equal(old.github, raw) {
+			out[i] = old.trusted
+			continue
+		}
+		changes, err := p.GitHub.LabelChanges(ctx, repo, is.Number)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = nonNil(github.TrustedLabels(raw, changes, p.Config.WorkerLogin))
+	}
+	return out, nil
+}
+
+func nonNil(l []string) []string { // a null array would break the not-null column
+	if l == nil {
+		return []string{}
+	}
+	return l
 }
 
 func (p *Poller) mirrorPull(ctx context.Context, repo github.Repo, pr github.Pull) (bool, error) {

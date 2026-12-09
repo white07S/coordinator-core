@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -838,8 +839,8 @@ const labelEventsQuery = `query LabelEvents($owner: String!, $name: String!, $nu
       timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) {
         nodes {
           __typename
-          ... on LabeledEvent { createdAt actor { __typename } label { name } }
-          ... on UnlabeledEvent { createdAt actor { __typename } label { name } }
+          ... on LabeledEvent { createdAt actor { __typename login } label { name } }
+          ... on UnlabeledEvent { createdAt actor { __typename login } label { name } }
         }
       }
     }
@@ -854,6 +855,8 @@ type Change struct {
 	Status string
 	// Actor is the kind of account that made it ("User", "Bot", ...), or "" when not told.
 	Actor string
+	// Login is the account that made it, or "" when not told.
+	Login string
 	// Automated says a board workflow made it.
 	Automated bool
 }
@@ -868,8 +871,10 @@ type timelineNode struct {
 	CreatedAt time.Time
 	Actor     struct {
 		Typename string `json:"__typename"`
+		Login    string
 	}
 	Label        struct{ Name string }
+	Typename     string `json:"__typename"`
 	Status       string
 	WasAutomated bool
 	Project      struct{ ID string }
@@ -905,7 +910,7 @@ func (c *Client) LastLabelEdit(ctx context.Context, repo Repo, number int, label
 	var last Change
 	for _, n := range nodes {
 		if n.Label.Name == label && n.CreatedAt.After(last.At) {
-			last = Change{At: n.CreatedAt, Actor: n.Actor.Typename}
+			last = Change{At: n.CreatedAt, Actor: n.Actor.Typename, Login: n.Actor.Login}
 		}
 	}
 	return last, err
@@ -936,4 +941,68 @@ func (c *Client) StatusChanges(ctx context.Context, repo Repo, number int, proje
 		}
 	}
 	return changes, err
+}
+
+// LabelChange is one label added to or removed from an issue, and by whom.
+type LabelChange struct {
+	Label string
+	Added bool
+	At    time.Time
+	Login string // the account that made it
+}
+
+// LabelChanges are the label changes on the issue's timeline, oldest first (the newest 100).
+func (c *Client) LabelChanges(ctx context.Context, repo Repo, number int) ([]LabelChange, error) {
+	nodes, err := c.timeline(ctx, "LabelEvents", labelEventsQuery, repo, number)
+	if err != nil {
+		return nil, err
+	}
+	var out []LabelChange
+	for _, n := range nodes {
+		out = append(out, LabelChange{Label: n.Label.Name, Added: n.Typename == "LabeledEvent", At: n.CreatedAt, Login: n.Actor.Login})
+	}
+	slices.SortStableFunc(out, func(a, b LabelChange) int { return a.At.Compare(b.At) })
+	return out, nil
+}
+
+// TrustedLabels is raw, the issue's labels on GitHub, as if the account untrusted had never
+// changed any label: every label that account touched has the state the other accounts' last
+// change left it in, or, when no other account touched it, the state it had before the first
+// change of that account. This is the one rule by which the coordinator discounts a label edit
+// by the workers' account (their token can label issues, and must not steer the board). With no
+// untrusted account, raw is returned as it is.
+func TrustedLabels(raw []string, changes []LabelChange, untrusted string) []string {
+	if untrusted == "" {
+		return raw
+	}
+	touched := map[string]bool{}
+	for _, c := range changes {
+		if strings.EqualFold(c.Login, untrusted) {
+			touched[c.Label] = true
+		}
+	}
+	if len(touched) == 0 {
+		return raw
+	}
+	out := slices.DeleteFunc(slices.Clone(raw), func(l string) bool { return touched[l] })
+	for l := range touched {
+		var present, decided bool
+		for _, c := range changes {
+			if c.Label != l {
+				continue
+			}
+			if !strings.EqualFold(c.Login, untrusted) {
+				present, decided = c.Added, true
+			} else if !decided {
+				// Before this account's first change the label was in the opposite state;
+				// a later change by someone else replaces it.
+				present, decided = !c.Added, true
+			}
+		}
+		if present {
+			out = append(out, l)
+		}
+	}
+	slices.Sort(out)
+	return out
 }

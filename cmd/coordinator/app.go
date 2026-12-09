@@ -153,7 +153,7 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 		in.Duplicates = co.Intake.Duplicates
 	}
 	p := &poller.Poller{Store: s, GitHub: client, Leader: lease, Log: log, Config: poller.Config{
-		Repositories: repos, BoardLogin: gh.Board.Login, BoardNumber: gh.Board.Number, Interval: gh.PollInterval.Duration}}
+		Repositories: repos, BoardLogin: gh.Board.Login, BoardNumber: gh.Board.Number, Interval: gh.PollInterval.Duration, WorkerLogin: gh.Worker}}
 	prflow.Register(p, claimSvc)
 	// The owner's commands: /assign gives the issue to the provider's dispatcher worker,
 	// or to the provider's own agent where there is none.

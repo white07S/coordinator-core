@@ -172,7 +172,7 @@ func (g *GitHub) graphql(body []byte) (int, any) {
 				typ = "LabeledEvent"
 			}
 			nodes = append(nodes, map[string]any{"__typename": typ, "createdAt": e.At, "label": map[string]string{"name": e.Label},
-				"actor": map[string]string{"__typename": cmp.Or(e.Actor, "User")}})
+				"actor": map[string]string{"__typename": cmp.Or(e.Actor, "User"), "login": e.Login}})
 		}
 		return gqlData(map[string]any{"repository": map[string]any{"issue": map[string]any{
 			"timelineItems": map[string]any{"nodes": nodes}}}})

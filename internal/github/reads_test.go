@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -151,5 +152,35 @@ func TestPullFeedback(t *testing.T) {
 	if len(got) != 3 || got[0].Path != "a.go" || got[0].Line != 3 || got[1].State != "CHANGES_REQUESTED" ||
 		got[1].Body != "Rename it" || got[2].Body != "also the docs" || got[2].Author != "owner" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// A label the workers' account changed counts as if it had not: the state the other accounts left
+// it in, or the state before the account's first change.
+func TestTrustedLabels(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	ch := func(label string, added bool, min int, login string) LabelChange {
+		return LabelChange{Label: label, Added: added, At: at.Add(time.Duration(min) * time.Minute), Login: login}
+	}
+	for _, c := range []struct {
+		name    string
+		raw     []string
+		changes []LabelChange
+		want    []string
+	}{
+		{"added by a worker", []string{"urgent"}, []LabelChange{ch("urgent", true, 1, "Worker")}, nil},
+		{"removed by a worker", nil, []LabelChange{ch("blocked", true, 1, "owner"), ch("blocked", false, 2, "worker")}, []string{"blocked"}},
+		{"added by the owner", []string{"urgent"}, []LabelChange{ch("urgent", true, 1, "owner")}, []string{"urgent"}},
+		{"owner's later removal stands", nil, []LabelChange{ch("urgent", true, 1, "worker"), ch("urgent", true, 2, "owner"), ch("urgent", false, 3, "owner")}, nil},
+		{"owner's addition survives a worker's removal", nil, []LabelChange{ch("urgent", true, 1, "owner"), ch("urgent", false, 2, "worker")}, []string{"urgent"}},
+		{"removed by a worker with no other record", nil, []LabelChange{ch("blocked", false, 1, "worker")}, []string{"blocked"}},
+		{"other labels are as they are", []string{"bug", "urgent"}, []LabelChange{ch("urgent", true, 1, "worker")}, []string{"bug"}},
+	} {
+		if got := TrustedLabels(c.raw, c.changes, "worker"); !slices.Equal(got, c.want) && (len(got) != 0 || len(c.want) != 0) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	if got := TrustedLabels([]string{"urgent"}, []LabelChange{ch("urgent", true, 1, "worker")}, ""); len(got) != 1 {
+		t.Errorf("no worker account: %v", got)
 	}
 }

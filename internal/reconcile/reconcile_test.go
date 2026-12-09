@@ -28,17 +28,18 @@ import (
 // mirrors it; claims decide; the outbox delivers; reconcile compares. Data is kept apart by
 // repository, board and leader row on the shared coordinator_test.
 type world struct {
-	t      *testing.T
-	s      *store.Store
-	f      *fake.GitHub
-	gh     *github.Client // the coordinator's client
-	owner  *github.Client // the owner, editing in the "browser"
-	repo   string
-	ids    board.IDs
-	poller *poller.Poller
-	worker *outbox.Worker
-	claims *claims.Service
-	rec    *Reconciler
+	t       *testing.T
+	s       *store.Store
+	f       *fake.GitHub
+	gh      *github.Client // the coordinator's client
+	owner   *github.Client // the owner, editing in the "browser"
+	workers *github.Client // the workers' account: its label edits do not count
+	repo    string
+	ids     board.IDs
+	poller  *poller.Poller
+	worker  *outbox.Worker
+	claims  *claims.Service
+	rec     *Reconciler
 }
 
 var statuses = []string{"Backlog", "Todo", "In Progress", "In Review", "Done"}
@@ -70,9 +71,10 @@ func newWorld(t *testing.T) *world {
 	gh := github.New("t", github.Options{BaseURL: f.URL(), WriteSpacing: time.Millisecond, MinPause: 100 * time.Millisecond})
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	w := &world{t: t, s: s, f: f, gh: gh, repo: repo, ids: ids,
-		owner: github.New("owner", github.Options{BaseURL: f.URL(), WriteSpacing: time.Millisecond})} // its token is its actor in the fake
+		owner:   github.New("owner", github.Options{BaseURL: f.URL(), WriteSpacing: time.Millisecond}),
+		workers: github.New("worker", github.Options{BaseURL: f.URL(), WriteSpacing: time.Millisecond})} // its token is its actor in the fake
 	w.poller = &poller.Poller{Store: s, GitHub: gh, Leader: lease, Log: quiet,
-		Config: poller.Config{Repositories: []github.Repo{github.Repo(repo)}, BoardLogin: name, BoardNumber: 1}}
+		Config: poller.Config{Repositories: []github.Repo{github.Repo(repo)}, BoardLogin: name, BoardNumber: 1, WorkerLogin: "worker"}}
 	w.worker = &outbox.Worker{Store: s, GitHub: gh, Leader: lease, Log: quiet, Settle: 50 * time.Millisecond,
 		Idle: 5 * time.Millisecond, Scopes: []string{repo}}
 	w.claims = &claims.Service{Store: s, Board: ids, Grace: time.Millisecond}
@@ -318,7 +320,7 @@ func TestReconcileLagIsNotAnEdit(t *testing.T) {
 	n := w.issue("x")
 	c := w.claimDelivered(a)
 	stale := func() { // the mirror as it was before our write
-		exec(t, w.s, `update issues set labels = array[]::text[] where repo = $1 and number = $2`, w.repo, n)
+		exec(t, w.s, `update issues set labels = array[]::text[], github_labels = array[]::text[] where repo = $1 and number = $2`, w.repo, n)
 	}
 	stale()
 	w.round()
@@ -372,7 +374,7 @@ func TestReconcileRepairsLostWrite(t *testing.T) {
 	n := w.issue("x")
 	c := w.claimDelivered(a)
 	exec(t, w.s, `delete from field_writes where repo = $1 and field = $2`, w.repo, "label:owner:"+a)
-	exec(t, w.s, `update issues set labels = array[]::text[] where repo = $1 and number = $2`, w.repo, n)
+	exec(t, w.s, `update issues set labels = array[]::text[], github_labels = array[]::text[] where repo = $1 and number = $2`, w.repo, n)
 	w.round()
 	if !w.open(c.ID) || w.count(`select count(*) from outbox where order_key like $1 || '#%' and state = 'pending'`, w.repo) != 0 {
 		t.Fatal("before the settle time: released, or repaired")
@@ -966,7 +968,7 @@ func TestPublicClaimOfAnAssignedIssue(t *testing.T) {
 	if _, err := w.owner.RemoveLabel(context.Background(), github.Repo(w.repo), n, "owner:"+a); err != nil {
 		t.Fatal(err)
 	}
-	exec(t, w.s, `update issues set labels = array['owner:agent', 'owner:' || $3] where repo = $1 and number = $2`, w.repo, n, a)
+	exec(t, w.s, `update issues set labels = array['owner:agent', 'owner:' || $3], github_labels = array['owner:agent', 'owner:' || $3] where repo = $1 and number = $2`, w.repo, n, a)
 	exec(t, w.s, `update claims set opened_at = now() - interval '1 hour' where id = $1::uuid`, c.ID)
 	for range 2 {
 		w.round()
@@ -1027,5 +1029,85 @@ func TestPublicClaimMadeBeforeTheUpgrade(t *testing.T) {
 	}
 	if !w.open(c.ID) || !slices.Contains(w.labels(n), "owner:agent") {
 		t.Fatalf("open %v, labels %v", w.open(c.ID), w.labels(n))
+	}
+}
+
+func (w *world) trusted(n int) []string {
+	w.t.Helper()
+	var l []string
+	if err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select labels from issues where repo = $1 and number = $2`, w.repo, n).Scan(&l)
+	}); err != nil {
+		w.t.Fatal(err)
+	}
+	return l
+}
+
+// A label the workers' account adds is not acted on: not by the queue order, not as a hold. The
+// same labels from the owner are.
+func TestLabelsOfTheWorkersAccountAreNotActedOn(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	repo := github.Repo(w.repo)
+	a, b := w.issue("a"), w.issue("b")
+	agent := w.agent()
+	if _, _, err := w.workers.AddLabels(ctx, repo, b, []string{"urgent"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []string{"changes-requested", "who:human-only", "needs-template", "possible-duplicate", "owner:other"} {
+		if _, _, err := w.workers.AddLabels(ctx, repo, a, []string{l}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.poll()
+	if got := w.trusted(a); len(got) != 0 {
+		t.Fatalf("the workers' labels count: %v", got)
+	}
+	if got := w.count(`select count(*) from issues where repo = $1 and number = $2 and cardinality(github_labels) = 5`, w.repo, a); got != 1 {
+		t.Fatal("the mirror lost what GitHub shows")
+	}
+	// Issue a is first on the board and none of its holds holds it; b's urgent does not put it first.
+	next, err := w.claims.ClaimNext(ctx, agent, "", newUUID())
+	if err != nil || next.Claim == nil || next.Claim.Issue != a {
+		t.Fatalf("claim: %+v %v", next, err)
+	}
+	// The owner's labels count (on b, and its urgent again: after the owner's removal and addition).
+	laterSecond()
+	if _, err := w.owner.RemoveLabel(ctx, repo, b, "urgent"); err != nil {
+		t.Fatal(err)
+	}
+	laterSecond()
+	for _, l := range []string{"urgent", "who:human-only"} {
+		if _, _, err := w.owner.AddLabels(ctx, repo, b, []string{l}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.poll()
+	if got := w.trusted(b); !slices.Equal(got, []string{"urgent", "who:human-only"}) {
+		t.Fatalf("the owner's labels: %v", got)
+	}
+}
+
+// `blocked` taken off by the workers' account while a blocker is open is put back, and the
+// mirror's decisions never saw it go.
+func TestBlockedRemovedByTheWorkersAccountIsRestored(t *testing.T) {
+	w := newWorld(t)
+	a, b := w.issue("a"), w.issue("b")
+	w.blockedBy(a, b)
+	w.poll()
+	w.round()
+	w.deliver()
+	laterSecond()
+	if _, err := w.workers.RemoveLabel(context.Background(), github.Repo(w.repo), a, "blocked"); err != nil {
+		t.Fatal(err)
+	}
+	w.poll()
+	if !slices.Contains(w.trusted(a), "blocked") {
+		t.Fatalf("decisions saw the removal: %v", w.trusted(a))
+	}
+	w.round()
+	w.deliver()
+	if !slices.Contains(w.labels(a), "blocked") {
+		t.Fatalf("blocked was not put back: %v", w.labels(a))
 	}
 }

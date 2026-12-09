@@ -116,6 +116,14 @@ moved to Todo with a ready mark, does not wait.
 An agent takes an open issue on the board, in Todo, in the coordinator's write scope, with no
 open claim, and:
 
+**Whose labels count.** The coordinator acts on a label as the owner and the coordinator left it,
+never on a label the workers' account (`worker` in `github.json`) added or removed: for every
+decision (the labels below, `urgent`, `changes-requested`, `owner:` assignments, `blocked` while
+it is a hold) an issue is read as if that account had never touched a label. A label it
+removed is still there for the coordinator, and `blocked` it removed while a blocker is open is put
+back with a comment; a label it added is ignored and left where it is (the owner may remove it).
+The coordinator reads each changed issue's timeline to tell; with no `worker` set, every label counts.
+
 | Not taken while | How to clear it |
 |---|---|
 | it has the label `blocked` | Close the blockers, or remove them from the links and the text. |
@@ -161,7 +169,7 @@ then the board's order.
   `coordinator.budget` configured, an issue that prefers the other provider is left to it while
   that provider is under its routine limit and its login works; after that either may take it.
   An `owner:` assignment wins over Prefers.
-- **`urgent`** (`/urgent`, or the label by hand; only the owner makes work urgent): first in
+- **`urgent`** (`/urgent`, or the label by hand; only the owner makes work urgent, not the workers' account): first in
   line, it may use the budget up to the urgent limit, and when every place is taken the
   dispatcher pauses one routine session for it. It still waits the grace when unassigned and
   moved to Todo without a ready mark.

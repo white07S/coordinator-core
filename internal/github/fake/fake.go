@@ -153,6 +153,8 @@ type LabelEvent struct {
 	At    time.Time
 	// Actor is the kind of account that made it; empty means "User".
 	Actor string
+	// Login is the account that made it: the token of the request, as tests name their accounts.
+	Login string
 }
 
 // StatusEvent is a board Status change on an issue's timeline.
@@ -517,29 +519,29 @@ func (g *GitHub) newIssue(repo *Repo, title, body string, labels []string) *Issu
 		State: "open", CreatedAt: now, UpdatedAt: now}
 	repo.Next++
 	for _, l := range labels {
-		is.addLabel(l, now)
+		is.addLabel(l, now, "")
 	}
 	repo.Issues[is.Number] = is
 	return is
 }
 
-func (is *Issue) addLabel(l string, now time.Time) {
+func (is *Issue) addLabel(l string, now time.Time, by string) {
 	if slices.Contains(is.Labels, l) {
 		return
 	}
 	is.Labels = append(is.Labels, l)
 	sort.Strings(is.Labels)
-	is.LabelEvents = append(is.LabelEvents, LabelEvent{Label: l, Added: true, At: githubTime(now)})
+	is.LabelEvents = append(is.LabelEvents, LabelEvent{Label: l, Added: true, At: githubTime(now), Login: by})
 	is.UpdatedAt = now
 }
 
-func (is *Issue) removeLabel(l string, now time.Time) bool {
+func (is *Issue) removeLabel(l string, now time.Time, by string) bool {
 	i := slices.Index(is.Labels, l)
 	if i < 0 {
 		return false
 	}
 	is.Labels = slices.Delete(is.Labels, i, i+1)
-	is.LabelEvents = append(is.LabelEvents, LabelEvent{Label: l, Added: false, At: githubTime(now)})
+	is.LabelEvents = append(is.LabelEvents, LabelEvent{Label: l, Added: false, At: githubTime(now), Login: by})
 	is.UpdatedAt = now
 	return true
 }
@@ -663,7 +665,7 @@ func (g *GitHub) route(r *http.Request, body []byte, write bool) (int, any) {
 		_ = json.Unmarshal(body, &in)
 		for _, l := range in.Labels {
 			if !slices.Contains(is.Labels, l) {
-				is.addLabel(l, now)
+				is.addLabel(l, now, g.actor)
 				g.effect("label.add", repoName, n, l)
 			}
 		}
@@ -673,7 +675,7 @@ func (g *GitHub) route(r *http.Request, body []byte, write bool) (int, any) {
 		}
 		return http.StatusOK, out
 	case r.Method == http.MethodDelete && strings.HasPrefix(tail, "labels/"):
-		if !is.removeLabel(strings.TrimPrefix(tail, "labels/"), now) {
+		if !is.removeLabel(strings.TrimPrefix(tail, "labels/"), now, g.actor) {
 			return notFound()
 		}
 		g.effect("label.remove", repoName, n, strings.TrimPrefix(tail, "labels/"))

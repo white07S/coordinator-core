@@ -5,6 +5,14 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+Upgrading: migration 0049 adds `issues.github_labels` (what GitHub shows); `issues.labels` is now the
+labels the coordinator decides by.
+
+- labels: a label the workers' account (`worker`) added or removed is not acted on. `urgent`,
+  `changes-requested`, `who:human-only`, `owner:` labels and the holds (`needs-template`,
+  `possible-duplicate`, `blocked`) count only as the owner and the coordinator left them; a
+  `blocked` the workers' account took off while a blocker is open is put back. See "Whose labels
+  count" in the picking-up-work guide.
 - commands: every command line is answered. A command with extra words (`/drop 2 because ...`)
   is answered with what was wrong and not carried out, an unknown command on a pull request is
   answered too, and a `/spec` (also `/SPEC`) takes the lines after it up to a blank line, a

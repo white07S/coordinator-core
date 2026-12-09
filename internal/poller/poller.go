@@ -31,6 +31,9 @@ type Config struct {
 	BoardLogin   string
 	BoardNumber  int
 	Interval     time.Duration
+	// WorkerLogin is the workers' account. Labels it added or removed do not count: issues
+	// carry trusted_labels, the labels less its edits. Empty: every label counts.
+	WorkerLogin string
 }
 
 // Kind identifies a handler registration and the inbox source namespace.

@@ -471,7 +471,7 @@ func (r *Reconciler) snapshot(ctx context.Context) ([]field, error) {
 			   where latest.close_reason in ('released', 'expired', 'dead', 'stalled', 'session-ended')
 			)
 			select w.repo, w.issue, w.claim_id, w.agent, w.state, w.opened_at, w.settled, w.open,
-			       i.node_id, i.labels, b.item_id is not null,
+			       i.node_id, i.labels, i.github_labels, b.item_id is not null,
 			       coalesce(b.fields->'Status'->>'Name', ''),
 			       coalesce((b.fields->'Status'->>'UpdatedAt')::timestamptz, 'epoch'::timestamptz)
 			  from wanted w
@@ -486,12 +486,12 @@ func (r *Reconciler) snapshot(ctx context.Context) ([]field, error) {
 			issue                                       int
 			openedAt, statusAt                          time.Time
 			settled, open, onBoard                      bool
-			labels                                      []string
+			labels, githubLabels                        []string
 		}
 		got, err := pgx.CollectRows(rows, func(cr pgx.CollectableRow) (row, error) {
 			var x row
 			return x, cr.Scan(&x.repo, &x.issue, &x.claimID, &x.agent, &x.state, &x.openedAt, &x.settled, &x.open,
-				&x.nodeID, &x.labels, &x.onBoard, &x.status, &x.statusAt)
+				&x.nodeID, &x.labels, &x.githubLabels, &x.onBoard, &x.status, &x.statusAt)
 		})
 		if err != nil {
 			return err
@@ -508,7 +508,7 @@ func (r *Reconciler) snapshot(ctx context.Context) ([]field, error) {
 				}
 			}
 			observedLabel := ""
-			if slices.Contains(x.labels, label) {
+			if slices.Contains(x.githubLabels, label) { // what GitHub shows: this is what a write must change
 				observedLabel = label
 			}
 			var others []string
@@ -776,7 +776,7 @@ func (r *Reconciler) blockedRound(ctx context.Context) error {
 // holds the label but does not add it.
 const blockedQuery = `
 	select * from (
-	  select i.repo, i.number, 'blocked' = any(i.labels) as labelled,
+	  select i.repo, i.number, 'blocked' = any(i.github_labels) as labelled,
 	         array(select o.brepo || '#' || o.bnum from (` + claims.IssueBlockersSQL + `) o
 	                where o.linked and not o.closed order by 1) as open_blockers,
 	         exists (` + claims.IssueBlockersSQL + `) as any_blocker
