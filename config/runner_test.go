@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The example runner file loads, with ~/ made absolute, and both tools set up.
@@ -83,5 +84,74 @@ func TestRunnerRefusesANegativeDrafterTimeout(t *testing.T) {
 	}
 	if err := load("-1m"); err == nil || !strings.Contains(err.Error(), "durations must not be negative") {
 		t.Fatalf("a negative timeout: %v", err)
+	}
+}
+
+// withSection is the example runner file with extra JSON members added at its end.
+func withSection(t *testing.T, members string) string {
+	b, err := os.ReadFile("testdata/runner.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "runner.json")
+	if err := os.WriteFile(p, []byte(strings.Replace(string(b), "\n}\n", ",\n  "+members+"\n}\n", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+const buildHostKeys = `"agent_identity_file": "~/a", "copy_identity_file": "/c", "known_hosts_file": "~/k"`
+
+// Without a build_host section the feature is off; a minimal one gets its defaults.
+func TestBuildHostAbsentIsOffAndDefaultsApply(t *testing.T) {
+	t.Setenv("HOME", "/home/x")
+	r, err := LoadRunner("testdata/runner.json")
+	if err != nil || r.BuildHost != nil {
+		t.Fatalf("absent: %v %+v", err, r.BuildHost)
+	}
+	r, err = LoadRunner(withSection(t, `"build_host": {"ssh": "build@build.example.com", `+buildHostKeys+`}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := r.BuildHost
+	if b == nil || *b.Port != 22 || b.ConnectTimeout.Duration != 5*time.Second || b.MaxDuration.Duration != 15*time.Minute ||
+		b.AgentIdentityFile != "/home/x/a" || b.CopyIdentityFile != "/c" || b.KnownHostsFile != "/home/x/k" {
+		t.Fatalf("%+v", b)
+	}
+}
+
+// A full section loads as written, the port among the values.
+func TestBuildHostFullSectionLoads(t *testing.T) {
+	r, err := LoadRunner(withSection(t, `"build_host": {"ssh": "build@build.example.com", "port": 2222, `+buildHostKeys+`, "connect_timeout": "9s", "max_duration": "1h"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := r.BuildHost; *b.Port != 2222 || b.ConnectTimeout.Duration != 9*time.Second || b.MaxDuration.Duration != time.Hour {
+		t.Fatalf("%+v", b)
+	}
+}
+
+// Each invalid value is refused, with its reason.
+func TestBuildHostRefuses(t *testing.T) {
+	for _, c := range []struct{ section, reason string }{
+		{`"ssh": "build.example.com", ` + buildHostKeys, "build_host.ssh"},
+		{`"ssh": "build@", ` + buildHostKeys, "build_host.ssh"},
+		{`"ssh": "build@build.example.com:2222", ` + buildHostKeys, "no port"},
+		{`"ssh": "-oProxyCommand=x@host", ` + buildHostKeys, `"-"`},
+		{`"ssh": "build@host", "port": 0, ` + buildHostKeys, "build_host.port 0"},
+		{`"ssh": "build@host", "port": 65536, ` + buildHostKeys, "build_host.port 65536"},
+		{`"ssh": "build@host", "port": -1, ` + buildHostKeys, "build_host.port -1"},
+		{`"ssh": "build@host", "port": "22", ` + buildHostKeys, "port"},
+		{`"ssh": "build@host", "copy_identity_file": "/c", "known_hosts_file": "/k"`, "build_host.agent_identity_file"},
+		{`"ssh": "build@host", "agent_identity_file": "/a", "known_hosts_file": "/k"`, "build_host.copy_identity_file"},
+		{`"ssh": "build@host", "agent_identity_file": "/a", "copy_identity_file": "/c", "known_hosts_file": "k"`, "build_host.known_hosts_file"},
+		{`"ssh": "build@host", ` + buildHostKeys + `, "connect_timeout": "-5s"`, "build_host.connect_timeout must not be negative"},
+		{`"ssh": "build@host", ` + buildHostKeys + `, "max_duration": "-1m"`, "build_host.max_duration must not be negative"},
+		{`"ssh": "build@host", ` + buildHostKeys + `, "root": "/srv"`, "unknown field"},
+	} {
+		_, err := LoadRunner(withSection(t, `"build_host": {`+c.section+`}`))
+		if err == nil || !strings.Contains(err.Error(), c.reason) {
+			t.Errorf("%s: %v, want %q", c.section, err, c.reason)
+		}
 	}
 }

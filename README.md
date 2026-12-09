@@ -270,6 +270,13 @@ A path may start with `~/`, the runner's home.
 | `proposer.user` | Unix user | required with `proposer` | the drafter's own user (never root or the runner's), run through `sudo -n -u` | `"drafter"` |
 | `proposer.model` | model name | Claude Code's | the drafter's model | `"sonnet"` |
 | `proposer.timeout` | duration | `5m` | a draft taking longer is stopped | `"5m"` |
+| `build_host.ssh` | `user@host` | required with `build_host` (optional section; absent, the feature is off) | the build host's account and address, without a port | `"build@build.example.com"` |
+| `build_host.port` | whole number, 1 to 65535 | `22` | the port the host is reached at, a forwarded one included; both `ssh` and `rsync` use it | `2222` |
+| `build_host.agent_identity_file` | absolute path or `~/` | required with `build_host` | the private key that may only talk to the build agent | `"~/.config/coordinator/build-agent-key"` |
+| `build_host.copy_identity_file` | absolute path or `~/` | required with `build_host` | the private key that may only copy files | `"~/.config/coordinator/build-copy-key"` |
+| `build_host.known_hosts_file` | absolute path or `~/` | required with `build_host` | the host's key; the entry is for the address and port: `build.example.com ssh-ed25519 …` for port 22, `[build.example.com]:2222 ssh-ed25519 …` for any other | `"~/.config/coordinator/build-known-hosts"` |
+| `build_host.connect_timeout` | duration | `5s` | how long a connection may take | `"5s"` |
+| `build_host.max_duration` | duration | `15m` | how long a whole remote attempt may take | `"15m"` |
 
 ### Environment
 

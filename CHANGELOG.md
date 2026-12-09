@@ -5,6 +5,10 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- config: the runner's file takes an optional `build_host` section (the account and address, the
+  port, which defaults to 22, two identity files, the known-hosts file, and two time limits). It is
+  checked when the runner starts and refused with its reason when invalid; absent, nothing changes.
+  Nothing uses it yet.
 - runner: `runner.Sandboxed` takes the folders for `GOCACHE` and `CARGO_TARGET_DIR` as arguments and
   makes them, with the worktree, the only places the sandbox writes. Empty arguments keep the
   output in memory as before, which is what reproducers use: their behaviour is unchanged.

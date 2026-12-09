@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Runner is the runner's own file (DESIGN §9): it runs as the owner on its machine, apart from the
@@ -46,6 +47,76 @@ type Runner struct {
 		Model   string   `json:"model"`   // e.g. sonnet; empty: Claude Code's default
 		Timeout Duration `json:"timeout"` // default 5m
 	} `json:"proposer"`
+	// BuildHost is the optional machine that builds and tests for the sessions (DESIGN, "Build
+	// host"); absent, the feature is off. Defaults are filled in when the file is loaded.
+	BuildHost *BuildHost `json:"build_host"`
+}
+
+// BuildHost describes the build host the runner connects to over SSH.
+type BuildHost struct {
+	SSH               string   `json:"ssh"`  // user@host, without a port
+	Port              *int     `json:"port"` // 1 to 65535, default 22
+	AgentIdentityFile string   `json:"agent_identity_file"`
+	CopyIdentityFile  string   `json:"copy_identity_file"`
+	KnownHostsFile    string   `json:"known_hosts_file"` // the host's key, filed under its address and port
+	ConnectTimeout    Duration `json:"connect_timeout"`  // default 5s
+	MaxDuration       Duration `json:"max_duration"`     // default 15m
+}
+
+const (
+	defaultBuildHostPort           = 22
+	defaultBuildHostConnectTimeout = 5 * time.Second
+	defaultBuildHostMaxDuration    = 15 * time.Minute
+)
+
+// checkBuildHost expands the section's paths, fills its defaults and returns what is wrong with it.
+func checkBuildHost(b *BuildHost, expand func(*string)) []error {
+	var errs []error
+	if err := sshTarget(b.SSH); err != nil {
+		errs = append(errs, fmt.Errorf("build_host.ssh %q: %w", b.SSH, err))
+	}
+	if b.Port == nil {
+		port := defaultBuildHostPort
+		b.Port = &port
+	} else if *b.Port < 1 || *b.Port > 65535 {
+		errs = append(errs, fmt.Errorf("build_host.port %d: a whole number from 1 to 65535", *b.Port))
+	}
+	for name, p := range map[string]*string{
+		"agent_identity_file": &b.AgentIdentityFile, "copy_identity_file": &b.CopyIdentityFile, "known_hosts_file": &b.KnownHostsFile,
+	} {
+		expand(p)
+		if !filepath.IsAbs(*p) {
+			errs = append(errs, fmt.Errorf("build_host.%s %q: required, an absolute path or starting with ~/", name, *p))
+		}
+	}
+	for name, d := range map[string]*Duration{"connect_timeout": &b.ConnectTimeout, "max_duration": &b.MaxDuration} {
+		if d.Duration < 0 {
+			errs = append(errs, fmt.Errorf("build_host.%s must not be negative", name))
+		}
+	}
+	if b.ConnectTimeout.Duration == 0 {
+		b.ConnectTimeout.Duration = defaultBuildHostConnectTimeout
+	}
+	if b.MaxDuration.Duration == 0 {
+		b.MaxDuration.Duration = defaultBuildHostMaxDuration
+	}
+	return errs
+}
+
+// sshTarget checks "user@host": both parts present, no port (that is its own option), no
+// whitespace, and neither part starting with "-" so that ssh never reads it as an option.
+func sshTarget(s string) error {
+	user, host, ok := strings.Cut(s, "@")
+	if !ok || user == "" || host == "" || strings.Contains(host, "@") {
+		return errors.New("required, written user@host")
+	}
+	if strings.ContainsAny(s, " \t\r\n:") {
+		return errors.New("no spaces, and no port (use build_host.port)")
+	}
+	if strings.HasPrefix(user, "-") || strings.HasPrefix(host, "-") {
+		return errors.New("must not start with \"-\"")
+	}
+	return nil
 }
 
 // LoadRunner reads and checks the runner's file, with "~/" expanded.
@@ -88,6 +159,9 @@ func LoadRunner(path string) (Runner, error) {
 		expand(&r.Codex.MCPTokenFile)
 	}
 	var errs []error
+	if r.BuildHost != nil {
+		errs = append(errs, checkBuildHost(r.BuildHost, expand)...)
+	}
 	need := func(ok bool, what string) {
 		if !ok {
 			errs = append(errs, errors.New(what+" is required"))
