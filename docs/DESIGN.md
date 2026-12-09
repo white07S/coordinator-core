@@ -1627,7 +1627,7 @@ watches, ends and cleans up what runs.
   session gets `core.hooksPath` in its environment, a folder the runner writes under its state
   folder. Its hooks hand on to the repository's own; `pre-push` first runs `coordinator
   runner-hook pre-push`, which refuses by what the commits being pushed hold (`git log` against
-  the remote's refs, merges by their remerge diff; `scripts/leakscan.py`, built into the
+  the branches and tags `git ls-remote` names, never the remote-tracking refs, merges by their remerge diff; `scripts/leakscan.py`, built into the
   program). A convention like the rest of the environment: `--no-verify` skips it.
 - **The runner's start** (Codex): a thread on the owner's app-server daemon, over
   its Unix socket (JSON-RPC over WebSocket, `github.com/coder/websocket`): `thread/start` in the

@@ -63,7 +63,11 @@ func handoffPush(ctx context.Context, path, runnerPath, repo, issue string) erro
 		return err
 	}
 	h.check = func(ctx context.Context, checkout string, refs []runner.PushedRef) error {
-		return runner.PushCheck(rc.PushCheck).Check(ctx, checkout, "origin", refs)
+		url, err := runner.Exec(ctx, nil, "git", "-C", checkout, "remote", "get-url", "--push", "origin")
+		if err != nil {
+			return err
+		}
+		return runner.PushCheck(rc.PushCheck).Check(ctx, checkout, strings.TrimSpace(string(url)), refs)
 	}
 	url, err := pushHandoff(ctx, runner.Exec, checkout, h)
 	if err == nil {

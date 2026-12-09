@@ -59,7 +59,7 @@ type Runner struct {
 // PushCheck is the check of a push to a public repository (a zero field takes its default).
 type PushCheck struct {
 	MaxFileBytes int64    `json:"max_file_bytes"` // default 5 MiB
-	BuildOutput  []string `json:"build_output"`   // name patterns; "name/" folders only
+	BuildOutput  []string `json:"build_output"`   // name patterns refused beside the built-in ones
 	DenyListFile string   `json:"deny_list_file"` // empty: the one git's leakscan.denyList names
 }
 
@@ -202,8 +202,7 @@ func LoadRunner(path string) (Runner, error) {
 		errs = append(errs, errors.New("push_check.max_file_bytes must not be negative"))
 	}
 	for _, p := range r.PushCheck.BuildOutput {
-		name := strings.TrimSuffix(p, "/")
-		if _, err := filepath.Match(name, ""); err != nil || name == "" || strings.Contains(name, "/") {
+		if _, err := filepath.Match(p, ""); err != nil || p == "" || strings.Contains(p, "/") {
 			errs = append(errs, fmt.Errorf("push_check.build_output %q: a pattern for one file or folder name", p))
 		}
 	}

@@ -96,6 +96,7 @@ func TestPushCheckRefuses(t *testing.T) {
 			p.git("commit", "-q", "-m", "work: build")
 		}, []string{`build output: "sub/target-x/" (2 files)`}},
 		"node_modules":   {func(p *pushRepo) { p.commit("work: x", "web/node_modules/m/i.js", "x") }, []string{`"web/node_modules/"`}},
+		"a target file":  {func(p *pushRepo) { p.commit("work: x", "internal/target_test.go", "x") }, []string{`"internal/target_test.go"`}},
 		"objects":        {func(p *pushRepo) { p.commit("work: x", "a/b.rlib", "x") }, []string{`"a/b.rlib"`}},
 		"a large file":   {func(p *pushRepo) { p.commit("work: x", "big.bin", strings.Repeat("x", 101)) }, []string{`size limit of 100 bytes: "big.bin"`}},
 		"private text":   {func(p *pushRepo) { p.commit("work: x", "notes.md", "the Secret-Word\n") }, []string{`'notes.md': deny-list entry 1`}},
@@ -136,17 +137,72 @@ func TestPushCheckRefuses(t *testing.T) {
 }
 
 // What is committed counts, not the working tree; what the remote has already is not checked
-// again; a file merely named like a target folder is no build output.
+// again; a name that only holds "target" further in is no build output.
 func TestPushCheckPasses(t *testing.T) {
 	p := newPushRepo(t)
 	p.git("checkout", "-q", "main")
 	p.commit("main: published", "target/old", "x")
 	p.git("push", "-q", "origin", "main")
 	p.git("checkout", "-q", "work")
-	p.commit("work: mine", "internal/target_test.go", "package x\n")
+	p.commit("work: mine", "internal/retarget_test.go", "package x\n")
 	p.git("merge", "-q", "--no-edit", "main")
 	p.write("target/new", "not committed")
-	p.write("internal/target_test.go", "secret-word, not committed")
+	p.write("internal/retarget_test.go", "secret-word, not committed")
+	if got := p.check(PushCheck{}); got != "" {
+		t.Fatalf("refused:\n%s", got)
+	}
+}
+
+// The runner's file adds patterns; none it gives, an empty list too, takes a built-in one away.
+func TestPushCheckBuildOutputAdds(t *testing.T) {
+	p := newPushRepo(t)
+	p.commit("work: x", "target/out", "x")
+	p.commit("work: y", "web/dist/a.js", "x")
+	for _, list := range [][]string{{}, {"dist"}} {
+		got := p.check(PushCheck{BuildOutput: list})
+		if !strings.Contains(got, `"target/"`) || strings.Contains(got, `"web/dist/"`) != (len(list) > 0) {
+			t.Fatalf("with %q:\n%s", list, got)
+		}
+	}
+}
+
+// What the remote holds now counts, not what the repository last saw there.
+func TestPushCheckAsksTheRemote(t *testing.T) {
+	for name, change := range map[string][]string{
+		"deleted":   {"update-ref", "-d", "refs/heads/old"},
+		"rewritten": {"update-ref", "refs/heads/old", "refs/heads/main"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPushRepo(t)
+			p.commit("work: build", "target/out", "x")
+			p.git("push", "-q", "origin", "HEAD:old")
+			p.commit("work: code", "code", "x")
+			if got := p.check(PushCheck{}); got != "" {
+				t.Fatalf("what the remote holds was checked again:\n%s", got)
+			}
+			p.git(append([]string{"-C", p.git("remote", "get-url", "origin")}, change...)...)
+			if p.git("rev-parse", "refs/remotes/origin/old") == "" {
+				t.Fatal("no stale remote-tracking ref")
+			}
+			if got := p.check(PushCheck{}); !strings.Contains(got, `"target/"`) {
+				t.Fatalf("passed: %q", got)
+			}
+		})
+	}
+}
+
+// A base that moved on the remote since the last fetch does not have its history checked again.
+func TestPushCheckRemoteAhead(t *testing.T) {
+	p := newPushRepo(t)
+	p.git("checkout", "-q", "main")
+	p.commit("main: published", "target/old", "x")
+	p.git("push", "-q", "origin", "main")
+	other := filepath.Join(t.TempDir(), "other")
+	p.git("clone", "-q", p.git("remote", "get-url", "origin"), other)
+	p.git("-C", other, "commit", "-q", "--allow-empty", "-m", "main: further")
+	p.git("-C", other, "push", "-q", "origin", "main")
+	p.git("checkout", "-q", "-b", "next")
+	p.commit("work: mine", "mine", "x")
 	if got := p.check(PushCheck{}); got != "" {
 		t.Fatalf("refused:\n%s", got)
 	}

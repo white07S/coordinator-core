@@ -96,11 +96,12 @@ push fails, and the round is abandoned like any other that does not push.
 A branch of a public repository is public as soon as it is pushed, so the push is checked before
 it leaves the runner's machine. In a session for a public repository the runner puts git hooks in
 front of the repository's own (through `core.hooksPath`, set in the session's environment; the
-repository's hooks still run). The `pre-push` hook looks at the commits the remote does not have
-yet, one by one, never at the working tree, and refuses the push when they hold:
+repository's hooks still run). The `pre-push` hook asks the remote where its branches and tags
+are (fetching what is missing), looks at the commits it does not have yet, one by one, never at
+the working tree, and refuses the push when they hold:
 
-- an added path with a part matching `push_check.build_output` (by default `target*` folders,
-  `node_modules`, `*.o`, `*.rlib`, `*.rmeta`);
+- an added path with a part matching `target*`, `node_modules`, `*.o`, `*.rlib` or `*.rmeta`
+  (folders and files alike), or a pattern of `push_check.build_output`;
 - an added or changed file over `push_check.max_file_bytes` (by default 5 MiB);
 - anything `scripts/leakscan.py` refuses: a word of the deny-list in a file, a path, a branch or
   tag name or a commit message, a tool or session trailer, a tool as author.
@@ -111,8 +112,9 @@ check runs before `coordinator handoff-push` pushes a handed-off commit.
 
 **What to do.** The worker is told to remove the named files from the commits that are not pushed
 yet and push again. Rewriting those commits is needed: deleting a file in a new commit still
-publishes it. Nothing already pushed is touched. If the check is wrong for your repository (a
-real folder named `targets/`, a large asset), change `push_check` in the runner's file; it takes
+publishes it. Nothing already pushed is touched. The build-output names above cannot be switched
+off: a new file or folder that is no build output but matches one (`targets.go`) needs another
+name, or a maintainer's push. The size limit is `push_check` in the runner's file; a change takes
 effect at the next session the runner starts.
 
 The check catches mistakes. A session that runs `git push --no-verify` or changes its own

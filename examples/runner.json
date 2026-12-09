@@ -19,7 +19,7 @@
   },
   "push_check": {
     "max_file_bytes": 5242880,
-    "build_output": ["target*/", "node_modules", "*.o", "*.rlib", "*.rmeta"]
+    "build_output": ["dist"]
   },
   "build_host": {
     "ssh": "build@build.example.com",
