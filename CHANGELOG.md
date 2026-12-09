@@ -23,6 +23,9 @@ delete from schema_migrations where version = 49;
 commit;
 ```
 
+- runner: `runner.Sandboxed` takes the folders for `GOCACHE` and `CARGO_TARGET_DIR` as arguments and
+  makes them, with the worktree, the only places the sandbox writes. Empty arguments keep the
+  output in memory as before, which is what reproducers use: their behaviour is unchanged.
 - tests: a composed test follows the changes-requested label through a review restart for both
   accounts: only the maintainer's label starts or cancels a round, the workers' account does neither.
 - review: the review-stage guide says where a review's build output goes: the folders the runner

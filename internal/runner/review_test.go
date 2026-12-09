@@ -295,7 +295,7 @@ func TestRunnerReproduces(t *testing.T) {
 // The sandbox for a pull request's code: no network, an empty home but the toolchains (read-only),
 // the worktree the only writable place; none without bubblewrap.
 func TestSandboxed(t *testing.T) {
-	w, ok := Sandboxed("/home/x", "/home/x/.cache/worktrees/repro-a-1-x", []string{"go", "test", "./..."})
+	w, ok := Sandboxed("/home/x", "/home/x/.cache/worktrees/repro-a-1-x", "", "", []string{"go", "test", "./..."})
 	if _, err := exec.LookPath("bwrap"); err != nil {
 		if ok {
 			t.Fatal("a sandbox without bubblewrap")
@@ -304,7 +304,37 @@ func TestSandboxed(t *testing.T) {
 	}
 	got := strings.Join(w, " ")
 	for _, want := range []string{"--unshare-all", "--clearenv", "--tmpfs /run", "--ro-bind / /", "--tmpfs /home/x", "--ro-bind-try /home/x/go /home/x/go",
-		"--bind /home/x/.cache/worktrees/repro-a-1-x /home/x/.cache/worktrees/repro-a-1-x", "-- go test ./..."} {
+		"--bind /home/x/.cache/worktrees/repro-a-1-x /home/x/.cache/worktrees/repro-a-1-x", "--setenv GOCACHE /tmp/go-build", "--setenv CARGO_TARGET_DIR /tmp/target", "-- go test ./..."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %q: %s", want, got)
+		}
+	}
+	if strings.Contains(got, "--bind /tmp") {
+		t.Errorf("a reproducer binds a folder of the host for its caches: %s", got)
+	}
+}
+
+// Given cache folders are the only writable places besides the worktree, and the build tools are
+// pointed at them.
+func TestSandboxedCacheFolders(t *testing.T) {
+	w, ok := Sandboxed("/home/x", "/wt", "/c/go", "/c/target", []string{"go", "build"})
+	if _, err := exec.LookPath("bwrap"); err != nil {
+		if ok {
+			t.Fatal("a sandbox without bubblewrap")
+		}
+		return
+	}
+	var binds []string
+	for i, a := range w {
+		if a == "--bind" {
+			binds = append(binds, w[i+1])
+		}
+	}
+	if got := strings.Join(binds, " "); got != "/wt /c/go /c/target" {
+		t.Errorf("writable folders %q", got)
+	}
+	got := strings.Join(w, " ")
+	for _, want := range []string{"--setenv GOCACHE /c/go", "--setenv CARGO_TARGET_DIR /c/target"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("lacks %q: %s", want, got)
 		}

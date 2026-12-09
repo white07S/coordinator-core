@@ -544,7 +544,7 @@ func execReproducer(ctx context.Context, dir string, env, args []string) (int, s
 	if err != nil {
 		return 0, "", err
 	}
-	wrapped, ok := Sandboxed(home, dir, args)
+	wrapped, ok := Sandboxed(home, dir, "", "", args)
 	if !ok {
 		return 0, "", errors.New("no sandbox on this runner (bubblewrap is not installed): the pull request's code is not run")
 	}
@@ -570,8 +570,11 @@ func execReproducer(ctx context.Context, dir string, env, args []string) (int, s
 // Sandboxed wraps a command that runs a pull request's code in bubblewrap: no network, its
 // own process tree, the machine read-only, the owner's home replaced by an empty one (no keys,
 // tokens or settings) but for the toolchains and module caches (read-only), and the worktree the
-// only place it may write. ok is false when bubblewrap is not installed: then it must not run.
-func Sandboxed(home, worktree string, args []string) (wrapped []string, ok bool) {
+// only place it may write besides the two cache folders. goCache and cargoTarget are the folders
+// for GOCACHE and CARGO_TARGET_DIR: absolute, existing, and writable from the sandbox, and nowhere
+// else is written but the worktree. An empty one keeps that output in memory (a tmpfs, gone with
+// the command). ok is false when bubblewrap is not installed: then it must not run.
+func Sandboxed(home, worktree, goCache, cargoTarget string, args []string) (wrapped []string, ok bool) {
 	bwrap, err := exec.LookPath("bwrap")
 	if err != nil {
 		return nil, false
@@ -586,10 +589,23 @@ func Sandboxed(home, worktree string, args []string) (wrapped []string, ok bool)
 		p := filepath.Join(home, cache)
 		wrapped = append(wrapped, "--ro-bind-try", p, p)
 	}
-	wrapped = append(wrapped, "--bind", worktree, worktree, "--chdir", worktree,
+	wrapped = append(wrapped, "--bind", worktree, worktree, "--chdir", worktree)
+	for _, dir := range []*string{&goCache, &cargoTarget} {
+		if *dir == "" {
+			continue
+		}
+		wrapped = append(wrapped, "--bind", *dir, *dir)
+	}
+	if goCache == "" {
+		goCache = "/tmp/go-build"
+	}
+	if cargoTarget == "" {
+		cargoTarget = "/tmp/target"
+	}
+	wrapped = append(wrapped,
 		"--setenv", "HOME", home, "--setenv", "PATH", ToolPath(home),
-		"--setenv", "GOCACHE", "/tmp/go-build", "--setenv", "GOFLAGS", "-mod=readonly",
-		"--setenv", "CARGO_TARGET_DIR", "/tmp/target", "--setenv", "CARGO_NET_OFFLINE", "true",
+		"--setenv", "GOCACHE", goCache, "--setenv", "GOFLAGS", "-mod=readonly",
+		"--setenv", "CARGO_TARGET_DIR", cargoTarget, "--setenv", "CARGO_NET_OFFLINE", "true",
 		"--setenv", "RUSTC_WRAPPER", "", "--setenv", "CARGO_BUILD_RUSTC_WRAPPER", "", "--")
 	return append(wrapped, args...), true
 }
