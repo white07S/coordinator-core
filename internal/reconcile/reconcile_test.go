@@ -1105,6 +1105,8 @@ func TestBlockedRemovedByTheWorkersAccountIsRestored(t *testing.T) {
 	if !slices.Contains(w.trusted(a), "blocked") {
 		t.Fatalf("decisions saw the removal: %v", w.trusted(a))
 	}
+	w.rec.Settle = time.Millisecond // the removal looks like lag until it has lasted the settle time
+	time.Sleep(10 * time.Millisecond)
 	w.round()
 	w.deliver()
 	if !slices.Contains(w.labels(a), "blocked") {
@@ -1124,7 +1126,8 @@ func TestOwnerLabelRemovedByTheWorkersAccountIsRepaired(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.poll()
-	time.Sleep(100 * time.Millisecond) // the settle time
+	w.rec.Settle = time.Millisecond // the removal looks like lag until it has lasted the settle time
+	time.Sleep(10 * time.Millisecond)
 	w.round()
 	w.deliver()
 	if !w.open(c.ID) {
