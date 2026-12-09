@@ -87,6 +87,81 @@ func (d *Dispatcher) Queue(ctx context.Context, tx pgx.Tx) ([]claims.Queued, err
 	return out, nil
 }
 
+// HeldFix is a claim whose requested changes wait for something other than a place.
+type HeldFix struct {
+	Repo  string
+	Issue int
+	Why   string
+}
+
+// FixHolds is the claims with changes requested and no fix round under way that something other
+// than a place keeps from one: resumeOne's conditions that a reader of the claim cannot see. A
+// round that ended without success is not among them (the claim's fix_waiting says so).
+func (d *Dispatcher) FixHolds(ctx context.Context, tx pgx.Tx) ([]HeldFix, error) {
+	type claim struct {
+		id, repo, agent, body string
+		issue                 int
+		dispatched, gone      bool
+	}
+	rows, err := tx.Query(ctx, `select c.id::text, c.repo, c.agent, coalesce(i.body, ''), c.issue,
+		       coalesce(s.started_by = 'dispatcher', false), s.gone_at is not null
+		  from claims c
+		  left join sessions s on s.id = c.session_id
+		  left join issues i on i.repo = c.repo and i.number = c.issue
+		 where c.closed_at is null and c.state = 'review' and c.changes_requested and c.fix_base_sha is null
+		   and c.pull_number is not null and (c.fix_abandoned_at is null or c.fix_owed)
+		 order by c.opened_at`)
+	if err != nil {
+		return nil, err
+	}
+	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (claim, error) {
+		var c claim
+		return c, r.Scan(&c.id, &c.repo, &c.agent, &c.body, &c.issue, &c.dispatched, &c.gone)
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out []HeldFix
+	for _, c := range list {
+		why, err := d.fixHold(ctx, tx, c.id, c.repo, c.agent, c.body, c.dispatched, c.gone)
+		if err != nil {
+			return nil, err
+		}
+		if why != "" {
+			out = append(out, HeldFix{Repo: c.repo, Issue: c.issue, Why: why})
+		}
+	}
+	return out, nil
+}
+
+func (d *Dispatcher) fixHold(ctx context.Context, tx pgx.Tx, claim, repo, agent, body string, dispatched, gone bool) (string, error) {
+	var provider string
+	for p, w := range d.Workers {
+		if w.Agent == agent {
+			provider = p
+		}
+	}
+	switch {
+	case provider == "" || !dispatched:
+		return "no dispatcher worker holds the claim, so no fix round starts", nil
+	case !gone:
+		return "its last session has not ended", nil
+	}
+	if paused, err := pausedAfterFailure(ctx, tx, agent); err != nil || paused {
+		return string(HoldPaused), err
+	}
+	if blockers, err := claims.Blockers(ctx, tx, repo, body, claim, false); err != nil || len(blockers) > 0 {
+		return string(touchesHold(blockers)), err
+	}
+	if b := d.Claims.Budget; b != nil {
+		dec, err := b.Peek(ctx, tx, provider)
+		if err != nil || !dec.Routine {
+			return "no budget: " + dec.Reason, err
+		}
+	}
+	return "", nil
+}
+
 // touchesHold is HoldTouches naming what the issue waits for.
 func touchesHold(blockers []claims.Blocker) claims.Hold {
 	names := make([]string, len(blockers))

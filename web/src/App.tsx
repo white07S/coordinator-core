@@ -60,6 +60,7 @@ function ClaimChip({ c, at }: { c: Claim; at: string }) {
     const why = { unstarted: "did not start", unpushed: "ended without a new head", unanswered: "ended with a finding unanswered" }[c.waiting];
     return <Chip state="warn" title={`The fix round ${why}: remove changes-requested from the issue and add it again`}>{`Changes waiting${pr}`}</Chip>;
   }
+  if (c.held) return <Chip state="warn" title={`The fix round waits: ${c.held}`}>{`Changes held${pr}`}</Chip>;
   if (c.conflict_since)
     return (
       <Chip state="warn" title={`Conflicts with its base since ${stamp(c.conflict_since)} (${since(c.conflict_since, at)})`}>

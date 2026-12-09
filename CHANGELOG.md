@@ -5,6 +5,25 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+Upgrading: the database schema goes from 50 to 51 (`coordinator migrate`). Migration 0051 adds
+`claims.fix_owed`. The previous release does not start against schema 51. To go back, stop the
+coordinator and, as the database's owner, run this in one transaction, then start the previous
+release:
+
+```sql
+begin;
+alter table claims drop column fix_owed;
+delete from schema_migrations where version = 51;
+commit;
+```
+
+- dispatcher: changes a review requested get their fix round also when the `changes-requested`
+  label was put on before an earlier round's end was recorded; before, no round started and
+  nothing said why. A label left on after a round for the request has ended still starts nothing.
+  See "When a fix round starts" in the review-stage guide.
+- status: a claim whose requested changes wait for something other than a place says what for
+  (`held` in `/api/status`, `Changes held` on the page).
+
 ## v0.2.6
 
 Upgrading: no schema change; `coordinator migrate` has nothing to do. The runner now checks a

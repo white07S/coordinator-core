@@ -246,3 +246,21 @@ does not count). Once the worker's session is gone, the same worker is started a
 comments and reviews in its prompt; the label comes off when that session
 ends with a new head pushed and every open blocking finding answered. The review stage never
 removes a `changes-requested` you put on.
+
+## When a fix round starts
+
+A claim in review with `changes-requested` gets a fix round once its worker's session is gone and
+there is a place for one.
+
+- **The review stage's request** gets its round in whatever order its label and the end of an
+  earlier fix round are recorded: a review that posts while a round is still under way is answered
+  by a further round when that one ends with findings unanswered.
+- **A label no round has taken up** is one put on after the last fix round ended. Once a round for
+  the request has ended without success, the label that is still on does not start another: remove
+  it and add it again.
+
+While such a claim waits for something other than a place, the status page shows
+`Changes waiting` (the round did not start, or ended without a new head or with a finding
+unanswered) or `Changes held`, with the reason: the worker's last session has not ended, the
+provider has no budget or is paused after a failed start, another claim's Touches overlap, or no
+dispatcher worker holds the claim. In `/api/status` these are the claim's `waiting` and `held`.

@@ -712,9 +712,11 @@ func follow(ctx context.Context, tx pgx.Tx, r review, trips string, clean, still
 
 // resumeWorker lets the fix rounds resume the worker on the label the coordinator puts back: a
 // round's end (fix_pushed_at, fix_abandoned_at) otherwise bars a new round until GitHub shows the
-// label changed after it, which the coordinator's own addition does not reliably show.
+// label changed after it, which the coordinator's own addition does not reliably show. The end
+// of a round still under way may be recorded after this, so the request is also marked as owed a
+// round (fix_owed) until one starts.
 func resumeWorker(ctx context.Context, tx pgx.Tx, repo string, pull int) error {
-	_, err := tx.Exec(ctx, `update claims set fix_abandoned_at = null, fix_pushed_at = null
+	_, err := tx.Exec(ctx, `update claims set fix_abandoned_at = null, fix_pushed_at = null, fix_owed = true
 		 where repo = $1 and pull_number = $2 and closed_at is null and state = 'review'`, repo, pull)
 	return err
 }

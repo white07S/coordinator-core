@@ -161,3 +161,19 @@ func TestLanes(t *testing.T) {
 	usage(80)
 	check("over budget", queue(read().Lanes[0]), "8:, 2:Touches overlap: the claim on #1, 3:size L, 4:blocked, 5:human-only, 6:grace period, 7:budget")
 }
+
+// A claim with changes requested says what else than a place its fix round waits for.
+func TestHeldFix(t *testing.T) {
+	s := world(t)
+	exec(t, s, `update claims set state = 'review', lease_until = null, pull_number = 9, changes_requested = true
+		where repo = 't/status' and closed_at is null`)
+	in := inputs
+	in.Dispatch = &dispatch.Dispatcher{Claims: &claims.Service{}}
+	snap, err := Read(context.Background(), s, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Claims) != 1 || snap.Claims[0].Held == nil || !strings.HasPrefix(*snap.Claims[0].Held, "no dispatcher worker") {
+		t.Fatalf("claims %+v", snap.Claims)
+	}
+}

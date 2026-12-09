@@ -31,13 +31,15 @@ import (
 // and no removal of the label still owed (the mirror may still show the label it is about to
 // take off). After an earlier round it also gives when that round ended (the label's removal
 // done, or the round abandoned): the label must have been put back since (checked against
-// GitHub's label events in resumeOne).
+// GitHub's label events in resumeOne). Not while the review stage's request is owed a round
+// (fix_owed): that request is newer than any round, in whatever order its label and the end of
+// an earlier round were recorded.
 var resumable = `
 	select c.id::text, c.repo, c.issue, c.branch, c.pull_number,
-	       greatest(c.fix_abandoned_at, c.fix_pushed_at,
+	       case when not c.fix_owed then greatest(c.fix_abandoned_at, c.fix_pushed_at,
 	         (select max(o.done_at) from outbox o where o.kind = $2 and o.payload->>'repo' = c.repo
 	             and (o.payload->>'issue')::int = c.issue and o.payload->'args'->>'name' = 'changes-requested'
-	             and o.created_at >= greatest(c.fix_pushed_at, c.fix_abandoned_at)))
+	             and o.created_at >= greatest(c.fix_pushed_at, c.fix_abandoned_at))) end
 	  from claims c join sessions s on s.id = c.session_id
 	 where c.agent = $1 and c.closed_at is null and c.state = 'review' and c.changes_requested
 	   and c.pull_number is not null and coalesce(c.branch, '') <> '' and c.fix_base_sha is null
@@ -218,6 +220,7 @@ func (d *Dispatcher) resume(ctx context.Context, provider string, w Worker, c ca
 			merge_attempted_head = case when $4 in ('merge', 'conflict') then merge_requested_head else merge_attempted_head end,
 			fix_pushed_at = case when $4 = 'changes' then null else fix_pushed_at end,
 			fix_abandoned_at = case when $4 = 'changes' then null else fix_abandoned_at end,
+			fix_owed = fix_owed and $4 <> 'changes',
 			checks_rounds = checks_rounds + case when $4 = 'checks' then 1 else 0 end,
 			checks_failures = case when $4 = 'checks' then $5::jsonb else checks_failures end,
 			fix_tokens_from = coalesce(tokens, 0), last_activity_at = now()
@@ -382,7 +385,7 @@ func answerFix(ctx context.Context, tx pgx.Tx, claim, repo string, base *string)
 	// A push may have resolved a conflict too: its evidence is cleared and GitHub asked again.
 	err := tx.QueryRow(ctx, `update claims set fix_base_sha = null, fix_reason = null, fix_pushed_at = now(), changes_requested = false,
 		conflict_seen_at = null, conflict_checked_at = null, checks_checked_at = null, checks_red_at = null, checks_red_head = null,
-		fix_tokens_from = null, fix_waiting = null, last_activity_at = now()
+		fix_tokens_from = null, fix_waiting = null, fix_owed = false, last_activity_at = now()
 		 where id = $1::uuid and fix_base_sha is not distinct from $2 and closed_at is null
 		   and ($2::text is not null or (changes_requested and fix_abandoned_at is not null))
 		   and not `+unanswered+` returning issue`,

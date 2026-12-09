@@ -121,6 +121,8 @@ type Claim struct {
 	Handoff        *string    `json:"handoff"`          // a commit waiting for a maintainer's push, until its pull request is open
 	// Why changes are still requested after a fix round ended: unstarted, unpushed or unanswered.
 	Waiting *string `json:"waiting"`
+	// What else, other than a place, keeps the fix round for requested changes from starting.
+	Held *string `json:"held"`
 }
 
 // Session is a dispatcher session: those still open and those ended within the last day.
@@ -210,7 +212,7 @@ func Read(ctx context.Context, s *store.Store, in Inputs) (Snapshot, error) {
 
 // readSteps fill the snapshot, in order, inside Read's read-only transaction.
 var readSteps = []func(context.Context, pgx.Tx, Inputs, *Snapshot) error{
-	readClock, readDispatcher, readLeader, readProviders, readClaims, readSessions, readOutbox,
+	readClock, readDispatcher, readLeader, readProviders, readClaims, readHeld, readSessions, readOutbox,
 	readMirror, readRunners, readEvents, readLanes,
 }
 
@@ -330,7 +332,8 @@ func readClaims(ctx context.Context, tx pgx.Tx, _ Inputs, snap *Snapshot) error 
 		       c.lease_until, c.session_id::text, c.tokens, c.pull_number, c.conflict_at, c.checks_red_at,
 		       case when c.fix_base_sha is not null then coalesce(c.fix_reason, 'changes') end,
 		       case when c.pull_number is null then c.handoff_sha end,
-		       case when c.changes_requested and c.fix_base_sha is null and c.fix_abandoned_at is not null then c.fix_waiting end
+		       case when c.changes_requested and c.fix_base_sha is null and c.fix_abandoned_at is not null
+		            and not c.fix_owed then c.fix_waiting end
 		  from claims c left join issues i on i.repo = c.repo and i.number = c.issue
 		 where c.closed_at is null order by c.opened_at`)
 	if err != nil {
@@ -342,6 +345,25 @@ func readClaims(ctx context.Context, tx pgx.Tx, _ Inputs, snap *Snapshot) error 
 			&c.LeaseUntil, &c.SessionID, &c.Tokens, &c.Pull, &c.ConflictSince, &c.ChecksRedSince, &c.Fixing, &c.Handoff, &c.Waiting)
 	})
 	return err
+}
+
+// readHeld says on each claim what its requested changes wait for, as the dispatcher decides it.
+func readHeld(ctx context.Context, tx pgx.Tx, in Inputs, snap *Snapshot) error {
+	if in.Dispatch == nil {
+		return nil
+	}
+	held, err := in.Dispatch.FixHolds(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, h := range held {
+		for i := range snap.Claims {
+			if c := &snap.Claims[i]; c.Repo == h.Repo && c.Issue == h.Issue {
+				c.Held = &h.Why
+			}
+		}
+	}
+	return nil
 }
 
 func readSessions(ctx context.Context, tx pgx.Tx, _ Inputs, snap *Snapshot) error {

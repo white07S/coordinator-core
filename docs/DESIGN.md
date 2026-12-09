@@ -1382,7 +1382,8 @@ notes has its review posted when its session ends). Findings are numbered per pu
 reviewed, by whom, which round): clean puts `review:clean` on the pull request; changes puts
 `changes-requested` on the issue, and the same worker is resumed by the fix rounds above (its
 prompt says to answer the findings; the coordinator's own label does not wait for GitHub's label
-history, which the owner's does). A new head takes `review:clean` off. A review is applied to the
+history, which the owner's does), also when a fix
+round still under way records its end after the request (`claims.fix_owed`, until a round starts). A new head takes `review:clean` off. A review is applied to the
 findings only when it is posted: one superseded, stopped, or whose claim closed meanwhile changes
 nothing and is never posted.
 

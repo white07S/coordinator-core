@@ -180,7 +180,7 @@ func Reconcile(ctx context.Context, tx pgx.Tx, repo string, pull int, resume boo
 // owner's not yet worked on, stay.
 func dropSpentRequest(ctx context.Context, tx pgx.Tx, repo string, pull int) error {
 	var issue int
-	err := tx.QueryRow(ctx, `update claims c set changes_requested = false, fix_waiting = null
+	err := tx.QueryRow(ctx, `update claims c set changes_requested = false, fix_waiting = null, fix_owed = false
 		  from review_loops l
 		 where c.repo = $1 and c.pull_number = $2 and c.closed_at is null and c.state = 'review' and c.fix_base_sha is null
 		   and l.repo = c.repo and l.pull = c.pull_number
@@ -199,7 +199,7 @@ func dropSpentRequest(ctx context.Context, tx pgx.Tx, repo string, pull int) err
 // owner's /review waits for it: the round it asked for reviews the head as it is.
 func FixRoundAbandoned(ctx context.Context, tx pgx.Tx, repo string, pull int) error {
 	var issue int
-	err := tx.QueryRow(ctx, `update claims c set changes_requested = false, fix_waiting = null
+	err := tx.QueryRow(ctx, `update claims c set changes_requested = false, fix_waiting = null, fix_owed = false
 		  from review_loops l
 		 where c.repo = $1 and c.pull_number = $2 and c.closed_at is null and c.state = 'review'
 		   and l.repo = c.repo and l.pull = c.pull_number and l.review_current and l.stuck_at is null

@@ -1199,6 +1199,63 @@ func TestFixRoundThatCannotStart(t *testing.T) {
 	t.Fatalf("no notice: %+v", w.mine())
 }
 
+// A review requests changes while a fix round is still under way: the label is on before that
+// round's end is recorded, and the next round starts all the same. Once a round has taken the
+// request up, the label left on starts no further one.
+func TestRequestBeforeAFixRoundEnds(t *testing.T) {
+	w, claim := reviewWorld(t)
+	ctx := context.Background()
+	branch := ""
+	w.one(`select branch from claims where id = $1::uuid`, []any{&branch}, claim)
+	w.pulls.heads[branch] = sha("1")
+	w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+	run := func() Action {
+		w.round()
+		starts := w.workStarts(w.sync(SyncRequest{}))
+		if len(starts) != 1 {
+			t.Fatalf("fix rounds %+v", starts)
+		}
+		w.sync(SyncRequest{Done: []DoneReport{{ID: starts[0].ID, OK: true}}})
+		return starts[0]
+	}
+	end := func(a Action) {
+		w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: a.SessionID, Alive: false}}})
+		w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+		w.round()
+	}
+	first := run()
+	// The review's request, its label put on before the round under way ends.
+	var rid string
+	w.one(`insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, verdict)
+		values ($1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 'posted', 'changes') returning id::text`, []any{&rid}, w.repo, claim, sha("1"))
+	w.exec(`insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, fingerprint)
+		values ($1, 31, 1, $2::uuid, 1, 'blocking', 'b.go', 'x', 'rule', 'r', 'fp')`, w.repo, rid)
+	w.exec(`insert into review_loops (repo, pull, rounds, last_head, stuck_at, stuck_reason)
+		values ($1, 31, 1, $2, now(), 'no progress')`, w.repo, sha("1"))
+	if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := reviews.Owner(ctx, tx, w.repo, 31, "review", "", "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// /review's own wait for that round is not what is tested here.
+	w.exec(`update review_loops set review_current = false where repo = $1`, w.repo)
+	w.pulls.label = time.Now().Add(-time.Hour) // the label's last change: before either end
+	deliver, labelled := w.github(30, "changes-requested")
+	deliver()
+	end(first)
+	second := run()
+	end(second)
+	w.round()
+	if !labelled() {
+		t.Fatal("the label is gone")
+	}
+	if starts := w.workStarts(w.sync(SyncRequest{})); len(starts) != 0 {
+		t.Fatalf("a label older than the settled round started another: %+v", starts)
+	}
+}
+
 // Amendments that take a fix prompt over the budget do not stop it: the session starts with
 // every one of them, and a notice names the pull request.
 func TestAmendmentsOverBudgetStillStart(t *testing.T) {
