@@ -79,15 +79,26 @@ func TestCommandsNeverSkippedInSilence(t *testing.T) {
 	}
 }
 
-// state is what the commands could change: the claims, the ready marks and the owner's amendments.
+// state is what the commands could change: the claims and their sessions, the ready marks, the
+// review loop of each pull request and every finding with its state, answer and decision.
 func (w *world) state() string {
 	w.t.Helper()
 	var out string
 	if err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
-		var claimsNow string
+		var claimsNow, loops, findings string
 		var marks, amendments int
-		if err := tx.QueryRow(ctx, `select coalesce(string_agg(issue::text || state || coalesce(pull_number::text, '') ||
-			(closed_at is null)::text, ',' order by issue), '') from claims where repo = $1`, w.repo).Scan(&claimsNow); err != nil {
+		if err := tx.QueryRow(ctx, `select coalesce(string_agg(c.issue::text || c.state || coalesce(c.pull_number::text, '') ||
+			(c.closed_at is null)::text || s.state, ',' order by c.issue), '')
+			from claims c join sessions s on s.id = c.session_id where c.repo = $1`, w.repo).Scan(&claimsNow); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `select coalesce(string_agg(to_jsonb(l)::text, ',' order by pull), '')
+			from review_loops l where repo = $1`, w.repo).Scan(&loops); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `select coalesce(string_agg(n::text || state || coalesce(answer, '') || coalesce(decision, '') ||
+			coalesce(decided_by, '') || coalesce(decision_reason, '') || coalesce(closed_round::text, ''), ',' order by pull, n), '')
+			from review_findings where repo = $1`, w.repo).Scan(&findings); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `select count(*) from ready_marks where repo = $1`, w.repo).Scan(&marks); err != nil {
@@ -98,12 +109,24 @@ func (w *world) state() string {
 			return err
 		}
 		amendments = len(a)
-		out = fmt.Sprintf("%s|%d|%d", claimsNow, marks, amendments)
+		out = fmt.Sprintf("%s|%d|%d|%s|%s", claimsNow, marks, amendments, loops, findings)
 		return nil
 	}); err != nil {
 		w.t.Fatal(err)
 	}
 	return out
+}
+
+// seedReview gives pull request 4 a posted review with two blocking findings and a review loop
+// that stopped for the owner, so that /uphold, /drop and /review have something to change.
+func (w *world) seedReview() {
+	w.t.Helper()
+	w.exec(`insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, verdict)
+		select repo, 4, issue, id, 'abc', 'main', 'claude', 'codex', 'posted', 'changes' from claims where repo = $1 and issue = 2`, w.repo)
+	w.exec(`insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, fingerprint, proof_kind, proof)
+		select $1, 4, n, r.id, 1, 'blocking', 'a.go', 'claim ' || n, 'fp' || n, 'rule', 'a rule'
+		  from reviews r, generate_series(1, 2) n where r.repo = $1`, w.repo)
+	w.exec(`insert into review_loops (repo, pull, rounds, last_head, stuck_at, stuck_reason) values ($1, 4, 3, 'abc', now(), 'rounds used up')`, w.repo)
 }
 
 // onPullRequest hands the handler a comment on pull request n.
@@ -140,6 +163,7 @@ func TestExtraWordsAreAnsweredAndNotDone(t *testing.T) {
 			t.Run(tc.cmd+" on "+place, func(t *testing.T) {
 				w := newWorld(t)
 				w.exec(`update claims set state = 'review', lease_until = null, pull_number = 4 where repo = $1`, w.repo)
+				w.seedReview()
 				before := w.state()
 				text := "/" + tc.cmd + " " + extra
 				n := 1
@@ -168,6 +192,47 @@ func TestExtraWordsAreAnsweredAndNotDone(t *testing.T) {
 					t.Fatalf("state changed: %s -> %s", before, after)
 				}
 			})
+		}
+	}
+}
+
+// /release with extra words, on the issue that holds the claim, is not done: the claim stays open
+// and its session keeps running.
+func TestReleaseWithExtraWordsKeepsTheClaim(t *testing.T) {
+	w := newWorld(t)
+	before := w.state()
+	if !strings.Contains(before, "2working") || !strings.Contains(before, "truerunning") {
+		t.Fatalf("the claim is not held to begin with: %s", before)
+	}
+	w.comment(2, "the-owner", "/release and more words")
+	got := w.writes(2)
+	if len(got) != 1 || !strings.Contains(got[0], "`/release` takes nothing after it") {
+		t.Fatalf("want only the refusal, got %v", got)
+	}
+	if after := w.state(); after != before {
+		t.Fatalf("state changed: %s -> %s", before, after)
+	}
+}
+
+// /uphold and /drop with extra words decide no finding, and /review with extra words does not
+// grant the stopped loop another round: each is answered "not done" and the findings, their
+// decisions and the loop stay as they were. The same words without the extras do change them.
+func TestRefusedReviewCommandsLeaveTheReviewUnchanged(t *testing.T) {
+	for _, cmd := range []string{"uphold 1", "drop 1", "review"} {
+		w := newWorld(t)
+		w.exec(`update claims set state = 'review', lease_until = null, pull_number = 4 where repo = $1`, w.repo)
+		w.seedReview()
+		before := w.state()
+		w.onPullRequest(4, "the-owner", "/"+cmd+" and more words")
+		if after := w.state(); after != before {
+			t.Errorf("/%s with extra words changed the state: %s -> %s", cmd, before, after)
+		}
+		if got := strings.Join(w.writes(4), "\n"); !strings.Contains(got, "ot done") {
+			t.Errorf("/%s with extra words: not answered as not done: %s", cmd, got)
+		}
+		w.onPullRequest(4, "the-owner", "/"+cmd)
+		if w.state() == before {
+			t.Errorf("/%s alone changed nothing, so the check above proves nothing", cmd)
 		}
 	}
 }
