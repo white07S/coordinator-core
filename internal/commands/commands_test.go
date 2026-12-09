@@ -30,6 +30,31 @@ func TestParseReviewCommands(t *testing.T) {
 	}
 }
 
+// A /spec takes every line of its paragraph, up to a blank line or the next command.
+func TestParseMultiLineSpec(t *testing.T) {
+	got := Parse("/spec First line\nsecond line\n\nthanks\n/spec Another\n/review")
+	want := []Command{{"spec", "First line\nsecond line"}, {"spec", "Another"}, {"review", ""}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("%q", got)
+	}
+}
+
+// A command with more on its line, and one the coordinator does not know, are answered.
+func TestCommandsNeverSkippedInSilence(t *testing.T) {
+	w := newWorld(t)
+	w.exec(`update claims set state = 'review', lease_until = null, pull_number = 4 where repo = $1`, w.repo)
+	w.comment(2, "the-owner", "/drop 1 not a defect, see the spec")
+	w.comment(2, "the-owner", "/uphold 2 agreed")
+	w.comment(2, "the-owner", "/frobnicate now")
+	got := strings.Join(w.writes(2), "\n")
+	for _, want := range []string{"`/drop 1 not a defect, see the spec`: `/drop` takes the finding alone, as `/drop 3`",
+		"`/uphold 2 agreed`: `/uphold` takes the finding alone, as `/uphold 3`", "`/frobnicate`: not a command"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in:\n%s", want, got)
+		}
+	}
+}
+
 func TestSpecRecordsSourceComment(t *testing.T) {
 	w := newWorld(t)
 	w.exec(`update claims set state = 'review', lease_until = null, pull_number = 4 where repo = $1`, w.repo)
@@ -55,7 +80,7 @@ func TestSpecRecordsSourceComment(t *testing.T) {
 func TestParse(t *testing.T) {
 	got := Parse("Thanks.\n/approve\n  /assign codex  \nsee /tmp/x for details\n/dup-of #12\n`/release`\n> /reject\n" +
 		"```\n/reject\n```\n    /release\n\t/release\n/Dup-OK\n/approve now please")
-	want := []Command{{"approve", ""}, {"assign", "codex"}, {"dup-of", "#12"}, {"dup-ok", ""}}
+	want := []Command{{"approve", ""}, {"assign", "codex"}, {"dup-of", "#12"}, {"dup-ok", ""}, {"approve", "now please"}}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("%v", got)
 	}

@@ -14,8 +14,10 @@ knows them. The mechanisms are in [DESIGN.md §10](../DESIGN.md#10-talking-to-it
   marker), is conversation.
 - **Where.** On an issue of a watched repository, every command below. On a pull request, only
   the review stage's: `/uphold`, `/drop`, `/spec` and `/review`.
-- **How.** A command is a line that holds only `/<command>` and at most one argument (`/spec`
-  takes the rest of its line). Lines in fenced code blocks, indented code and quotes are
+- **How.** A command is a line that holds only `/<command>` and at most one argument; a
+  command with more on its line is answered, not done (`/drop 3`, never `/drop 3 <reason>`: the
+  reason goes in a comment of its own). `/spec` takes its whole paragraph, up to a blank line or
+  the next command. Lines in fenced code blocks, indented code and quotes are
   examples, not commands. A comment may hold several commands, but only one closing command
   (`/reject` or `/dup-of`).
 - **Once.** Each comment is handled once, by its id. A command added by editing an old comment

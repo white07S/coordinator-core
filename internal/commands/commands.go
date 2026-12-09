@@ -1,6 +1,6 @@
 // Package commands handles the owner's commands, written as comments on an issue
 // (DESIGN §10): /approve, /ready, /reject, /assign claude|codex, /release, /urgent,
-// /split-ok, /dup-ok, /dup-of #n. A command is the first word of a line of the comment; each comment is
+// /split-ok, /dup-ok, /dup-of #n. A command is the first word of a line of the comment, and a /spec goes on over the lines after it; each comment is
 // handled once (the poller's inbox, by comment id; a command added by editing a comment later is
 // not seen) and answered with one comment. Only the owner's comments count: anyone else's, and the
 // coordinator's own (marked), are not commands. That rests on the workers having a GitHub identity
@@ -49,9 +49,12 @@ type Command struct {
 	Arg  string // assign: the provider; dup-of: the issue number
 }
 
-var line = regexp.MustCompile(`^/([A-Za-z-]+)(?:[ \t]+(\S+))?[ \t]*$`)
+// line is a command and the rest of its line. A command that takes one word, or nothing, is
+// answered when more follows it, never skipped.
+var line = regexp.MustCompile(`^/([A-Za-z-]+)(?:[ \t]+(\S.*?))?[ \t]*$`)
 
-// specLine is /spec and the rest of its line, the owner's amendment of the issue.
+// specLine is /spec and the rest of its line, the owner's amendment of the issue. The amendment
+// goes on over the lines that follow, up to a blank line, a command or a code block.
 var specLine = regexp.MustCompile(`^/spec[ \t]+(\S.*?)[ \t]*$`)
 
 // Parse finds the commands of a comment: lines that are only a command (and its argument),
@@ -60,23 +63,38 @@ var specLine = regexp.MustCompile(`^/spec[ \t]+(\S.*?)[ \t]*$`)
 func Parse(body string) []Command {
 	var out []Command
 	fenced := false
-	for _, l := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+	for i := 0; i < len(lines); i++ {
+		l := lines[i]
 		t := strings.TrimSpace(l)
 		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
 			fenced = !fenced
 			continue
 		}
-		if fenced || strings.HasPrefix(l, "    ") || strings.HasPrefix(l, "\t") {
+		if fenced || isCode(l) {
 			continue
 		}
 		if m := specLine.FindStringSubmatch(t); m != nil {
-			out = append(out, Command{Name: "spec", Arg: m[1]})
+			text := m[1]
+			for i+1 < len(lines) {
+				next := strings.TrimSpace(lines[i+1])
+				if next == "" || strings.HasPrefix(next, "/") || strings.HasPrefix(next, "```") ||
+					strings.HasPrefix(next, "~~~") || isCode(lines[i+1]) {
+					break
+				}
+				text += "\n" + next
+				i++
+			}
+			out = append(out, Command{Name: "spec", Arg: text})
 		} else if m := line.FindStringSubmatch(t); m != nil {
 			out = append(out, Command{Name: strings.ToLower(m[1]), Arg: m[2]})
 		}
 	}
 	return out
 }
+
+// isCode: an indented line is an example, never a command.
+func isCode(l string) bool { return strings.HasPrefix(l, "    ") || strings.HasPrefix(l, "\t") }
 
 // Handle applies the comment's commands in the poller's transaction (no I/O: outbox writes only).
 func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, e poller.Event) error {
@@ -337,6 +355,10 @@ func (h *Handler) review(ctx context.Context, tx pgx.Tx, repo string, number int
 	}
 	if (cmd.Name == "uphold" || cmd.Name == "drop") && cmd.Arg == "" {
 		return fmt.Sprintf("`/%s`: name the finding, as `/%s 3`.", cmd.Name, cmd.Name), nil
+	}
+	if (cmd.Name == "uphold" || cmd.Name == "drop") && strings.ContainsAny(cmd.Arg, " \t") {
+		return fmt.Sprintf("`/%s %s`: `/%s` takes the finding alone, as `/%s 3`; a reason goes in a comment of its own. Not done.",
+			cmd.Name, cmd.Arg, cmd.Name, cmd.Name), nil
 	}
 	if cmd.Name == "review" && cmd.Arg != "" {
 		return "`/review " + cmd.Arg + "`: `/review` takes nothing after it; not done.", nil
