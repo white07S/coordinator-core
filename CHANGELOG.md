@@ -5,6 +5,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.2.5
+
 Upgrading: the database schema goes from 48 to 50 (`coordinator migrate`). Migration 0050 adds
 `claims.handoff_waiting`. Migration 0049 adds `issues.github_labels` (what GitHub shows, filled
 from `labels`) and `issues.labels_read_at`; `issues.labels` is now the labels the coordinator
