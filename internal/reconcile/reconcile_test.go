@@ -1043,19 +1043,14 @@ func (w *world) trusted(n int) []string {
 	return l
 }
 
-// A label the workers' account adds is not acted on: not by the queue order, not as a hold. The
-// same labels from the owner are.
+// A label the workers' account adds is not acted on: it is in the mirror of what GitHub shows
+// and not among the labels decisions use.
 func TestLabelsOfTheWorkersAccountAreNotActedOn(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
-	repo := github.Repo(w.repo)
-	a, b := w.issue("a"), w.issue("b")
-	agent := w.agent()
-	if _, _, err := w.workers.AddLabels(ctx, repo, b, []string{"urgent"}); err != nil {
-		t.Fatal(err)
-	}
-	for _, l := range []string{"changes-requested", "who:human-only", "needs-template", "possible-duplicate", "owner:other"} {
-		if _, _, err := w.workers.AddLabels(ctx, repo, a, []string{l}); err != nil {
+	a := w.issue("a")
+	for _, l := range []string{"changes-requested", "who:human-only", "urgent", "needs-template", "owner:other"} {
+		if _, _, err := w.workers.AddLabels(ctx, github.Repo(w.repo), a, []string{l}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1066,25 +1061,81 @@ func TestLabelsOfTheWorkersAccountAreNotActedOn(t *testing.T) {
 	if got := w.count(`select count(*) from issues where repo = $1 and number = $2 and cardinality(github_labels) = 5`, w.repo, a); got != 1 {
 		t.Fatal("the mirror lost what GitHub shows")
 	}
-	// Issue a is first on the board and none of its holds holds it; b's urgent does not put it first.
-	next, err := w.claims.ClaimNext(ctx, agent, "", newUUID())
-	if err != nil || next.Claim == nil || next.Claim.Issue != a {
-		t.Fatalf("claim: %+v %v", next, err)
+}
+
+// `urgent` puts an issue first in the order of claims; the same label from the workers' account
+// does not.
+func TestUrgentIsTheOwnersAlone(t *testing.T) {
+	for _, by := range []string{"owner", "workers"} {
+		t.Run(by, func(t *testing.T) {
+			w := newWorld(t)
+			a, b := w.issue("a"), w.issue("b") // a is first on the board
+			client := w.owner
+			want := b
+			if by == "workers" {
+				client, want = w.workers, a
+			}
+			if _, _, err := client.AddLabels(context.Background(), github.Repo(w.repo), b, []string{"urgent"}); err != nil {
+				t.Fatal(err)
+			}
+			w.poll()
+			next, err := w.claims.ClaimNext(context.Background(), w.agent(), "", newUUID())
+			if err != nil || next.Claim == nil || next.Claim.Issue != want {
+				t.Fatalf("claimed %+v, want #%d: %v", next, want, err)
+			}
+		})
 	}
-	// The owner's labels count (on b, and its urgent again: after the owner's removal and addition).
-	laterSecond()
-	if _, err := w.owner.RemoveLabel(ctx, repo, b, "urgent"); err != nil {
-		t.Fatal(err)
+}
+
+// `who:human-only` keeps agents off an issue; the same label from the workers' account does not.
+func TestHumanOnlyIsTheOwnersAlone(t *testing.T) {
+	for _, by := range []string{"owner", "workers"} {
+		t.Run(by, func(t *testing.T) {
+			w := newWorld(t)
+			a := w.issue("a")
+			client, claimed := w.owner, false
+			if by == "workers" {
+				client, claimed = w.workers, true
+			}
+			if _, _, err := client.AddLabels(context.Background(), github.Repo(w.repo), a, []string{"who:human-only"}); err != nil {
+				t.Fatal(err)
+			}
+			w.poll()
+			next, err := w.claims.ClaimNext(context.Background(), w.agent(), "", newUUID())
+			if err != nil || (next.Claim != nil) != claimed {
+				t.Fatalf("claim %+v, want claimed=%v: %v", next, claimed, err)
+			}
+		})
 	}
-	laterSecond()
-	for _, l := range []string{"urgent", "who:human-only"} {
-		if _, _, err := w.owner.AddLabels(ctx, repo, b, []string{l}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	w.poll()
-	if got := w.trusted(b); !slices.Equal(got, []string{"urgent", "who:human-only"}) {
-		t.Fatalf("the owner's labels: %v", got)
+}
+
+// `changes-requested` is what starts a review round again: a claim in review is marked for one
+// when the owner puts the label on, and not when the workers' account does.
+func TestChangesRequestedIsTheOwnersAlone(t *testing.T) {
+	for _, by := range []string{"owner", "workers"} {
+		t.Run(by, func(t *testing.T) {
+			w := newWorld(t)
+			n := w.issue("x")
+			c := w.claimDelivered(w.agent())
+			exec(t, w.s, `update claims set state = 'review' where id = $1::uuid`, c.ID)
+			client := w.owner
+			if by == "workers" {
+				client = w.workers
+			}
+			if _, _, err := client.AddLabels(context.Background(), github.Repo(w.repo), n, []string{"changes-requested"}); err != nil {
+				t.Fatal(err)
+			}
+			w.poll()
+			if err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+				return w.claims.ObserveChangesRequested(ctx, tx, w.repo, []int{n})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			got := w.count(`select count(*) from claims where id = $1::uuid and changes_requested`, c.ID) == 1
+			if got != (by == "owner") {
+				t.Fatalf("changes_requested = %v after the label from %s", got, by)
+			}
+		})
 	}
 }
 

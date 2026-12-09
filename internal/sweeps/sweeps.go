@@ -147,7 +147,7 @@ func (s *Sweeper) Sweep(ctx context.Context) error {
 // Each read uses one committed statement snapshot of issues and their blockers
 // (claims.IssueBlockersSQL); unknown states or versions cannot authorize an unblock.
 func readIssues(ctx context.Context, tx pgx.Tx, repos []string) ([]issue, error) {
-	rows, err := tx.Query(ctx, `select i.repo,i.number,i.body,array(select l from unnest(i.labels) l where l = any(i.github_labels)),i.created_at > baseline.started_at,
+	rows, err := tx.Query(ctx, `select i.repo,i.number,i.body,i.labels,i.created_at > baseline.started_at,
 		d.brepo,d.bnum,coalesce(d.closed,false),d.closed_at,coalesce(d.fresh,false)
 		from issues i join sweep_baselines baseline on baseline.repo=i.repo
 		left join lateral (`+claims.IssueBlockersSQL+`) d on true

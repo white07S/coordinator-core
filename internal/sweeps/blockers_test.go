@@ -84,3 +84,21 @@ func TestUntrustedBlockedLabelIsLeftAlone(t *testing.T) {
 		t.Fatalf("comments: %+v", got)
 	}
 }
+
+// `blocked` that the workers' account took off (GitHub shows it gone, the trusted labels keep it)
+// changes nothing: with every blocker closed the sweep unblocks and says so, as it does when the
+// label was never touched.
+func TestBlockedRemovedByTheWorkersAccountStillUnblocks(t *testing.T) {
+	e := newEnv(t)
+	blocker := e.add(e.repos[1], validBody)
+	task := e.add(e.repos[0], blockedBy(blocker), "blocked")
+	e.close(blocker)
+	e.poll()
+	e.exec(`update issues set github_labels = array[]::text[] where repo = $1 and number = $2`, string(task.repo), task.number)
+	e.sweep()
+	e.drain()
+	got := e.f.Issue(task.repo, task.number).Comments
+	if len(got) != 1 || !strings.Contains(got[0].Body, "Unblocked by "+blocker.String()) {
+		t.Fatalf("comments: %+v", got)
+	}
+}
