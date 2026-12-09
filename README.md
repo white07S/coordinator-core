@@ -278,7 +278,7 @@ A path may start with `~/`, the runner's home.
 | `build_host.connect_timeout` | duration | `5s` | how long a connection may take | `"5s"` |
 | `build_host.max_duration` | duration | `15m` | how long a whole remote attempt may take | `"15m"` |
 | `push_check.max_file_bytes` | whole number | `5242880` (5 MiB) | a push to a public repository may add or change no larger file | `1048576` |
-| `push_check.build_output` | list of name patterns | `[]` | more names refused in a push to a public repository, beside `target*`, `node_modules`, `*.o`, `*.rlib` and `*.rmeta`, which always are: no added path may have a part matching one | `["dist", "*.log"]` |
+| `push_check.build_output` | list of name patterns | `[]` | more names refused in a push to a public repository, beside folders named `target*` or `node_modules` and files named `*.o`, `*.rlib` or `*.rmeta`, which always are: no added path may have a part, folder or file name, matching one | `["dist", "*.log"]` |
 | `push_check.deny_list_file` | absolute path or `~/` | the one `DENY_LIST_FILE` or git's `leakscan.denyList` names | private words a push to a public repository may not hold (format: `scripts/leakscan.py`) | `"~/.config/coordinator/deny-list"` |
 
 Workers' pushes to a public repository are checked on the runner's machine, which needs Python 3

@@ -96,8 +96,6 @@ func TestPushCheckRefuses(t *testing.T) {
 			p.git("commit", "-q", "-m", "work: build")
 		}, []string{`build output: "sub/target-x/" (2 files)`}},
 		"node_modules":   {func(p *pushRepo) { p.commit("work: x", "web/node_modules/m/i.js", "x") }, []string{`"web/node_modules/"`}},
-		"a target file":  {func(p *pushRepo) { p.commit("work: x", "internal/target_test.go", "x") }, []string{`"internal/target_test.go"`}},
-		"objects":        {func(p *pushRepo) { p.commit("work: x", "a/b.rlib", "x") }, []string{`"a/b.rlib"`}},
 		"a large file":   {func(p *pushRepo) { p.commit("work: x", "big.bin", strings.Repeat("x", 101)) }, []string{`size limit of 100 bytes: "big.bin"`}},
 		"private text":   {func(p *pushRepo) { p.commit("work: x", "notes.md", "the Secret-Word\n") }, []string{`'notes.md': deny-list entry 1`}},
 		"a private name": {func(p *pushRepo) { p.commit("work: x", "secret-word.md", "x") }, []string{`'secret-word.md': deny-list entry 1 in its name`}},
@@ -136,6 +134,30 @@ func TestPushCheckRefuses(t *testing.T) {
 	}
 }
 
+// The built-in folder names refuse folders only, the built-in file names the file only.
+func TestPushCheckBuildOutputNames(t *testing.T) {
+	for file, want := range map[string]string{
+		"src/target.rs":         "",
+		"src/target_weights.rs": "",
+		"foo.o/a.rs":            "",
+		"target/x":              "target/",
+		"rust/target-w/y":       "rust/target-w/",
+		"web/node_modules/a.js": "web/node_modules/",
+		"a/b.o":                 "a/b.o",
+		"x/lib.rlib":            "x/lib.rlib",
+		"x/m.rmeta":             "x/m.rmeta",
+	} {
+		t.Run(file, func(t *testing.T) {
+			p := newPushRepo(t)
+			p.commit("work: x", file, "x")
+			got := p.check(PushCheck{})
+			if want == "" && got != "" || want != "" && !strings.Contains(got, `build output: "`+want+`"`) {
+				t.Fatalf("want %q refused, got:\n%s", want, got)
+			}
+		})
+	}
+}
+
 // What is committed counts, not the working tree; what the remote has already is not checked
 // again; a name that only holds "target" further in is no build output.
 func TestPushCheckPasses(t *testing.T) {
@@ -158,9 +180,12 @@ func TestPushCheckBuildOutputAdds(t *testing.T) {
 	p := newPushRepo(t)
 	p.commit("work: x", "target/out", "x")
 	p.commit("work: y", "web/dist/a.js", "x")
-	for _, list := range [][]string{{}, {"dist"}} {
+	p.commit("work: z", "web/app.log", "x")
+	for _, list := range [][]string{{}, {"dist", "*.log"}} {
 		got := p.check(PushCheck{BuildOutput: list})
-		if !strings.Contains(got, `"target/"`) || strings.Contains(got, `"web/dist/"`) != (len(list) > 0) {
+		added := len(list) > 0 // a configured pattern matches a folder or a file name
+		if !strings.Contains(got, `"target/"`) || strings.Contains(got, `"web/dist/"`) != added ||
+			strings.Contains(got, `"web/app.log"`) != added {
 			t.Fatalf("with %q:\n%s", list, got)
 		}
 	}

@@ -9,6 +9,9 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
   is `handoff-push`: added build output, files over 5 MiB and anything the leak scan refuses are
   refused by name. The runner's machine needs Python 3 for it. Options: `push_check` in the
   runner's file.
+- runner: the push check's built-in `target*` and `node_modules` match an added path's folders
+  only, and `*.o`, `*.rlib` and `*.rmeta` its file name only, so a source file such as `target.rs`
+  is no longer refused. Patterns of `push_check.build_output` still match any part.
 - review: `/spec reviewer: <text>` is a note to the reviewer alone; workers are not given it, and
   their prompts say that lines addressed to the reviewer are not for them.
 - config: the runner's file takes an optional `build_host` section (the account and address, the

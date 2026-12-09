@@ -100,8 +100,10 @@ repository's hooks still run). The `pre-push` hook asks the remote where its bra
 are (fetching what is missing), looks at the commits it does not have yet, one by one, never at
 the working tree, and refuses the push when they hold:
 
-- an added path with a part matching `target*`, `node_modules`, `*.o`, `*.rlib` or `*.rmeta`
-  (folders and files alike), or a pattern of `push_check.build_output`;
+- an added path with a folder matching `target*` or `node_modules`, or a file name matching
+  `*.o`, `*.rlib` or `*.rmeta` (so `src/target.rs` and a folder `foo.o/` pass);
+- an added path with any part, folder or file name, matching a pattern of
+  `push_check.build_output`;
 - an added or changed file over `push_check.max_file_bytes` (by default 5 MiB);
 - anything `scripts/leakscan.py` refuses: a word of the deny-list in a file, a path, a branch or
   tag name or a commit message, a tool or session trailer, a tool as author.
@@ -112,9 +114,9 @@ check runs before `coordinator handoff-push` pushes a handed-off commit.
 
 **What to do.** The worker is told to remove the named files from the commits that are not pushed
 yet and push again. Rewriting those commits is needed: deleting a file in a new commit still
-publishes it. Nothing already pushed is touched. The build-output names above cannot be switched
-off: a new file or folder that is no build output but matches one (`targets.go`) needs another
-name, or a maintainer's push. The size limit is `push_check` in the runner's file; a change takes
+publishes it. Nothing already pushed is touched. The built-in build-output names above cannot be
+switched off: a new file or folder that is no build output but matches one (a source folder
+`targets/`) needs another name, or a maintainer's push. The size limit is `push_check` in the runner's file; a change takes
 effect at the next session the runner starts.
 
 The check catches mistakes. A session that runs `git push --no-verify` or changes its own

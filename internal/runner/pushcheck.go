@@ -27,8 +27,8 @@ import (
 type PushCheck struct {
 	// MaxFileBytes: no file added or changed may be larger (default 5 MiB).
 	MaxFileBytes int64 `json:"max_file_bytes"`
-	// BuildOutput are name patterns (path.Match) refused beside requiredBuildOutput: no added
-	// path may have a part matching one of either.
+	// BuildOutput are name patterns (path.Match) refused beside the built-in ones: no added path
+	// may have a part, folder or file name, matching one.
 	BuildOutput []string `json:"build_output"`
 	// DenyListFile is leakscan.py's deny-list; empty: the one the environment or git names.
 	DenyListFile string `json:"deny_list_file"`
@@ -36,8 +36,12 @@ type PushCheck struct {
 
 const defaultMaxFileBytes = 5 << 20
 
-// requiredBuildOutput is always refused; the runner's file can add to it, not take from it.
-var requiredBuildOutput = []string{"target*", "node_modules", "*.o", "*.rlib", "*.rmeta"}
+// The built-in names are always refused; the runner's file can add to them, not take from them.
+// Each kind is matched only where it is build output, so that a source file target.rs passes.
+var (
+	buildFolders = []string{"target*", "node_modules"}  // against an added path's folders
+	buildFiles   = []string{"*.o", "*.rlib", "*.rmeta"} // against its file name
+)
 
 // refusedLines is how many findings a refusal lists.
 const refusedLines = 40
@@ -140,7 +144,6 @@ func (c PushCheck) Check(ctx context.Context, dir, remote string, refs []PushedR
 	if limit <= 0 {
 		limit = defaultMaxFileBytes
 	}
-	patterns := slices.Concat(requiredBuildOutput, c.BuildOutput)
 	seen := map[pushedFile]bool{}
 	for _, f := range files {
 		if seen[f] {
@@ -150,7 +153,7 @@ func (c PushCheck) Check(ctx context.Context, dir, remote string, refs []PushedR
 		// The path itself is public too, whatever the file holds.
 		fmt.Fprintf(&scan, "name\x00%s\x00", f.path)
 		if f.added {
-			if at := buildOutput(f.path, patterns); at != "" {
+			if at := buildOutput(f.path, c.BuildOutput); at != "" {
 				found.add("build output", at)
 				continue
 			}
@@ -171,19 +174,21 @@ func (c PushCheck) Check(ctx context.Context, dir, remote string, refs []PushedR
 	return errors.New(found.String() + leaks)
 }
 
-// buildOutput is the start of file up to its first part that a pattern matches, "" with none.
-func buildOutput(file string, patterns []string) string {
+// buildOutput is the start of file up to its first part that is build output, "" with none; extra
+// are the configured patterns, which match any part.
+func buildOutput(file string, extra []string) string {
 	parts := strings.Split(file, "/")
 	for i, part := range parts {
-		if slices.ContainsFunc(patterns, func(p string) bool {
+		matches := func(p string) bool {
 			ok, _ := path.Match(p, part)
 			return ok
-		}) {
-			at := strings.Join(parts[:i+1], "/")
-			if i < len(parts)-1 {
-				at += "/"
-			}
-			return at
+		}
+		builtIn, end := buildFolders, "/"
+		if i == len(parts)-1 {
+			builtIn, end = buildFiles, ""
+		}
+		if slices.ContainsFunc(builtIn, matches) || slices.ContainsFunc(extra, matches) {
+			return strings.Join(parts[:i+1], "/") + end
 		}
 	}
 	return ""
