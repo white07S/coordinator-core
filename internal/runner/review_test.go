@@ -340,3 +340,35 @@ func TestSandboxedCacheFolders(t *testing.T) {
 		}
 	}
 }
+
+// Run for real: a build in the sandbox writes its worktree and the given cache folders, and
+// nothing else of the host (its home, its /tmp) keeps a write.
+func TestSandboxedWritesOnlyTheGivenFolders(t *testing.T) {
+	home, wt, goCache, target := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	probe, ok := Sandboxed(home, wt, "", "", []string{"true"})
+	if !ok {
+		t.Skip("no bubblewrap")
+	}
+	if err := exec.Command(probe[0], probe[1:]...).Run(); err != nil {
+		t.Skipf("bubblewrap cannot run here: %v", err)
+	}
+	script := `touch "$1/a" "$2/b" "$3/c" "$4/d" /tmp/escape && ! touch /usr/escape`
+	args := []string{"sh", "-c", script, "sh", wt, goCache, target, home}
+	w, _ := Sandboxed(home, wt, goCache, target, args)
+	if out, err := exec.Command(w[0], w[1:]...).CombinedOutput(); err != nil {
+		t.Fatalf("sandbox run: %v: %s", err, out)
+	}
+	for _, f := range []string{filepath.Join(wt, "a"), filepath.Join(goCache, "b"), filepath.Join(target, "c")} {
+		if _, err := os.Stat(f); err != nil {
+			t.Errorf("a given folder is not writable: %v", err)
+		}
+	}
+	if _, err := os.Stat("/tmp/escape"); err == nil {
+		os.Remove("/tmp/escape")
+		t.Error("a write to /tmp reached the host")
+	}
+	// The home is an empty tmpfs: its write succeeded inside and left nothing outside.
+	if _, err := os.Stat(filepath.Join(home, "d")); err == nil {
+		t.Error("a write to the home reached the host")
+	}
+}
