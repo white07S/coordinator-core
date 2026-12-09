@@ -101,3 +101,24 @@ func TestPushHandoffRefused(t *testing.T) {
 		}
 	}
 }
+
+// A fix round's commit goes to the open pull request's branch: pushed with the same checks, and
+// no second pull request is opened.
+func TestPushHandoffToAnOpenPullRequest(t *testing.T) {
+	f := &fakeGit{head: handed, files: ".github/workflows/ci.yml\n"}
+	h := handoff{repo: "o/r", issue: 37, pull: 40, agent: "a", branch: "37-x-f1-abc", sha: handed}
+	url, err := pushHandoff(context.Background(), f.run, "/c", h)
+	if err != nil || url != "https://github.com/o/r/pull/40" {
+		t.Fatalf("%q %v", url, err)
+	}
+	var pushed bool
+	for _, c := range f.calls {
+		if c[0] == "gh" {
+			t.Fatalf("opened a pull request: %q", c)
+		}
+		pushed = pushed || strings.Join(c, " ") == "git -C /c push origin "+handed+":refs/heads/37-x-f1-abc"
+	}
+	if !pushed {
+		t.Fatalf("not pushed: %q", f.calls)
+	}
+}

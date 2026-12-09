@@ -178,7 +178,7 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 // Reviews start whenever the dispatcher is enabled, the run-time switch off too: a review only
 // reads, and a repository held from new work still has its pull requests reviewed.
 func (d *Dispatcher) Round(ctx context.Context) error {
-	errs := []error{d.releaseEnded(ctx), d.fixesPushed(ctx), d.checkConflicts(ctx), d.checkChecks(ctx), d.checkGates(ctx), d.renewPaused(ctx), d.reviewsEnded(ctx),
+	errs := []error{d.releaseEnded(ctx), d.fixesPushed(ctx), d.handoffsPushed(ctx), d.checkConflicts(ctx), d.checkChecks(ctx), d.checkGates(ctx), d.renewPaused(ctx), d.reviewsEnded(ctx),
 		d.queueEnds(ctx), d.queueReviewEnds(ctx), d.queueCleanups(ctx), d.queueReviewCleanups(ctx)}
 	var paused []string
 	starting, err := d.starting(ctx)
@@ -785,11 +785,13 @@ func (d *Dispatcher) notices(ctx context.Context, starting bool, paused []string
 		return err
 	}
 	// A worker's commit that changes .github/workflows, handed to a maintainer: a maintainer pushes
-	// it and opens the pull request; the notice stays until that pull request is open.
+	// it (and opens the pull request, for a first round's); the notice stays until the pull
+	// request is open, or, for a fix round's, until the branch's head is that commit.
 	if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			select repo, issue, agent, coalesce(branch, ''), handoff_sha from claims
-			 where closed_at is null and state = 'review' and handoff_at is not null and pull_number is null`)
+			select repo, issue, agent, coalesce(branch, ''), handoff_sha, handoff_waiting from claims
+			 where closed_at is null and ((state = 'review' and handoff_at is not null and pull_number is null)
+			                              or (handoff_waiting and pull_number is not null))`)
 		if err != nil {
 			return err
 		}
@@ -797,15 +799,21 @@ func (d *Dispatcher) notices(ctx context.Context, starting bool, paused []string
 		for rows.Next() {
 			var repo, agent, branch, sha string
 			var issue int
-			if err := rows.Scan(&repo, &issue, &agent, &branch, &sha); err != nil {
+			var fix bool
+			if err := rows.Scan(&repo, &issue, &agent, &branch, &sha, &fix); err != nil {
 				return err
+			}
+			what := fmt.Sprintf("pushes the branch `%s` as the owner and opens the pull request (Closes #%d); the claim then goes to "+
+				"review as usual.", branch, issue)
+			if fix {
+				what = fmt.Sprintf("pushes the commit to the branch `%s` of the open pull request as the owner; the fix round then "+
+					"counts as pushed and the review runs.", branch)
 			}
 			firing = append(firing, notify.Notice{Incident: fmt.Sprintf("worker-handoff-%s-%d", strings.ReplaceAll(repo, "/", "-"), issue),
 				Route: d.Route, Severity: "warning",
 				Title: fmt.Sprintf("%s#%d: %s's commit %s changes .github/workflows; a maintainer pushes it", repo, issue, agent, short(sha)),
 				Body: fmt.Sprintf("The worker token may not push workflow files. In the coordinator's checkout on the runner's machine, `coordinator handoff-push %s %d` "+
-					"pushes the branch `%s` as the owner and opens the pull request (Closes #%d); the claim then goes to "+
-					"review as usual.", repo, issue, branch, issue)})
+					"%s", repo, issue, what)})
 		}
 		return rows.Err()
 	}); err != nil {

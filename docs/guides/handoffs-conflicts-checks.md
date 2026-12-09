@@ -37,13 +37,23 @@ origin/main...HEAD`, with the pull request's base for `main`). The call is refus
 
 - when none of the files is under `.github/workflows/` (the worker pushes those itself);
 - on a stale fence, or for a claim handed off already;
-- while a pull request from the branch is open (yours would be a second one; the worker says in
-  its own pull request that its last commit waits for a push).
+- while a pull request from the branch is open, unless the caller is a fix round's session (see
+  below): a first hand-off would make a second pull request.
 
 **What the coordinator does.** The claim goes to review with no lease and no pull request, and
 keeps the commit. The issue gets a comment and Status In Review. The session ends like a review
 claim's; the worktree and the branch stay. The notice `worker-handoff-<repo>-<issue>` fires at
 once and lasts until the pull request is open.
+
+**In a fix round.** A fix round's session (the claim is in review, with an open pull request)
+hands off the same way. The claim keeps the commit and records that it waits for a push; the
+pull request gets a comment, and Status and the claim's state do not change. The notice
+`worker-handoff-<repo>-<issue>` fires at once and lasts until the pull request's branch is at
+that commit. `coordinator handoff-push` pushes the commit to that branch, with the same checks,
+and opens no second pull request. When the round was judged before the push (its session ended,
+so it was abandoned as unpushed and `changes-requested` stayed), the push of the handed-off
+commit is taken as the round's own: the round ends as pushed, the coordinator removes
+`changes-requested`, and the review runs; no label has to be changed by hand.
 
 **What you do.** Read the commit first: a workflow runs in CI with the repository's secrets, and
 the command below checks where the commit is, not what it does. Then, on the runner's machine, in

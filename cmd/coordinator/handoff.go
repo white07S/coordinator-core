@@ -17,11 +17,11 @@ import (
 // handoff is a claim waiting for a maintainer's push.
 type handoff struct {
 	repo, agent, branch, sha, title string
-	issue                           int
+	issue, pull                     int  // pull: the open pull request a fix round's commit goes to; 0 for a first round's
 	public                          bool // a public repository: no agent's name in the pull request
 }
 
-// handoffPush pushes a worker's handed-off branch as the owner and opens its pull request:
+// handoffPush pushes a worker's handed-off branch as the owner and opens its pull request (a fix round's commit goes to the open one):
 // `coordinator handoff-push <repo> <issue>`, from the coordinator's checkout. The claim, its branch and commit come from the deployment's
 // database; the checkout from the runner's file. The pull request is paired with the claim by
 // prflow, as a worker's own would be.
@@ -49,10 +49,11 @@ func handoffPush(ctx context.Context, path, runnerPath, repo, issue string) erro
 	defer s.Close()
 	h := handoff{repo: repo, issue: n, public: cfg.Tracker.GitHub.IsPublic(repo)}
 	err = s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select c.agent, coalesce(c.branch, ''), c.handoff_sha, coalesce(i.title, '')
+		return tx.QueryRow(ctx, `select c.agent, coalesce(c.branch, ''), c.handoff_sha, coalesce(i.title, ''), case when c.handoff_waiting then coalesce(c.pull_number, 0) else 0 end
 			  from claims c left join issues i on i.repo = c.repo and i.number = c.issue
-			 where c.repo = $1 and c.issue = $2 and c.closed_at is null and c.state = 'review'
-			   and c.handoff_at is not null and c.pull_number is null`, repo, n).Scan(&h.agent, &h.branch, &h.sha, &h.title)
+			 where c.repo = $1 and c.issue = $2 and c.closed_at is null
+			   and ((c.state = 'review' and c.handoff_at is not null and c.pull_number is null)
+			        or (c.handoff_waiting and c.pull_number is not null))`, repo, n).Scan(&h.agent, &h.branch, &h.sha, &h.title, &h.pull)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("handoff-push: %s#%d has no commit waiting for a maintainer's push", repo, n)
@@ -69,7 +70,7 @@ func handoffPush(ctx context.Context, path, runnerPath, repo, issue string) erro
 
 // pushHandoff checks in git what the worker said (its branch is at the commit, and the commit
 // changes .github/workflows against the base), pushes that commit to the branch on GitHub as the
-// owner, and opens the pull request. Nothing else is pushed.
+// owner, and opens the pull request unless one is open. Nothing else is pushed.
 func pushHandoff(ctx context.Context, run runner.Run, checkout string, h handoff) (string, error) {
 	git := func(args ...string) (string, error) {
 		out, err := run(ctx, nil, "git", append([]string{"-C", checkout}, args...)...)
@@ -107,6 +108,9 @@ func pushHandoff(ctx context.Context, run runner.Run, checkout string, h handoff
 	}
 	if _, err := git("push", "origin", h.sha+":refs/heads/"+h.branch); err != nil {
 		return "", err
+	}
+	if h.pull != 0 { // a fix round's commit: the pull request is open already
+		return fmt.Sprintf("https://github.com/%s/pull/%d", h.repo, h.pull), nil
 	}
 	title := fmt.Sprintf("#%d: %s", h.issue, h.title)
 	body := fmt.Sprintf("Closes #%d\n\nAgent: %s\n\nA maintainer pushed this branch for the worker: it changes %s, which the "+

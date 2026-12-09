@@ -356,33 +356,87 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 		}
 		answered := true
 		err = d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			var issue int
-			// A push may have resolved a conflict too: its evidence is cleared and GitHub asked again.
-			err := tx.QueryRow(ctx, `update claims set fix_base_sha = null, fix_reason = null, fix_pushed_at = now(), changes_requested = false,
-				conflict_seen_at = null, conflict_checked_at = null, checks_checked_at = null, checks_red_at = null, checks_red_head = null,
-				fix_tokens_from = null, fix_waiting = null, last_activity_at = now()
-				 where id = $1::uuid and fix_base_sha = $2 and closed_at is null
-				   and not `+unanswered+` returning issue`,
-				f.claim, f.base).Scan(&issue)
-			if errors.Is(err, pgx.ErrNoRows) {
-				answered = false // or the claim moved on, which abandoning leaves alone
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			// The review stage's request, if it was one, is answered by this push.
-			if _, err := tx.Exec(ctx, `update review_loops set requested_at = null, requested_seen = false, requested_by = null where repo = $1
-				and pull = (select pull_number from claims where id = $2::uuid)`, f.repo, f.claim); err != nil {
-				return err
-			}
-			return outbox.Enqueue(ctx, tx, outbox.Write{Repo: f.repo, Issue: issue,
-				Payload: outbox.Label{Name: "changes-requested", Present: false}})
+			var err error
+			answered, err = answerFix(ctx, tx, f.claim, f.repo, &f.base)
+			return err
 		})
 		errs = append(errs, err)
 		if err == nil && !answered {
 			errs = append(errs, abandon(f, "unanswered"))
 		}
+	}
+	return errors.Join(errs...)
+}
+
+// answerFix takes the branch's head as a changes round's push: the round ends as pushed, the
+// review stage's request is answered and `changes-requested` is removed. base is the head the
+// round began at; nil for a round already abandoned as unpushed (a maintainer pushed its
+// commit later). It reports false, changing nothing, when the claim moved on, no such round is
+// there, or a blocking finding still waits for an answer.
+func answerFix(ctx context.Context, tx pgx.Tx, claim, repo string, base *string) (bool, error) {
+	var issue int
+	// A push may have resolved a conflict too: its evidence is cleared and GitHub asked again.
+	err := tx.QueryRow(ctx, `update claims set fix_base_sha = null, fix_reason = null, fix_pushed_at = now(), changes_requested = false,
+		conflict_seen_at = null, conflict_checked_at = null, checks_checked_at = null, checks_red_at = null, checks_red_head = null,
+		fix_tokens_from = null, fix_waiting = null, last_activity_at = now()
+		 where id = $1::uuid and fix_base_sha is not distinct from $2 and closed_at is null
+		   and ($2::text is not null or (changes_requested and fix_abandoned_at is not null))
+		   and not `+unanswered+` returning issue`,
+		claim, base).Scan(&issue)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// The review stage's request, if it was one, is answered by this push.
+	if _, err := tx.Exec(ctx, `update review_loops set requested_at = null, requested_seen = false, requested_by = null where repo = $1
+		and pull = (select pull_number from claims where id = $2::uuid)`, repo, claim); err != nil {
+		return false, err
+	}
+	return true, outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: issue,
+		Payload: outbox.Label{Name: "changes-requested", Present: false}})
+}
+
+// handoffsPushed ends the wait of a fix round's hand-off (see claims.Handoff) once the branch's
+// head is the handed-off commit: a maintainer pushed it. When that round was abandoned as
+// unpushed (its session ended before the push was possible), the head is taken as the round's
+// push, as if the worker had pushed it: the round ends as pushed and the review runs.
+// A round still under way is left to fixesPushed. Runs with the dispatcher off too.
+func (d *Dispatcher) handoffsPushed(ctx context.Context) error {
+	type waiting struct{ claim, repo, branch, sha string }
+	var ws []waiting
+	if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select id::text, repo, coalesce(branch, ''), handoff_sha from claims
+			 where closed_at is null and handoff_waiting and fix_base_sha is null and pull_number is not null`)
+		if err != nil {
+			return err
+		}
+		ws, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (waiting, error) {
+			var w waiting
+			return w, r.Scan(&w.claim, &w.repo, &w.branch, &w.sha)
+		})
+		return err
+	}); err != nil {
+		return err
+	}
+	var errs []error
+	for _, w := range ws {
+		head, err := d.GitHub.BranchHead(ctx, github.Repo(w.repo), w.branch)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if head.SHA != w.sha {
+			continue
+		}
+		errs = append(errs, d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `update claims set handoff_waiting = false where id = $1::uuid and handoff_sha = $2`, w.claim, w.sha); err != nil {
+				return err
+			}
+			_, err := answerFix(ctx, tx, w.claim, w.repo, nil)
+			return err
+		}))
 	}
 	return errors.Join(errs...)
 }
