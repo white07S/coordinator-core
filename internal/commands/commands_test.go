@@ -39,6 +39,40 @@ func TestParseMultiLineSpec(t *testing.T) {
 	}
 }
 
+// A continuation that only starts with a slash is text, not a command; /SPEC is /spec; a code
+// block, an indented line or a command ends the amendment.
+func TestParseSpecEnds(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want []Command
+	}{
+		{"/spec Read the file\n/path/to/config\nthen apply the rule", []Command{{"spec", "Read the file\n/path/to/config\nthen apply the rule"}}},
+		{"/SPEC Upper\ncase", []Command{{"spec", "Upper\ncase"}}},
+		{"/spec One\n```\ncode\n```\nafter", []Command{{"spec", "One"}}},
+		{"/spec One\n~~~\ncode\n~~~", []Command{{"spec", "One"}}},
+		{"/spec One\n    indented", []Command{{"spec", "One"}}},
+		{"/spec One\n/drop 2", []Command{{"spec", "One"}, {"drop", "2"}}},
+		{"/spec One\n/frobnicate now", []Command{{"spec", "One"}, {"frobnicate", "now"}}},
+		{"/spec One line", []Command{{"spec", "One line"}}},
+	} {
+		if got := Parse(tc.in); fmt.Sprint(got) != fmt.Sprint(tc.want) {
+			t.Errorf("%q: got %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// On a pull request, issue commands are not carried out; the review stage's and unknown ones stay.
+func TestForPull(t *testing.T) {
+	var in []Command
+	for _, n := range append([]string{"uphold", "drop", "spec", "review", "frobnicate"}, issueCommands...) {
+		in = append(in, Command{Name: n, Arg: "x"})
+	}
+	got := forPull(in)
+	if len(got) != 5 {
+		t.Fatalf("%q", got)
+	}
+}
+
 // A command with more on its line, and one the coordinator does not know, are answered.
 func TestCommandsNeverSkippedInSilence(t *testing.T) {
 	w := newWorld(t)
@@ -52,6 +86,48 @@ func TestCommandsNeverSkippedInSilence(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in:\n%s", want, got)
 		}
+	}
+}
+
+// Every command with extra words on its line is answered with what was wrong and not carried
+// out: no write but the reply. Unknown commands are answered on a pull request too.
+func TestExtraWordsAreAnsweredAndNotDone(t *testing.T) {
+	w := newWorld(t)
+	w.exec(`update claims set state = 'review', lease_until = null, pull_number = 4 where repo = $1`, w.repo)
+	n := 0
+	for _, c := range []string{"approve", "ready", "reject", "release", "dup-ok", "split-ok", "urgent", "review", "uphold 1", "drop 1"} {
+		w.comment(1, "the-owner", "/"+c+" and more words")
+		n++
+		got := w.writes(1)
+		if len(got) != n || !strings.Contains(got[len(got)-1], "comment ") {
+			t.Fatalf("/%s: want only an answer more, got %v", c, got)
+		}
+	}
+	w.comment(1, "the-owner", "/assign codex now")
+	w.comment(1, "the-owner", "/dup-of #3 now")
+	for _, bad := range w.writes(1) {
+		if !strings.HasPrefix(bad, "comment ") {
+			t.Fatalf("a rejected command acted: %s", bad)
+		}
+	}
+	if err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		a, err := reviews.Amendments(ctx, tx, w.repo, 4)
+		if err == nil && len(a) != 0 {
+			t.Fatalf("amendments: %v", a)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pr := github.Comment{ID: 99, Body: "/frobnicate now", UpdatedAt: time.Now()}
+	pr.User.Login = "the-owner"
+	if err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		return w.h.Handle(ctx, tx, poller.Event{Kind: poller.PullComment, Repo: github.Repo(w.repo), Number: 4, Comment: &pr})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(w.writes(4), "\n"); !strings.Contains(got, "`/frobnicate`: not a command") {
+		t.Fatalf("no answer on the pull request: %s", got)
 	}
 }
 

@@ -5,6 +5,11 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- commands: every command line is answered. A command with extra words (`/drop 2 because ...`)
+  is answered with what was wrong and not carried out, an unknown command on a pull request is
+  answered too, and a `/spec` (also `/SPEC`) takes the lines after it up to a blank line, a
+  command or a code block; a line that only starts with a slash is part of the text.
+
 ## v0.2.4
 
 Upgrading: no new migration; the schema stays at 0048. Two new notices, `spec-budget-<repo>-<pull>`

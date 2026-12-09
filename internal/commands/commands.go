@@ -1,6 +1,6 @@
 // Package commands handles the owner's commands, written as comments on an issue
 // (DESIGN §10): /approve, /ready, /reject, /assign claude|codex, /release, /urgent,
-// /split-ok, /dup-ok, /dup-of #n. A command is the first word of a line of the comment, and a /spec goes on over the lines after it; each comment is
+// /split-ok, /dup-ok, /dup-of #n. A command is the first word of a line of the comment, and a /spec goes on over the lines after it, up to a blank line, a command or a code block; each comment is
 // handled once (the poller's inbox, by comment id; a command added by editing a comment later is
 // not seen) and answered with one comment. Only the owner's comments count: anyone else's, and the
 // coordinator's own (marked), are not commands. That rests on the workers having a GitHub identity
@@ -55,7 +55,7 @@ var line = regexp.MustCompile(`^/([A-Za-z-]+)(?:[ \t]+(\S.*?))?[ \t]*$`)
 
 // specLine is /spec and the rest of its line, the owner's amendment of the issue. The amendment
 // goes on over the lines that follow, up to a blank line, a command or a code block.
-var specLine = regexp.MustCompile(`^/spec[ \t]+(\S.*?)[ \t]*$`)
+var specLine = regexp.MustCompile(`(?i)^/spec[ \t]+(\S.*?)[ \t]*$`)
 
 // Parse finds the commands of a comment: lines that are only a command (and its argument),
 // written as prose. Lines in a fenced code block, indented code (four spaces or a tab) and quotes
@@ -78,7 +78,7 @@ func Parse(body string) []Command {
 			text := m[1]
 			for i+1 < len(lines) {
 				next := strings.TrimSpace(lines[i+1])
-				if next == "" || strings.HasPrefix(next, "/") || strings.HasPrefix(next, "```") ||
+				if next == "" || line.MatchString(next) || strings.HasPrefix(next, "```") ||
 					strings.HasPrefix(next, "~~~") || isCode(lines[i+1]) {
 					break
 				}
@@ -96,6 +96,22 @@ func Parse(body string) []Command {
 // isCode: an indented line is an example, never a command.
 func isCode(l string) bool { return strings.HasPrefix(l, "    ") || strings.HasPrefix(l, "\t") }
 
+// issueCommands are the commands that act on an issue; a pull request's comment never carries
+// them out. Any other name on a pull request is the review stage's, or unknown and answered as such.
+var issueCommands = []string{"approve", "ready", "reject", "assign", "release", "urgent", "split-ok", "dup-ok", "dup-of"}
+
+// forPull keeps the commands a pull request's comment may carry: the review stage's, and those
+// that are no command at all (answered "not a command").
+func forPull(cmds []Command) []Command {
+	var keep []Command
+	for _, cmd := range cmds {
+		if !slices.Contains(issueCommands, cmd.Name) {
+			keep = append(keep, cmd)
+		}
+	}
+	return keep
+}
+
 // Handle applies the comment's commands in the poller's transaction (no I/O: outbox writes only).
 func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, e poller.Event) error {
 	c := e.Comment
@@ -104,14 +120,7 @@ func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, e poller.Event) error {
 	}
 	cmds := Parse(c.Body)
 	if e.Kind == poller.PullComment { // on a pull request, only the review stage's commands count
-		var keep []Command
-		for _, cmd := range cmds {
-			switch cmd.Name {
-			case "uphold", "drop", "spec", "review":
-				keep = append(keep, cmd)
-			}
-		}
-		cmds = keep
+		cmds = forPull(cmds)
 	}
 	if len(cmds) == 0 || h.Owner == "" || !strings.EqualFold(c.User.Login, h.Owner) {
 		return nil // conversation, or not the owner's: not a command
