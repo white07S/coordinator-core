@@ -68,7 +68,7 @@ func newWorld(t *testing.T) *world {
 	if ok, err := lease.TryAcquire(ctx); !ok || err != nil {
 		t.Fatalf("leader: %v %v", ok, err)
 	}
-	gh := github.New("t", github.Options{BaseURL: f.URL(), WriteSpacing: time.Millisecond, MinPause: 100 * time.Millisecond})
+	gh := github.New("t", github.Options{BaseURL: f.URL(), WriteSpacing: time.Millisecond, MinPause: 100 * time.Millisecond, Worker: "worker"})
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	w := &world{t: t, s: s, f: f, gh: gh, repo: repo, ids: ids,
 		owner:   github.New("owner", github.Options{BaseURL: f.URL(), WriteSpacing: time.Millisecond}),
@@ -1109,5 +1109,28 @@ func TestBlockedRemovedByTheWorkersAccountIsRestored(t *testing.T) {
 	w.deliver()
 	if !slices.Contains(w.labels(a), "blocked") {
 		t.Fatalf("blocked was not put back: %v", w.labels(a))
+	}
+}
+
+// The workers' account taking the owner label off an open claim is nobody's edit: the claim
+// stays, and the label is put back.
+func TestOwnerLabelRemovedByTheWorkersAccountIsRepaired(t *testing.T) {
+	w := newWorld(t)
+	a := w.agent()
+	n := w.issue("x")
+	c := w.claimDelivered(a)
+	laterSecond()
+	if _, err := w.workers.RemoveLabel(context.Background(), github.Repo(w.repo), n, "owner:"+a); err != nil {
+		t.Fatal(err)
+	}
+	w.poll()
+	time.Sleep(100 * time.Millisecond) // the settle time
+	w.round()
+	w.deliver()
+	if !w.open(c.ID) {
+		t.Fatal("the claim was released by the workers' account's edit")
+	}
+	if !slices.Contains(w.labels(n), "owner:"+a) {
+		t.Fatalf("the label was not put back: %v", w.labels(n))
 	}
 }

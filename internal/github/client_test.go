@@ -493,3 +493,33 @@ func TestDependencyClosureVersionsThroughBulkAndOverflow(t *testing.T) {
 		})
 	}
 }
+
+// The workers' account is nobody's label edit, and a long history does not push an edit out of
+// the window.
+func TestLabelHistory(t *testing.T) {
+	ctx := context.Background()
+	f, c := setup(t, github.Options{Worker: "Worker"})
+	n := f.AddIssue(string(repo), "x")
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	ev := func(label string, added bool, min int, login string) fake.LabelEvent {
+		return fake.LabelEvent{Label: label, Added: added, At: at.Add(time.Duration(min) * time.Minute), Login: login}
+	}
+	events := []fake.LabelEvent{ev("urgent", true, 0, "worker")}
+	for i := 1; i <= 250; i++ {
+		events = append(events, ev("noise", i%2 == 1, i, "owner"))
+	}
+	events = append(events, ev("changes-requested", true, 300, "owner"), ev("changes-requested", false, 301, "worker"))
+	f.EditIssue(string(repo), n, func(is *fake.Issue) { is.LabelEvents = events })
+
+	changes, err := c.LabelChanges(ctx, repo, n)
+	if err != nil || len(changes) != 253 || changes[0].Label != "urgent" {
+		t.Fatalf("%d changes, first %+v: %v", len(changes), changes[0], err)
+	}
+	if got := github.TrustedLabels([]string{"urgent"}, changes, "worker"); !slices.Equal(got, []string{"changes-requested"}) {
+		t.Fatalf("trusted %v", got)
+	}
+	last, err := c.LastLabelChange(ctx, repo, n, "changes-requested")
+	if err != nil || !last.Equal(at.Add(300*time.Minute)) {
+		t.Fatalf("last change %v: %v", last, err)
+	}
+}

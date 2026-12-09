@@ -174,8 +174,15 @@ func (g *GitHub) graphql(body []byte) (int, any) {
 			nodes = append(nodes, map[string]any{"__typename": typ, "createdAt": e.At, "label": map[string]string{"name": e.Label},
 				"actor": map[string]string{"__typename": cmp.Or(e.Actor, "User"), "login": e.Login}})
 		}
+		// The newest 100 events, or the 100 before the cursor (an index), as GitHub pages `last`.
+		end := len(nodes)
+		if b, ok := v["before"].(string); ok {
+			end, _ = strconv.Atoi(b)
+		}
+		start := max(end-100, 0)
 		return gqlData(map[string]any{"repository": map[string]any{"issue": map[string]any{
-			"timelineItems": map[string]any{"nodes": nodes}}}})
+			"timelineItems": map[string]any{"nodes": nodes[start:end],
+				"pageInfo": map[string]any{"hasPreviousPage": start > 0, "startCursor": strconv.Itoa(start)}}}}})
 	case "AddToBoard":
 		p := g.state.Projects[str("project")]
 		repo, is := findByNode(g.state, str("content"))

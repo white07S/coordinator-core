@@ -247,6 +247,7 @@ func (p *Poller) pollRepository(ctx context.Context, repo github.Repo) error {
 		poll func(bool) error
 	}{
 		{"issues", func(full bool) error { return p.pollIssues(ctx, repo, full) }},
+		{"labels", func(bool) error { return p.readStoredLabels(ctx, repo) }},
 		{"dependencies", func(bool) error { return p.pollDependencies(ctx, repo) }},
 		{"pulls", func(full bool) error {
 			var err error

@@ -760,3 +760,36 @@ func TestJITIsOff(t *testing.T) {
 		t.Fatalf("jit = %q, want off", v)
 	}
 }
+
+// Migration 0049 fills github_labels from the labels already stored and leaves the label
+// history unread. It runs here on a temporary table that stands in for issues, then rolls back.
+func TestGithubLabelsMigrationFillsFromLabels(t *testing.T) {
+	ctx := context.Background()
+	sql, err := migrationFiles.ReadFile("migrations/0049_github_labels.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	errDone := errors.New("rollback")
+	err = owner.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		for _, q := range []string{
+			`create temp table issues (number int, labels text[] not null)`,
+			`insert into issues values (1, array['urgent', 'owner:a']), (2, array[]::text[])`,
+			string(sql),
+		} {
+			if _, err := tx.Exec(ctx, q); err != nil {
+				return err
+			}
+		}
+		var same, unread int
+		if err := tx.QueryRow(ctx, `select count(*) filter (where github_labels = labels), count(*) filter (where labels_read_at is null) from issues`).Scan(&same, &unread); err != nil {
+			return err
+		}
+		if same != 2 || unread != 2 {
+			t.Errorf("filled %d of 2, unread %d of 2", same, unread)
+		}
+		return errDone
+	})
+	if !errors.Is(err, errDone) {
+		t.Fatal(err)
+	}
+}

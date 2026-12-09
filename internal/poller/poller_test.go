@@ -502,3 +502,23 @@ func (e *env) assertSeedCursor(stream string) {
 	e.t.Helper()
 	e.count(1, `select count(*) from cursors where repo=$1 and stream=$2 and since='2020-01-01'`, e.repo, stream)
 }
+
+// A label the workers' account added is in github_labels and not in labels, also for an issue
+// stored before the upgrade (labels and github_labels equal, history never read).
+func TestWorkersLabelIsNotTrusted(t *testing.T) {
+	e := newEnv(t)
+	e.p.Config.WorkerLogin = "worker"
+	n := e.f.AddIssue(e.repo, "x")
+	old := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	e.f.EditIssue(e.repo, n, func(is *fake.Issue) {
+		is.Labels = []string{"urgent"}
+		is.LabelEvents = []fake.LabelEvent{{Label: "urgent", Added: true, At: old, Login: "worker"}}
+		is.UpdatedAt = old
+	})
+	e.poll()
+	e.count(1, `select count(*) from issues where repo=$1 and labels = array[]::text[] and github_labels = array['urgent'] and labels_read_at is not null`, e.repo)
+	// As the migration leaves it.
+	e.exec(`update issues set labels = github_labels, labels_read_at = null where repo=$1`, e.repo)
+	e.poll()
+	e.count(1, `select count(*) from issues where repo=$1 and labels = array[]::text[] and github_labels = array['urgent'] and labels_read_at is not null`, e.repo)
+}

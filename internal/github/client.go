@@ -26,6 +26,8 @@ type Client struct {
 	gqlURL  string // https://api.github.com/graphql
 	limits  *limits
 	etags   *etagCache
+	// worker is the workers' account: label edits it made are not read as anyone's edit.
+	worker string
 }
 
 // Options are the knobs tests turn; zero values give production behaviour.
@@ -34,6 +36,7 @@ type Options struct {
 	WriteSpacing time.Duration // default 1 s between writes (serialise writes)
 	MinPause     time.Duration // default 60 s: the least pause after a secondary limit
 	Timeout      time.Duration // default 30 s per call; below the outbox row's lease
+	Worker       string        // the workers' account: its label edits are left out of LastLabelEdit and LastLabelChange
 }
 
 // New returns a client. The token is used only in the Authorization header.
@@ -58,6 +61,7 @@ func New(token string, o Options) *Client {
 		gqlURL:  base + "/graphql",
 		limits:  newLimits(o.WriteSpacing, o.MinPause),
 		etags:   newETagCache(),
+		worker:  o.Worker,
 	}
 }
 

@@ -5,8 +5,13 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
-Upgrading: migration 0049 adds `issues.github_labels` (what GitHub shows); `issues.labels` is now the
-labels the coordinator decides by.
+Upgrading: the database schema goes from 48 to 49 (`coordinator migrate`). Migration 0049 adds
+`issues.github_labels` (what GitHub shows, filled from `labels`) and `issues.labels_read_at`;
+`issues.labels` is now the labels the coordinator decides by. After the upgrade the poller reads
+the label history of each open issue once. The previous release does not start against schema 49
+(it refuses a newer schema). To go back, as the database's owner run
+`alter table issues drop column github_labels, drop column labels_read_at;
+delete from schema_migrations where version = 49;` and start the previous release.
 
 - labels: a label the workers' account (`worker`) added or removed is not acted on. `urgent`,
   `changes-requested`, `who:human-only`, `owner:` labels and the holds (`needs-template`,

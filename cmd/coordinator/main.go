@@ -356,7 +356,7 @@ func serve(path string) error {
 		return err
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	a, err := build(cfg, s, github.New(token, github.Options{BaseURL: cfg.Tracker.GitHub.APIURL}), notifier, logger)
+	a, err := build(cfg, s, github.New(token, github.Options{BaseURL: cfg.Tracker.GitHub.APIURL, Worker: cfg.Tracker.GitHub.Worker}), notifier, logger)
 	if err != nil {
 		return err
 	}

@@ -23,10 +23,10 @@ func (p *Poller) mirrorIssues(ctx context.Context, repo github.Repo, issues []gi
 		if err := p.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			batch := &pgx.Batch{}
 			for i, is := range page {
-				batch.Queue(`insert into issues(repo,number,database_id,node_id,title,body,state,labels,is_pr,created_at,updated_at,closed_at,github_labels)
-                    values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+				batch.Queue(`insert into issues(repo,number,database_id,node_id,title,body,state,labels,is_pr,created_at,updated_at,closed_at,github_labels,labels_read_at)
+                    values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,now())
                     on conflict(repo,number) do update set database_id=excluded.database_id,node_id=excluded.node_id,
-                        title=excluded.title,body=excluded.body,state=excluded.state,labels=excluded.labels,github_labels=excluded.github_labels,
+                        title=excluded.title,body=excluded.body,state=excluded.state,labels=excluded.labels,github_labels=excluded.github_labels,labels_read_at=excluded.labels_read_at,
                         is_pr=excluded.is_pr,created_at=excluded.created_at,updated_at=excluded.updated_at,closed_at=excluded.closed_at,
                         state_observed_at=case when (issues.state,issues.closed_at) is distinct from
                             (excluded.state,excluded.closed_at) then now() else issues.state_observed_at end
@@ -63,6 +63,7 @@ func (p *Poller) mirrorIssues(ctx context.Context, repo github.Repo, issues []gi
 type snapshot struct {
 	github, trusted []string
 	updatedAt       time.Time
+	readAt          *time.Time // when the label history behind trusted was read; nil: never
 }
 
 // trustedLabels is, for each issue, the labels the coordinator decides by (its `labels`): its labels on GitHub
@@ -78,7 +79,7 @@ func (p *Poller) trustedLabels(ctx context.Context, repo github.Repo, page []git
 			for i, is := range page {
 				numbers[i] = is.Number
 			}
-			rows, err := tx.Query(ctx, `select number, github_labels, labels, updated_at from issues where repo=$1 and number=any($2)`, string(repo), numbers)
+			rows, err := tx.Query(ctx, `select number, github_labels, labels, updated_at, labels_read_at from issues where repo=$1 and number=any($2)`, string(repo), numbers)
 			if err != nil {
 				return err
 			}
@@ -86,7 +87,7 @@ func (p *Poller) trustedLabels(ctx context.Context, repo github.Repo, page []git
 			for rows.Next() {
 				var n int
 				var l snapshot
-				if err := rows.Scan(&n, &l.github, &l.trusted, &l.updatedAt); err != nil {
+				if err := rows.Scan(&n, &l.github, &l.trusted, &l.updatedAt, &l.readAt); err != nil {
 					return err
 				}
 				stored[n] = l
@@ -104,7 +105,8 @@ func (p *Poller) trustedLabels(ctx context.Context, repo github.Repo, page []git
 		}
 		// An issue's snapshot that has not moved has the same timeline; one that has may hold a
 		// worker's add and remove that cancel out, so it is read again even if its labels are equal.
-		if old, ok := stored[is.Number]; ok && old.updatedAt.Equal(is.UpdatedAt) && slices.Equal(old.github, raw) {
+		// A snapshot whose history was never read (kept from before the upgrade) is read too.
+		if old, ok := stored[is.Number]; ok && old.readAt != nil && old.updatedAt.Equal(is.UpdatedAt) && slices.Equal(old.github, raw) {
 			out[i] = old.trusted
 			continue
 		}
@@ -399,4 +401,54 @@ func (p *Poller) markReviewPending(ctx context.Context, repo github.Repo, stream
    on conflict(repo,stream) do update set since=null,updated_at=now()`, string(repo), stream)
 		return err
 	})
+}
+
+// readStoredLabels reads the label history of every open issue whose `labels` were never made
+// from it (the issues stored before the upgrade that added github_labels), so that a label the
+// workers' account added then does not steer the board until the issue changes. Without a
+// workers' account there is nothing to discount: the issues are marked as they stand.
+func (p *Poller) readStoredLabels(ctx context.Context, repo github.Repo) error {
+	type row struct {
+		number int
+		raw    []string
+	}
+	var todo []row
+	if err := p.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select number, github_labels from issues
+			where repo = $1 and state = 'open' and not is_pr and labels_read_at is null`, string(repo))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		todo = nil
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.number, &r.raw); err != nil {
+				return err
+			}
+			todo = append(todo, r)
+		}
+		return rows.Err()
+	}); err != nil {
+		return err
+	}
+	for _, r := range todo {
+		trusted := r.raw
+		if p.Config.WorkerLogin != "" {
+			changes, err := p.GitHub.LabelChanges(ctx, repo, r.number)
+			if err != nil {
+				return err
+			}
+			trusted = nonNil(github.TrustedLabels(r.raw, changes, p.Config.WorkerLogin))
+		}
+		// Only if the issue still shows what was read: a newer snapshot has its own history read.
+		if err := p.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `update issues set labels = $4, labels_read_at = now()
+				where repo = $1 and number = $2 and github_labels = $3 and labels_read_at is null`, string(repo), r.number, r.raw, trusted)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -67,3 +67,20 @@ func TestOpenTextBlockerKeepsBlockedDespiteClosedLink(t *testing.T) {
 	e.drain()
 	e.blocked(task, false)
 }
+
+// `blocked` that only the workers' account put on (the trusted labels lack it) is not removed
+// by the sweep, nor commented on, though every blocker is closed.
+func TestUntrustedBlockedLabelIsLeftAlone(t *testing.T) {
+	e := newEnv(t)
+	blocker := e.add(e.repos[1], validBody)
+	task := e.add(e.repos[0], blockedBy(blocker), "blocked")
+	e.close(blocker)
+	e.poll()
+	e.exec(`update issues set labels = array[]::text[] where repo = $1 and number = $2`, string(task.repo), task.number)
+	e.sweep()
+	e.drain()
+	e.blocked(task, true)
+	if got := e.f.Issue(task.repo, task.number).Comments; len(got) != 0 {
+		t.Fatalf("comments: %+v", got)
+	}
+}

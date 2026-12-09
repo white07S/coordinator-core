@@ -833,10 +833,11 @@ func (c *Client) ReadBoard(ctx context.Context, login string, number int) (Board
 	}
 }
 
-const labelEventsQuery = `query LabelEvents($owner: String!, $name: String!, $number: Int!) {
+const labelEventsQuery = `query LabelEvents($owner: String!, $name: String!, $number: Int!, $before: String) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
-      timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) {
+      timelineItems(last: 100, before: $before, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) {
+        pageInfo { hasPreviousPage startCursor }
         nodes {
           __typename
           ... on LabeledEvent { createdAt actor { __typename login } label { name } }
@@ -855,8 +856,6 @@ type Change struct {
 	Status string
 	// Actor is the kind of account that made it ("User", "Bot", ...), or "" when not told.
 	Actor string
-	// Login is the account that made it, or "" when not told.
-	Login string
 	// Automated says a board workflow made it.
 	Automated bool
 }
@@ -896,8 +895,48 @@ func (c *Client) timeline(ctx context.Context, op, query string, repo Repo, numb
 	return data.Repository.Issue.TimelineItems.Nodes, nil
 }
 
-// LastLabelChange is when label was last added to or removed from an issue (GitHub's clock), or
-// the zero time.
+// maxLabelPages bounds the read of one issue's label history (100 events a page).
+const maxLabelPages = 50
+
+// labelEvents are all the label events of the issue, newest page first, so that a long history
+// cannot push an edit out of sight. A history beyond maxLabelPages is an error, not a guess.
+func (c *Client) labelEvents(ctx context.Context, repo Repo, number int) ([]timelineNode, error) {
+	owner, name, _ := strings.Cut(string(repo), "/")
+	var all []timelineNode
+	before := ""
+	for range maxLabelPages {
+		var data struct {
+			Repository struct {
+				Issue struct {
+					TimelineItems struct {
+						PageInfo struct {
+							HasPreviousPage bool
+							StartCursor     string
+						}
+						Nodes []timelineNode
+					}
+				}
+			}
+		}
+		vars := map[string]any{"owner": owner, "name": name, "number": number}
+		if before != "" {
+			vars["before"] = before
+		}
+		if _, err := c.graphql(ctx, "LabelEvents", labelEventsQuery, vars, false, &data); err != nil {
+			return nil, err
+		}
+		t := data.Repository.Issue.TimelineItems
+		all = append(all, t.Nodes...)
+		if !t.PageInfo.HasPreviousPage {
+			return all, nil
+		}
+		before = t.PageInfo.StartCursor
+	}
+	return nil, fmt.Errorf("github: %s#%d has more than %d label events", repo, number, maxLabelPages*100)
+}
+
+// LastLabelChange is when label was last added to or removed from an issue by anyone but the
+// workers' account (GitHub's clock), or the zero time.
 func (c *Client) LastLabelChange(ctx context.Context, repo Repo, number int, label string) (time.Time, error) {
 	last, err := c.LastLabelEdit(ctx, repo, number, label)
 	return last.At, err
@@ -906,11 +945,14 @@ func (c *Client) LastLabelChange(ctx context.Context, repo Repo, number int, lab
 // LastLabelEdit is that change with who made it, or the zero Change. Reconcile tells lag from
 // someone else's edit with it (DESIGN §1).
 func (c *Client) LastLabelEdit(ctx context.Context, repo Repo, number int, label string) (Change, error) {
-	nodes, err := c.timeline(ctx, "LabelEvents", labelEventsQuery, repo, number)
+	nodes, err := c.labelEvents(ctx, repo, number)
 	var last Change
 	for _, n := range nodes {
+		if c.worker != "" && strings.EqualFold(n.Actor.Login, c.worker) {
+			continue // the workers' account is nobody's edit: what it did is not acted on
+		}
 		if n.Label.Name == label && n.CreatedAt.After(last.At) {
-			last = Change{At: n.CreatedAt, Actor: n.Actor.Typename, Login: n.Actor.Login}
+			last = Change{At: n.CreatedAt, Actor: n.Actor.Typename}
 		}
 	}
 	return last, err
@@ -951,9 +993,9 @@ type LabelChange struct {
 	Login string // the account that made it
 }
 
-// LabelChanges are the label changes on the issue's timeline, oldest first (the newest 100).
+// LabelChanges are all the label changes on the issue's timeline, oldest first.
 func (c *Client) LabelChanges(ctx context.Context, repo Repo, number int) ([]LabelChange, error) {
-	nodes, err := c.timeline(ctx, "LabelEvents", labelEventsQuery, repo, number)
+	nodes, err := c.labelEvents(ctx, repo, number)
 	if err != nil {
 		return nil, err
 	}
