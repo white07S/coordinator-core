@@ -1,3 +1,4 @@
+Written by hand for the tests, not captured from a session.
  Claude Code
  ~/work/acme-shop
 

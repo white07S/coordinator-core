@@ -1,3 +1,4 @@
+Written by hand for the tests (a dialog is not captured here): the folder trust dialog as Claude Code draws it.
 
 ────────────────────────────────────────────────────────────────────────
  Accessing workspace:

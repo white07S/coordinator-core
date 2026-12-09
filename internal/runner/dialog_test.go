@@ -21,16 +21,18 @@ func pane(t *testing.T, name string) string {
 	return string(b)
 }
 
-// Panes laid out as Claude Code draws them (written for these tests, not captured from a live
-// session): the folder trust dialog, the autocompact announcement, an idle prompt, a busy session
-// whose tool output quotes a dialog's footer higher up, and a running command: only the first two
-// are dialogs.
+// Panes as Claude Code draws them: the folder trust dialog, the autocompact announcement, an idle
+// prompt, a busy session whose tool output quotes a dialog's footer higher up, and a session
+// waiting on a long shell command (shell-command.txt, captured from a real session and scrubbed;
+// the first line of each file says whether it was captured or written by hand): only the first
+// two are dialogs.
 func TestDialog(t *testing.T) {
 	for _, c := range []struct{ pane, want string }{
 		{"trust.txt", "Accessing workspace:"},
 		{"autocompact.txt", "Autocompact now defaults to 400k tokens"},
 		{"idle.txt", ""},
 		{"busy.txt", ""},
+		{"shell-command.txt", ""},
 	} {
 		if got := Dialog(pane(t, c.pane)); got != c.want {
 			t.Errorf("%s: %q, want %q", c.pane, got, c.want)
