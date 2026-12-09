@@ -1,25 +1,10 @@
-Captured from a real worker session of a public repository while it waited on a long shell command; the session link, the budget figure and the project name in the footer are replaced by placeholders, nothing else is changed.
-     If your change touches .github/workflows, GitHub refuses your push (your
-  token may not change workflows): commit everything, do not push, and call
-  handoff_push with your claim_id, fence, the commit (git rev-parse HEAD) and
-  the files (git diff --no-renames --name-only origin/main...HEAD). A
-  maintainer pushes it and opens the pull request; say so and stop. Do not
-  release the issue for that.
-  5. Never add or remove labels, set board fields, comment on issues or merge:
-  the coordinator and the owner do that.
-  6. When the pull request is open, say so and stop: the coordinator ends this
-  session. Never call end_session. If you cannot finish, call release with your
-  claim_id and fence and what is left in the reason.
-
-  /remote-control is active · Continue here, on your phone, or at
-  https://claude.ai/code/session_<id>
-
+The bottom of a pane captured from a real worker session and scrubbed; the capture is in comment 7552579689 on this pull request, and these lines are unchanged from it.
 ● Running 1 shell command…
 
 * Frosting…
                                                             ◐ medium · /effort
 ────────────────────────────────────────────────────────────────────────────────
-❯ 
+❯ 
 ────────────────────────────────────────────────────────────────────────────────
-  Sonnet 5.5 · project-1 · wk 50% left
+  Sonnet 5.5 · portfolio-core-141 · wk 50% left
   ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← for ag…

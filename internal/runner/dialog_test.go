@@ -23,7 +23,7 @@ func pane(t *testing.T, name string) string {
 
 // Panes as Claude Code draws them: the folder trust dialog, the autocompact announcement, an idle
 // prompt, a busy session whose tool output quotes a dialog's footer higher up, and a session
-// waiting on a long shell command (shell-command.txt, captured from a real session and scrubbed;
+// waiting on a long shell command (shell-command.txt, the bottom of a pane captured from a real session and scrubbed;
 // the first line of each file says whether it was captured or written by hand): only the first
 // two are dialogs.
 func TestDialog(t *testing.T) {
