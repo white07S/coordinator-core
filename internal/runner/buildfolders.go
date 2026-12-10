@@ -159,18 +159,22 @@ func (a BuildAgent) openIdle(own string) error {
 }
 
 // makeRoom removes idle jobs' folders, the one unused longest first, until the root is within
-// MaxBytes, and says whether it is. own, the job about to start, goes last: nothing runs in it
+// MaxBytes, and says whether it is. A folder that stays closed, a running job's, has no measure:
+// then nothing says the root is within, and nothing is removed. own, the job about to start, goes last: nothing runs in it
 // yet, and keeping its cache would refuse it for as long as that cache alone is too large.
 func (a BuildAgent) makeRoom(own string) (bool, error) {
 	total, closed, err := diskUse(a.Root)
 	if err == nil && closed {
 		// What a closed folder holds is not measured: open what can be, and measure again.
 		if err = a.openIdle(own); err == nil {
-			total, _, err = diskUse(a.Root)
+			total, closed, err = diskUse(a.Root)
 		}
 	}
-	if err != nil || total <= a.MaxBytes {
-		return err == nil, err
+	if err != nil || closed {
+		return false, err
+	}
+	if total <= a.MaxBytes {
+		return true, nil
 	}
 	jobs, err := a.jobs()
 	if err != nil {

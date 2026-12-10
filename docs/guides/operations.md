@@ -114,7 +114,8 @@ Under the root:
   outside its home or in those folders, and keep the host, or at least the account, for builds.
 - Before a job, folders unused for `-keep` are removed. Then, while the root is over
   `-max-disk-gb`, the idle job folders used longest ago are removed, the starting job's own last.
-  Still over, the answer is `full`. A running job can pass the limit: for a hard cap, use a
+  Still over, the answer is `full`; so it is while a running job keeps a folder closed that the
+  agent therefore cannot measure. A running job can pass the limit: for a hard cap, use a
   filesystem or quota of your own.
 - The agent sets no memory or processor limit per job.
 

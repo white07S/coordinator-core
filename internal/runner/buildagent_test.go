@@ -369,13 +369,27 @@ func TestBuildAgentDiskLimitCountsClosedFolders(t *testing.T) {
 	a := testAgent(t)
 	const size = 1 << 20
 	idle := folder(t, a, "idle", size, 2*time.Hour)
-	held := folder(t, a, "held", 1, 3*time.Hour)
-	for _, dir := range []string{idle.cache, held.cache} {
-		if err := os.Chmod(dir, 0); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if err := os.Chmod(idle.cache, 0); err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.Chmod(idle.cache, 0o700) })
+	a.MaxBytes = size / 2
+	fits, err := a.makeRoom("own")
+	if err != nil || !fits || exists(idle.own) {
+		t.Fatalf("fits %v, left %v, %v: a closed folder was not counted", fits, exists(idle.own), err)
+	}
+}
+
+// What a running job has closed cannot be measured, so no further job is let in.
+func TestBuildAgentDiskLimitRunningClosedFolder(t *testing.T) {
+	a := testAgent(t)
+	const size = 1 << 20
+	idle := folder(t, a, "idle", 1, 2*time.Hour)
+	held := folder(t, a, "held", size, 3*time.Hour)
+	if err := os.Chmod(held.cache, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(held.cache, 0o700) })
 	unlock, ok, err := TryLock(a.lockFile("held"))
 	if err != nil || !ok {
 		t.Fatal(ok, err)
@@ -383,8 +397,8 @@ func TestBuildAgentDiskLimitCountsClosedFolders(t *testing.T) {
 	defer unlock()
 	a.MaxBytes = size / 2
 	fits, err := a.makeRoom("own")
-	if err != nil || !fits || exists(idle.own) {
-		t.Fatalf("fits %v, left %v, %v: a closed folder was not counted", fits, exists(idle.own), err)
+	if err != nil || fits || !exists(idle.own) {
+		t.Fatalf("fits %v, idle left %v, %v: want full, nothing removed", fits, exists(idle.own), err)
 	}
 	if info, err := os.Stat(held.cache); err != nil || info.Mode().Perm() != 0 {
 		t.Errorf("a running job's folder was opened: %v, %v", info, err)
