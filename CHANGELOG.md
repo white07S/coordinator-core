@@ -5,6 +5,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.2.11
+
 Upgrading: no schema change. The deploy hold works once the service runs this version, so for
 this upgrade itself `coordinator dispatcher off` is still all there is.
 
