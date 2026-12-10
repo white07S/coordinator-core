@@ -17,6 +17,11 @@ check:
     go test -race ./...
     python3 -B -m unittest discover -s scripts -p 'test_*.py'
 
+# No build output or very large file is tracked, after the check's own tests (as CI runs them).
+tracked-files:
+    python3 -B -m unittest discover -s scripts -p test_check_tracked_files.py
+    python3 -B scripts/check_tracked_files.py
+
 # The tests only.
 test:
     go test -race ./...

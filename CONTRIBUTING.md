@@ -5,10 +5,11 @@ Thank you for helping. Issues and pull requests are welcome.
 ## Build and test
 
 You need Go (the version in `go.mod`), Node.js 20 with npm (for the status page), Python 3 (for
-the commit hook) and Postgres 16 or later for the database tests.
+the scripts) and Postgres 16 or later for the database tests.
 
     just setup      # once: installs the commit-msg hook
-    just check      # gofmt, go vet, the tests with the race detector, the scanner's tests
+    just check      # gofmt, go vet, the tests with the race detector, the scripts' tests
+    just tracked-files  # no build output or very large file is tracked
     just web-check  # the committed status page is its sources' build
     just build      # the program, in bin/
 
@@ -19,6 +20,10 @@ creates them, and `TEST_DATABASE_URL`, `TEST_DATABASE_URL_MIGRATIONS` and
 The status page is in `web/` (Vite, React, TypeScript, Tailwind). The built page in `web/dist` is
 committed, because the program embeds it: after changing `web/`, run `just web` and commit
 `web/dist` with the change (`just web-check` says whether they match). CI fails when they differ.
+
+CI also fails, on pull requests and on `main`, when git tracks build output (anything inside a
+folder named `target*` or `node_modules`, or an `*.o`, `*.rlib` or `*.rmeta` file) or a file
+larger than 5 MB, and names each path.
 
 ## Proposing a change
 

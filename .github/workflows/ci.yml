@@ -1,6 +1,7 @@
 # What every pull request and every release must pass: format, vet, the tests with the race
 # detector against Postgres behind PgBouncer in transaction mode, the committed status page
-# matching its sources, and a build from a clean checkout.
+# matching its sources, a build from a clean checkout, and no tracked build output or very large
+# file.
 name: ci
 
 on:
@@ -13,6 +14,16 @@ permissions:
   contents: read
 
 jobs:
+  tracked-files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The check's tests
+        run: python3 -B -m unittest discover -s scripts -p test_check_tracked_files.py
+      - name: No build output or very large file is tracked
+        run: python3 -B scripts/check_tracked_files.py
+
   check:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -58,7 +69,7 @@ jobs:
         run: go test -run TestExamplesLoad ./config/
       - name: Tests
         run: go test -race ./...
-      - name: The leak scanner's own tests
+      - name: The scripts' own tests
         run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
 
   web:

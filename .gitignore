@@ -1,5 +1,10 @@
 .env
 bin/
 output/
+# Build output, at any level.
+target*/
 node_modules/
+*.o
+*.rlib
+*.rmeta
 # web/dist/ is committed: the program embeds the built page (web/embed.go).
