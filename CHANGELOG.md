@@ -5,6 +5,12 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.2.9
+
+Upgrading: no schema change; `coordinator migrate` has nothing to do. The runner now refuses to
+start when `push_check.deny_list_file` is set and unreadable: check that file before restarting
+it. To go back, install the previous release; nothing else changes.
+
 - reviews: when every open blocking finding is answered and none is owed a change, a pushed head
   goes to review instead of a fix round with nothing to change, also after a `/spec` that
   reopened a finding which a `/drop` then settled. `/review` on the pull request or its issue
