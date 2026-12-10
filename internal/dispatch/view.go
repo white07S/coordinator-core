@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -67,7 +68,7 @@ func (d *Dispatcher) Queue(ctx context.Context, tx pgx.Tx) ([]claims.Queued, err
 		for _, q := range list {
 			// claim_next's conditions on the issue itself, then what else keeps a session away.
 			if q.Hold == "" || q.Hold == claims.HoldBudget {
-				blockers, err := claims.Blockers(ctx, tx, q.Repo, q.Body, "", true)
+				blockers, err := claims.Blockers(ctx, tx, q.Repo, q.Body, "", true, q.Urgent)
 				if err != nil {
 					return nil, err
 				}
@@ -79,6 +80,12 @@ func (d *Dispatcher) Queue(ctx context.Context, tx pgx.Tx) ([]claims.Queued, err
 					q.Hold = HoldPaused
 				case !slices.ContainsFunc(rooms, func(r string) bool { return strings.EqualFold(r, q.Repo) }):
 					q.Hold = HoldPlace
+				}
+			}
+			// Urgent work with no place or budget while a session paused for it still ends.
+			if q.Urgent && (q.Hold == HoldPlace || q.Hold == claims.HoldBudget) {
+				if q.Hold, err = pauseHold(ctx, tx, agent, q.Repo, q.Hold); err != nil {
+					return nil, err
 				}
 			}
 			if best[q.Repo] == nil {
@@ -173,7 +180,7 @@ func (d *Dispatcher) fixHold(ctx context.Context, tx pgx.Tx, c heldClaim) (strin
 	if paused, err := pausedAfterFailure(ctx, tx, c.agent); err != nil || paused {
 		return string(HoldPaused), err
 	}
-	if blockers, err := claims.Blockers(ctx, tx, c.repo, c.body, c.id, false); err != nil || len(blockers) > 0 {
+	if blockers, err := claims.Blockers(ctx, tx, c.repo, c.body, c.id, false, false); err != nil || len(blockers) > 0 {
 		return string(touchesHold(blockers)), err
 	}
 	if b := d.Claims.Budget; b != nil {
@@ -197,12 +204,25 @@ func touchesHold(blockers []claims.Blocker) claims.Hold {
 	return HoldTouches + claims.Hold(": "+strings.Join(names, ", "))
 }
 
+// pauseHold is the hold naming the pause under way in the repository, if there is one: a claim
+// of the agent paused for urgent work whose session is not gone yet still has its place, and
+// counts in the budget. Without one it is h.
+func pauseHold(ctx context.Context, tx pgx.Tx, agent, repo string, h claims.Hold) (claims.Hold, error) {
+	var issue int
+	err := tx.QueryRow(ctx, `select c.issue from claims c join sessions s on s.id = c.session_id
+		 where c.agent = $1 and lower(c.repo) = lower($2) and c.paused_at is not null and c.closed_at is null
+		   and s.gone_at is null order by c.paused_at limit 1`, agent, repo).Scan(&issue)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return h, nil
+	}
+	return h + claims.Hold(fmt.Sprintf(": the session paused for urgent work on the claim on #%d has not ended", issue)), err
+}
+
 // nearness orders holds by how little stands between the issue and a session: a hold of one
 // provider's (its assignment, budget, places) says less than another provider's later one.
 func nearness(h claims.Hold) int {
-	if strings.HasPrefix(string(h), string(HoldTouches)) {
-		h = HoldTouches
-	}
+	base, _, _ := strings.Cut(string(h), ":") // without what it names
+	h = claims.Hold(base)
 	return slices.Index([]claims.Hold{claims.HoldAgent, claims.HoldAssigned, claims.HoldPrefers, claims.HoldGrace, HoldTouches,
 		claims.HoldBudget, HoldPaused, HoldPlace, ""}, h)
 }

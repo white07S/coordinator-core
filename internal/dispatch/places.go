@@ -209,7 +209,7 @@ func (d *Dispatcher) clearOf(ctx context.Context, tx pgx.Tx, claim string, inRev
 		  left join issues i on i.repo = c.repo and i.number = c.issue where c.id = $1::uuid`, claim).Scan(&repo, &body); err != nil {
 		return false, err
 	}
-	blockers, err := claims.Blockers(ctx, tx, repo, body, claim, inReview)
+	blockers, err := claims.Blockers(ctx, tx, repo, body, claim, inReview, false)
 	return len(blockers) == 0, err
 }
 

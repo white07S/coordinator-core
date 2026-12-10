@@ -5,6 +5,16 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+Upgrading: no schema change.
+
+- dispatcher: an urgent issue is no longer held back by the Touches of the claim paused for it.
+  Before, a paused claim with empty Touches (everything) could keep the urgent issue, and the
+  repository, waiting. Routine work still waits for a paused claim until its session is gone.
+  While urgent work waits for that session's place or budget, the status page and `/api/status`
+  say so ([budget and sessions](docs/guides/budget-and-sessions.md)).
+- intake: `submit_task` accepts a task with empty Touches and returns a `warning` that empty means
+  everything.
+
 ## v0.2.11
 
 Upgrading: no schema change. The deploy hold works once the service runs this version, so for

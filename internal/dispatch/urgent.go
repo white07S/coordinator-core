@@ -97,7 +97,7 @@ func (d *Dispatcher) pauseForUrgent(ctx context.Context, provider string, w Work
 		// What blocks it: every claim there, at work or in review, whose Touches overlap. A pause helps only when
 		// each is one this agent may pause (another provider's, one in review or a fix round would stay in its way,
 		// and the pause would be undone each round).
-		blockers, err := claims.Blockers(ctx, tx, repo, urgentBody, "", true)
+		blockers, err := claims.Blockers(ctx, tx, repo, urgentBody, "", true, true)
 		if err != nil {
 			return err
 		}

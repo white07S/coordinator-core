@@ -41,7 +41,10 @@ each provider you name the windows that must be known, and two limits in percent
 **Urgent work** is an issue with the label `urgent`. A maintainer adds it by hand or with the
 `/urgent` command on the issue. All other work is routine. When urgent work cannot start for want
 of a place or because of Touches, the dispatcher pauses the routine session of the same worker
-agent that is in its way, or, with every place taken, the one started last.
+agent that is in its way, or, with every place taken, the one started last. The urgent issue never
+waits for the paused claim's Touches. Where it needs the paused session's place or budget, it
+starts once the runner has reported that session gone; until then the status page says the session
+paused for urgent work has not ended.
 
 Leave `coordinator.budget` out and nothing is held back. `budget`, `ceiling` and `auth` all need
 `usage.dir`.
@@ -225,7 +228,7 @@ web/src/cart.tsx
 
 A new session passes over an issue whose Touches overlap those of an open claim in the same
 repository. A claim counts while it is working, in a fix round, paused for urgent work until its
-session is gone, or waiting in review: its files stay held until its pull request is merged or
+session is gone (never against an urgent issue), or waiting in review: its files stay held until its pull request is merged or
 closed, or the claim is released. A claim whose review loop stopped for you still counts; release
 it to let the others start. The status page names the claims and pull requests an issue waits for.
 
@@ -236,7 +239,8 @@ Two paths overlap when one is the other or lies under it, by whole path segments
 `internal/billingx`.
 
 An issue with no Touches (empty, `none`, `n/a`, or `all`) stands for the whole repository. It
-waits until no claim is open there, and nothing starts beside it.
+waits until no claim is open there, and nothing starts beside it, except urgent work that paused
+it. `submit_task` accepts such a task and says so in the `warning` of its result.
 
 Known limits:
 

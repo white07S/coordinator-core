@@ -199,7 +199,8 @@ func TestBudgetOverPlaces(t *testing.T) {
 }
 
 // Urgent work overlapping a running routine claim, with a place free: the claim in its way
-// is paused (not merely the one started last), and the urgent issue starts once it is gone.
+// is paused (not merely the one started last), and the urgent issue starts in the free place
+// without waiting for the paused session to be gone.
 func TestUrgentOverlapPauses(t *testing.T) {
 	w := newWorld(t)
 	w.places(3, 0)
@@ -225,17 +226,9 @@ func TestUrgentOverlapPauses(t *testing.T) {
 	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`) // not a quick death
 	w.round()
 	resp := w.sync(SyncRequest{})
-	if ends := w.actions(resp, "end"); len(ends) != 1 || ends[0].SessionID != inWay || len(w.actions(resp, "start")) != 0 {
+	starts := w.actions(resp, "start")
+	if ends := w.actions(resp, "end"); len(ends) != 1 || ends[0].SessionID != inWay || len(starts) != 1 || starts[0].Payload.Issue != 52 {
 		t.Fatalf("pause: %+v", resp)
-	}
-	w.round() // its session not gone yet: the urgent issue waits, a place free or not
-	if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 0 {
-		t.Fatalf("started beside a paused session still running: %+v", starts)
-	}
-	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: inWay, Alive: false}}})
-	w.round()
-	if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 1 || starts[0].Payload.Issue != 52 {
-		t.Fatalf("the urgent issue: %+v", starts)
 	}
 }
 

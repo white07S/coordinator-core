@@ -1045,6 +1045,90 @@ func TestUrgentPausesAndResumes(t *testing.T) {
 	}
 }
 
+// A routine claim with no Touches (everything) is paused for an urgent issue while a place is
+// free: the paused claim holds no files, even before its session is gone, so the urgent issue
+// starts in the same round.
+func TestUrgentNotHeldByThePausedClaim(t *testing.T) {
+	w := newWorld(t)
+	w.places(2, 2)
+	w.issue(40, "S", "")
+	sid, _ := w.started()
+	cid, _, _ := w.claimOf(sid)
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: sid, Alive: true, Activity: "busy"}}})
+	w.issue(41, "S", "")
+	w.exec(`update issues set labels = '{urgent}' where repo = $1 and number = 41`, w.repo)
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`) // not a quick death
+	w.round()
+	resp := w.sync(SyncRequest{})
+	starts := w.actions(resp, "start")
+	if ends := w.actions(resp, "end"); len(ends) != 1 || ends[0].SessionID != sid || len(starts) != 1 || starts[0].Payload.Issue != 41 {
+		t.Fatalf("after the pause: %+v", resp)
+	}
+	var paused bool
+	w.one(`select paused_at is not null from claims where id = $1::uuid`, []any{&paused}, cid)
+	if !paused {
+		t.Fatal("the routine claim not paused")
+	}
+}
+
+// With every place taken, the urgent issue waits for the paused session to end, and the wait
+// line says so. Once the runner reports the process gone, the next round starts it.
+func TestUrgentWaitNamesThePause(t *testing.T) {
+	w := newWorld(t)
+	w.issue(40, "S", "")
+	sid, _ := w.started()
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: sid, Alive: true, Activity: "busy"}}})
+	w.issue(41, "S", "")
+	w.exec(`update issues set labels = '{urgent}' where repo = $1 and number = 41`, w.repo)
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`) // not a quick death
+	wait := func() (hold claims.Hold) {
+		t.Helper()
+		if err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+			queue, err := w.d.Queue(ctx, tx)
+			for _, q := range queue {
+				if q.Issue == 41 {
+					hold = q.Hold
+				}
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return hold
+	}
+	if got := wait(); got != HoldTouches+": the claim on #40" {
+		t.Fatalf("before the pause: %q", got)
+	}
+	w.round()
+	if got, want := wait(), HoldPlace+": the session paused for urgent work on the claim on #40 has not ended"; got != want {
+		t.Fatalf("while the paused session ends: %q, want %q", got, want)
+	}
+	// Routine work is still held by the paused claim's files until the runner reports the ended
+	// process gone; that one report ends it.
+	held := func() (n int) {
+		t.Helper()
+		if err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+			blockers, err := claims.Blockers(ctx, tx, w.repo, "", "", true, false)
+			n = len(blockers)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := held(); n != 1 {
+		t.Fatalf("%d claims hold files while the paused session ends", n)
+	}
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: sid, Alive: false, Reason: "session ended: exit"}}})
+	if n := held(); n != 0 {
+		t.Fatalf("%d claims hold files after the session is gone", n)
+	}
+	w.round()
+	if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 1 || starts[0].Payload.Issue != 41 {
+		t.Fatalf("after the session is gone: %+v", starts)
+	}
+}
+
 // An urgent issue claim_next would not hand out yet (in the grace after its Status changed) pauses
 // nothing.
 func TestUrgentInGracePausesNothing(t *testing.T) {

@@ -72,13 +72,14 @@ func Overlap(a, b []string) bool {
 }
 
 // holdingSQL is the claims that hold their files in a repository ($1), but one ($2): those at
-// work (working, one paused for urgent work only until its session is gone: then it waits, and the
-// urgent issue goes first; or in a fix round) and, with $3, those waiting in review too.
+// work (working, one paused for urgent work only until its session is gone; or in a fix round)
+// and, with $3, those waiting in review too. Against an urgent issue ($4) a paused claim holds
+// nothing, even while its session is still ending: the issue it made way for never waits for it.
 const holdingSQL = `select c.id::text, c.issue, c.pull_number, coalesce(i.body, '') from claims c
 	  left join issues i on i.repo = c.repo and i.number = c.issue
 	 where lower(c.repo) = lower($1) and c.closed_at is null and c.id::text <> $2
-	   and ((c.state = 'working' and (c.paused_at is null or exists (select 1 from sessions s
-	          where s.id = c.session_id and s.gone_at is null)))
+	   and ((c.state = 'working' and (c.paused_at is null or (not $4 and exists (select 1 from sessions s
+	          where s.id = c.session_id and s.gone_at is null))))
 	        or c.fix_base_sha is not null
 	        or ($3 and c.state = 'review'))
 	 order by c.issue`
@@ -94,9 +95,9 @@ type Blocker struct {
 // excepted one (its own, when a held claim runs again). Claims at work always count; those waiting
 // in review count with inReview: for work with no pull request yet, which would otherwise open one
 // beside an unmerged one. A fix round passes false: two pull requests in review would wait for
-// each other for good.
-func Blockers(ctx context.Context, tx pgx.Tx, repo, body, except string, inReview bool) ([]Blocker, error) {
-	rows, err := tx.Query(ctx, holdingSQL, repo, except, inReview)
+// each other for good. urgent: the issue asking is urgent.
+func Blockers(ctx context.Context, tx pgx.Tx, repo, body, except string, inReview, urgent bool) ([]Blocker, error) {
+	rows, err := tx.Query(ctx, holdingSQL, repo, except, inReview, urgent)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +115,7 @@ func Blockers(ctx context.Context, tx pgx.Tx, repo, body, except string, inRevie
 }
 
 // clear says whether a new claim on the issue (its body) would share files with no open claim.
-func clear(ctx context.Context, tx pgx.Tx, repo, body string) (bool, error) {
-	blockers, err := Blockers(ctx, tx, repo, body, "", true)
+func clear(ctx context.Context, tx pgx.Tx, repo, body string, urgent bool) (bool, error) {
+	blockers, err := Blockers(ctx, tx, repo, body, "", true, urgent)
 	return len(blockers) == 0, err
 }

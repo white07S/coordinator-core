@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/white07S/coordinator-core/internal/board"
+	"github.com/white07S/coordinator-core/internal/claims"
 	"github.com/white07S/coordinator-core/internal/github"
 	"github.com/white07S/coordinator-core/internal/outbox"
 	"github.com/white07S/coordinator-core/internal/requests"
@@ -85,8 +86,10 @@ type Result struct {
 	Reason    string `json:"reason,omitempty"`
 	// PossibleDuplicateOf names the candidate an accepted task was found similar to.
 	PossibleDuplicateOf string `json:"possible_duplicate_of,omitempty"`
-	Number              int    `json:"number,omitempty"`
-	Repository          string `json:"repository,omitempty"`
+	// Warning is what the submitter should put right in an accepted task.
+	Warning    string `json:"warning,omitempty"`
+	Number     int    `json:"number,omitempty"`
+	Repository string `json:"repository,omitempty"`
 }
 
 // Submit first settles a retry by request id, then validates and records intent atomically.
@@ -165,6 +168,9 @@ func (s *Service) Submit(ctx context.Context, agent string, task Task) (Result, 
 			if flagged != nil {
 				result.PossibleDuplicateOf = flagged.ref()
 			}
+			if len(claims.Touches(task.body())) == 0 {
+				result.Warning = emptyTouches
+			}
 			result.Status = "accepted_pending"
 			fresh = true
 			return nil
@@ -241,6 +247,9 @@ func (s *Service) Submit(ctx context.Context, agent string, task Task) (Result, 
 		}
 	}
 }
+
+const emptyTouches = "Touches is empty, which means everything: nothing else in the repository starts while this " +
+	"issue is worked or in review, and it waits for all work there. Edit the issue's Touches section to list the paths it changes."
 
 func creationKey(id string) string { return "intake:" + id + ":create" }
 

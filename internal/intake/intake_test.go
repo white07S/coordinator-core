@@ -141,6 +141,26 @@ func TestReadyTaskCreatedInTodo(t *testing.T) {
 	}
 }
 
+// A task with no Touches is taken, with a warning that empty means everything, kept on a retry;
+// one that lists its paths has none.
+func TestEmptyTouchesFlagged(t *testing.T) {
+	e := newEnv(t)
+	for _, empty := range []string{"", "_No response_", "none"} {
+		task := e.task()
+		task.Touches = empty
+		for range 2 {
+			if r := e.submit(task); r.Status != "accepted_pending" || !strings.Contains(r.Warning, "means everything") {
+				t.Fatalf("Touches %q: %+v", empty, r)
+			}
+		}
+	}
+	task := e.task()
+	task.Touches = "internal/outbox/"
+	if r := e.submit(task); r.Status != "accepted_pending" || r.Warning != "" {
+		t.Fatalf("with Touches: %+v", r)
+	}
+}
+
 // Only the agents allowed to may pass the owner's approval: others refused, nothing created.
 func TestReadyFromAWorkerRefused(t *testing.T) {
 	e := newEnv(t)
