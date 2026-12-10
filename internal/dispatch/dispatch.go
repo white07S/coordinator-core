@@ -96,6 +96,7 @@ type GitHubReads interface {
 	CheckState(ctx context.Context, repo github.Repo, sha string) (github.Checks, error)
 	CheckRuns(ctx context.Context, repo github.Repo, sha string) ([]github.CheckRun, error)
 	CheckFailures(ctx context.Context, repo github.Repo, sha string) ([]github.CheckFailure, error)
+	CheckSuiteStatus(ctx context.Context, repo github.Repo, id int64) (string, error)
 	ListIssueComments(ctx context.Context, repo github.Repo, number int, since time.Time) ([]github.Comment, error)
 	OpenPullsFromBranch(ctx context.Context, repo github.Repo, branch string) ([]github.Pull, error)
 	BranchHead(ctx context.Context, repo github.Repo, branch string) (github.BranchTip, error)
@@ -146,7 +147,8 @@ type Dispatcher struct {
 	placeCredit  map[string]float64
 	placeShare   map[string]float64
 
-	reviewChecked map[string]time.Time // claim -> when its pull request was last asked (one goroutine)
+	reviewChecked map[string]time.Time     // claim -> when its pull request was last asked (one goroutine)
+	stalled       map[string]stalledChecks // claim -> its head's checks that only look pending (same goroutine)
 }
 
 // Run decides every Interval (default 30 s) until ctx ends.
@@ -999,6 +1001,7 @@ func (d *Dispatcher) notices(ctx context.Context, starting bool, paused []string
 	if err != nil {
 		return err
 	}
+	firing = append(firing, d.stalledNotices(time.Now())...)
 	return d.Incidents.Round(ctx, time.Now(), append(firing, review...))
 }
 

@@ -1765,6 +1765,10 @@ func TestReviewerNotesStayFromTheWorker(t *testing.T) {
 	var sid string
 	w.one(`insert into sessions (agent, provider, started_by, state, last_seen_at)
 		values ($1, 'claude', 'dispatcher', 'running', now()) returning id::text`, []any{&sid}, w.worker)
+	// A running session with no claim would take a place from every later test in the shared schema.
+	t.Cleanup(func() {
+		w.exec(`update sessions set state = 'ended', ended_at = now(), gone_at = now() where id = $1::uuid`, sid)
+	})
 	if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		return reviews.RecordAmendmentDelivery(ctx, tx, w.repo, 31, sid, 1, "prompt")
 	}); err != nil {
@@ -1791,5 +1795,63 @@ func TestReviewerNotesStayFromTheWorker(t *testing.T) {
 		if !strings.Contains(prompt, "A note addressed to the reviewer") || strings.Contains(prompt, "review folder") {
 			t.Fatalf("a worker's prompt: %s", prompt)
 		}
+	}
+}
+
+// A run GitHub left "in_progress" with a conclusion and a completion time has finished: the
+// head is green and its review starts.
+func TestReviewStartsWhenAFinishedRunLooksPending(t *testing.T) {
+	w, _ := reviewWorld(t)
+	done := time.Now()
+	w.pulls.runs = []github.CheckRun{{Name: "test", Status: "in_progress", Conclusion: "success", CompletedAt: &done}}
+	w.round()
+	if _, ok := w.reviewStart(); !ok {
+		t.Fatal("no review started")
+	}
+}
+
+// Checks that look pending while their suite is completed are a notice after the set time,
+// naming the check; while something still runs they are not.
+func TestStalledChecksAreNoticed(t *testing.T) {
+	w, claim := reviewWorld(t)
+	run := github.CheckRun{Name: "lint", Status: "in_progress"}
+	run.CheckSuite.ID = 7
+	w.pulls.runs = []github.CheckRun{run}
+	notices := func() (found []notify.Notice) {
+		for _, n := range w.mine() {
+			if strings.HasPrefix(n.Incident, "checks-stalled-") {
+				found = append(found, n)
+			}
+		}
+		return found
+	}
+	age := func() {
+		if s, ok := w.d.stalled[claim]; ok {
+			s.since = s.since.Add(-stalledNoticeAfter)
+			w.d.stalled[claim] = s
+		}
+		w.d.reviewChecked = nil
+		w.round()
+	}
+
+	w.pulls.suites = map[int64]string{7: "in_progress"}
+	w.round()
+	age()
+	if n := notices(); len(n) != 0 {
+		t.Fatalf("a notice while the suite runs: %+v", n)
+	}
+
+	w.pulls.suites[7] = "completed"
+	w.d.reviewChecked = nil
+	w.round()
+	if n := notices(); len(n) != 0 {
+		t.Fatalf("a notice before the set time: %+v", n)
+	}
+	age()
+	if n := notices(); len(n) != 1 || !strings.Contains(n[0].Body, "lint") {
+		t.Fatalf("notices %+v", n)
+	}
+	if _, ok := w.reviewStart(); ok {
+		t.Fatal("reviewed a head whose checks are pending")
 	}
 }

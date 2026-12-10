@@ -104,11 +104,35 @@ const (
 	ChecksFailure Checks = "failure"
 )
 
-// CheckRun is one check run of a commit. Conclusion is empty until Status is "completed".
+// CheckRun is one check run of a commit. Use Completed to tell whether it has finished.
 type CheckRun struct {
-	Name       string `json:"name"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
+	Name        string     `json:"name"`
+	Status      string     `json:"status"`
+	Conclusion  string     `json:"conclusion"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	CheckSuite  struct {
+		ID int64 `json:"id"`
+	} `json:"check_suite"`
+}
+
+// Completed says whether the run has finished: GitHub says so, or it has a conclusion and a
+// completion time. GitHub can leave the status of a finished run at "in_progress".
+func (r CheckRun) Completed() bool {
+	return r.Status == "completed" || r.Conclusion != "" && r.CompletedAt != nil
+}
+
+// failed says whether a completed run counts against its commit.
+func (r CheckRun) failed() bool {
+	return r.Completed() && r.Conclusion != "success" && r.Conclusion != "neutral" && r.Conclusion != "skipped"
+}
+
+// CheckSuiteStatus reads the status of a check suite (queued, in_progress, completed, …).
+func (c *Client) CheckSuiteStatus(ctx context.Context, repo Repo, id int64) (string, error) {
+	var out struct {
+		Status string `json:"status"`
+	}
+	_, err := c.rest(ctx, http.MethodGet, fmt.Sprintf("%s/check-suites/%d", repo.path(), id), nil, &out)
+	return out.Status, err
 }
 
 // CheckRuns reads the check runs of a commit (every app's, every page).
@@ -132,9 +156,9 @@ func StateOf(runs []CheckRun) Checks {
 	failed, running := 0, 0
 	for _, r := range runs {
 		switch {
-		case r.Status != "completed":
+		case !r.Completed():
 			running++
-		case r.Conclusion != "success" && r.Conclusion != "neutral" && r.Conclusion != "skipped":
+		case r.failed():
 			failed++
 		}
 	}
@@ -169,11 +193,9 @@ func (c *Client) CheckFailures(ctx context.Context, repo Repo, sha string) ([]Ch
 	err := c.pages(ctx, fmt.Sprintf("%s/commits/%s/check-runs?per_page=100", repo.path(), sha), func(b []byte) (bool, error) {
 		var page struct {
 			CheckRuns []struct {
-				Name       string `json:"name"`
-				Status     string `json:"status"`
-				Conclusion string `json:"conclusion"`
-				HTMLURL    string `json:"html_url"`
-				Output     struct {
+				CheckRun
+				HTMLURL string `json:"html_url"`
+				Output  struct {
 					Title   string `json:"title"`
 					Summary string `json:"summary"`
 				} `json:"output"`
@@ -183,7 +205,7 @@ func (c *Client) CheckFailures(ctx context.Context, repo Repo, sha string) ([]Ch
 			return false, err
 		}
 		for _, r := range page.CheckRuns {
-			if r.Status == "completed" && r.Conclusion != "success" && r.Conclusion != "neutral" && r.Conclusion != "skipped" {
+			if r.failed() {
 				out = append(out, CheckFailure{Name: r.Name, Title: r.Output.Title, Summary: r.Output.Summary, URL: r.HTMLURL})
 			}
 		}

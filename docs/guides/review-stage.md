@@ -46,6 +46,13 @@ request at the same time.
 A waiting review follows a newer green head even when no reviewer place is available. `/review`
 can clear a spent fix request that holds a waiting round back, without increasing its round budget.
 
+**When checks count as green.** A check run has finished when its status is `completed`, or when
+it has a conclusion and a completion time: GitHub can leave the status of a finished run at
+`in_progress`. If a head waiting for review has unfinished checks and GitHub shows the check suite
+of every one of them as `completed`, nothing is running for them. After 30 minutes like this the
+owner gets a notice that names the checks; re-run them on GitHub. The 30 minutes start again when
+the coordinator restarts.
+
 ## When the reviewed branch is behind its base
 
 With `land: fast-forward`, a passing gate on a head that is behind its base requests a

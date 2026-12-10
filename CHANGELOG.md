@@ -5,6 +5,11 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- checks: a check run with a conclusion and a completion time counts as finished, even when
+  GitHub still shows it as `in_progress`, so the head is no longer held as pending. A head waiting
+  for review whose checks look pending for 30 minutes while their check suites are completed is a
+  notice to the owner
+  ([review stage guide](docs/guides/review-stage.md#when-a-review-starts)).
 - commands: `/urgent` right after `/ready` no longer makes the issue wait the grace: it leaves an
   approved move that is still on its way as it is. `/ready` on an issue already in Todo without
   an approval that counts now records one, and the issue skips the grace; before, it changed

@@ -2,6 +2,7 @@ package github_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/white07S/coordinator-core/internal/github"
@@ -26,5 +27,27 @@ func TestCheckStateAndFailures(t *testing.T) {
 	}
 	if got, err := c.CheckFailures(ctx, repo, "def"); err != nil || len(got) != 0 {
 		t.Fatalf("no failures: %+v %v", got, err)
+	}
+}
+
+// A run with a conclusion and a completion time has finished, whatever its status says; one
+// without both is still running.
+func TestStateOfFinishedRunWithStaleStatus(t *testing.T) {
+	for _, tc := range []struct {
+		run  string
+		want github.Checks
+	}{
+		{`{"status":"in_progress","conclusion":"success","completed_at":"2030-01-01T00:00:00Z"}`, github.ChecksSuccess},
+		{`{"status":"in_progress","conclusion":"failure","completed_at":"2030-01-01T00:00:00Z"}`, github.ChecksFailure},
+		{`{"status":"in_progress","conclusion":"success","completed_at":null}`, github.ChecksPending},
+		{`{"status":"in_progress","conclusion":null,"completed_at":null}`, github.ChecksPending},
+	} {
+		var run github.CheckRun
+		if err := json.Unmarshal([]byte(tc.run), &run); err != nil {
+			t.Fatal(err)
+		}
+		if got := github.StateOf([]github.CheckRun{run}); got != tc.want {
+			t.Errorf("%s: %s, want %s", tc.run, got, tc.want)
+		}
 	}
 }

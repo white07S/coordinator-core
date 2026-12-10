@@ -45,7 +45,9 @@ type pulls struct {
 	comments    []github.Comment
 	prReads     int
 	comparisons map[string]github.Comparison
-	delta       []string // files changed between two heads
+	delta       []string          // files changed between two heads
+	runs        []github.CheckRun // set: the head's check runs, instead of what checks says
+	suites      map[int64]string  // check suite id -> status
 }
 
 func (p *pulls) GetPull(_ context.Context, _ github.Repo, n int) (github.Pull, error) {
@@ -74,7 +76,14 @@ func (p *pulls) CheckState(context.Context, github.Repo, string) (github.Checks,
 	return p.checks, nil
 }
 
+func (p *pulls) CheckSuiteStatus(_ context.Context, _ github.Repo, id int64) (string, error) {
+	return p.suites[id], nil
+}
+
 func (p *pulls) CheckRuns(context.Context, github.Repo, string) ([]github.CheckRun, error) {
+	if p.runs != nil {
+		return p.runs, nil
+	}
 	switch p.checks {
 	case "", github.ChecksSuccess:
 		return []github.CheckRun{{Name: "test", Status: "completed", Conclusion: "success"}}, nil
