@@ -784,6 +784,71 @@ func TestAnsweredFindingsGoToReview(t *testing.T) {
 	}
 }
 
+// The request stays, and a fix round starts, where more than the review of the head is owed.
+func TestAnsweredFindingsKeepTheRequest(t *testing.T) {
+	verify := func(state string) string {
+		return `insert into reviews (kind, state, repo, pull, issue, claim_id, head_sha, base_ref, author_provider,
+				reviewer_provider, round, finding_id, verifies)
+			select 'verify', '` + state + `', v.repo, v.pull, v.issue, v.claim_id, v.head_sha, v.base_ref, v.author_provider,
+				v.reviewer_provider, f.round, f.id, v.id
+			  from reviews v join review_findings f on f.review_id = v.id where v.repo = $1`
+	}
+	for _, tc := range []struct {
+		name, change string // change is run with the repository as $1
+		reviewed     bool   // the branch's head is the reviewed one
+		released     bool
+	}{
+		{name: "nothing else owed", released: true}, // the setup alone is released
+		{name: "an unanswered finding beside an answered one", change: `insert into review_findings
+			(repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, fingerprint)
+			select repo, pull, 2, review_id, round, severity, 'b.go', 'y', proof_kind, proof, 'fp2' from review_findings where repo = $1`},
+		{name: "a head already reviewed", reviewed: true},
+		{name: "upheld after the fixed answer", change: `update review_findings set decision = 'upheld', decided_at = now() where repo = $1`},
+		{name: "a verifying review waiting", change: verify("waiting")},
+		{name: "a verifying review running", change: verify("running")},
+		{name: "a stopped loop", change: `update review_loops set stuck_at = now() where repo = $1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, claim := reviewWorld(t)
+			var branch, rid string
+			w.one(`select branch from claims where id = $1::uuid`, []any{&branch}, claim)
+			head := sha("2")
+			if tc.reviewed {
+				head = sha("1")
+			}
+			w.pulls.heads[branch], w.pulls.pr.Head.SHA = head, head
+			w.one(`insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, verdict)
+				values ($1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 'posted', 'changes') returning id::text`, []any{&rid}, w.repo, claim, sha("1"))
+			w.exec(`insert into review_loops (repo, pull, rounds, last_head, requested_at) values ($1, 31, 1, $2, now())`, w.repo, sha("1"))
+			w.exec(`insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, fingerprint,
+				answer, answer_commit, answered_at)
+				values ($1, 31, 1, $2::uuid, 1, 'blocking', 'a.go', 'x', 'rule', 'r', 'fp', 'fixed', $3, now() - interval '1 minute')`, w.repo, rid, sha("2"))
+			w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
+			if tc.change != "" {
+				w.exec(tc.change, w.repo)
+			}
+			w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+
+			w.round()
+
+			var requested, underWay bool
+			w.one(`select changes_requested, fix_base_sha is not null from claims where id = $1::uuid`, []any{&requested, &underWay}, claim)
+			kept := !tc.released
+			if requested != kept || underWay != kept {
+				t.Fatalf("requested %v, under way %v, want both %v", requested, underWay, kept)
+			}
+			starts := w.workStarts(w.sync(SyncRequest{}))
+			if want := map[bool]int{true: 1}[kept]; len(starts) != want {
+				t.Fatalf("%d fix rounds started, want %d", len(starts), want)
+			}
+			// Reported, so that no later test of this schema is handed it.
+			for _, a := range starts {
+				w.sync(SyncRequest{Done: []DoneReport{{ID: a.ID, OK: true}}})
+			}
+		})
+	}
+}
+
 // A fix round ends the changes request when its session ends with a new head and every blocking
 // finding answered, or every finding has been settled without a push. The label and flag go,
 // and the current head is reviewed. Otherwise both stay and the claim records why.

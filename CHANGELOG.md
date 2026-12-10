@@ -7,7 +7,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 - reviews: when every open blocking finding is answered and none is owed a change, a pushed head
   goes to review instead of a fix round with nothing to change, also after a `/spec` that
-  reopened a finding which a `/drop` then settled
+  reopened a finding which a `/drop` then settled. `/review` on the pull request or its issue
+  releases a review still held this way
   ([review stage guide](docs/guides/review-stage.md#how-answered-findings-are-verified)).
 - runner: `coordinator runner` refuses to start when `push_check.deny_list_file` is set and is
   missing, not a regular file or unreadable. Before, only a worker's push to a public repository
