@@ -186,7 +186,6 @@ func (s *Service) session(ctx context.Context, tx pgx.Tx, agent, sessionID strin
 type candidate struct {
 	repo, nodeID, title, body string
 	number                    int
-	urgent                    bool
 }
 
 // gate is what the budget lets this call hand out (budget.Decision): routine and urgent work,
@@ -254,7 +253,7 @@ func (s *Service) UrgentWaitingIn(ctx context.Context, tx pgx.Tx, agent string, 
 			return c.repo, nil
 		}
 		// Where it has a place, it must also be clear of running work, or it cannot start.
-		if ok, err := clear(ctx, tx, c.repo, c.body, true); err != nil || ok {
+		if ok, err := clear(ctx, tx, c.repo, c.body, c.number); err != nil || ok {
 			if err != nil {
 				return "", err
 			}
@@ -264,19 +263,19 @@ func (s *Service) UrgentWaitingIn(ctx context.Context, tx pgx.Tx, agent string, 
 	return "", nil
 }
 
-// UrgentBody is the body of the urgent issue claim_next would hand the agent first in the
-// repository (anywhere it may go), or "": what a paused routine session should be clear of.
-func (s *Service) UrgentBody(ctx context.Context, tx pgx.Tx, agent, repo string) (string, error) {
+// UrgentFirst is the number and body of the urgent issue claim_next would hand the agent first
+// in the repository (anywhere it may go), or 0: what a routine session is paused for.
+func (s *Service) UrgentFirst(ctx context.Context, tx pgx.Tx, agent, repo string) (int, string, error) {
 	g, _, err := s.gate(ctx, tx, agent)
 	if err != nil || !g.urgent {
-		return "", err
+		return 0, "", err
 	}
 	cands, err := s.candidates(ctx, tx, agent, 0, 1, nil, gate{urgent: true, prefersElsewhere: g.prefersElsewhere,
 		within: &Within{Repos: []string{repo}}})
 	if err != nil || len(cands) == 0 {
-		return "", err
+		return 0, "", err
 	}
-	return cands[0].body, nil
+	return cands[0].number, cands[0].body, nil
 }
 
 // claimNext picks the candidates in order and inserts a claim for the first one no one else
@@ -556,14 +555,14 @@ func (s *Service) candidates(ctx context.Context, tx pgx.Tx, agent string, offse
 	for _, c := range conditions {
 		filter.WriteString("\n and (" + c.sql + ")")
 	}
-	rows, err := tx.Query(ctx, todoSQL(`i.repo, i.number, i.node_id, i.title, coalesce(i.body, ''), 'urgent' = any(i.labels)`, filter.String(),
+	rows, err := tx.Query(ctx, todoSQL(`i.repo, i.number, i.node_id, i.title, coalesce(i.body, '')`, filter.String(),
 		`(('owner:' || $2) = any(i.labels)) desc, `), s.todoArgs(agent, offset, &limit, only, g)...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (candidate, error) {
 		var c candidate
-		return c, r.Scan(&c.repo, &c.number, &c.nodeID, &c.title, &c.body, &c.urgent)
+		return c, r.Scan(&c.repo, &c.number, &c.nodeID, &c.title, &c.body)
 	})
 }
 
@@ -656,7 +655,7 @@ func (s *Service) tryClaim(ctx context.Context, tx pgx.Tx, agent, sessionID stri
 	// The dispatcher's: never beside running work it may collide with, by the issue as it
 	// is now (locked above).
 	if g.within != nil {
-		if ok, err := clear(ctx, tx, c.repo, still[0].body, still[0].urgent); err != nil || !ok {
+		if ok, err := clear(ctx, tx, c.repo, still[0].body, c.number); err != nil || !ok {
 			return nil, err
 		}
 	}

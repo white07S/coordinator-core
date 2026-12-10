@@ -1586,7 +1586,7 @@ watches, ends and cleans up what runs.
   crate folders a change will touch, one per line or comma. A new session's `claim_next` is
   limited to the repositories with a place (`claims.Within`) and passes over an issue whose
   Touches overlap an open claim's in its repository (working, one paused for urgent work until
-  its session is gone but never against an urgent issue, in a fix round, or waiting in review until its pull request is merged or
+  its session is gone but never against the urgent issue it was paused for, in a fix round, or waiting in review until its pull request is merged or
   closed or the claim is released, a stopped review loop's too), checked again on the issue as locked for the claim:
   overlap is one path being the other or under it, by whole segments. An issue with none ("none",
   "n/a", empty; "all" too) is the whole repository: it waits until no claim is open there, and
@@ -1594,7 +1594,7 @@ watches, ends and cleans up what runs.
   claims at work, since two pull requests in review would otherwise wait for each other. (a conflicting pull request back to its worker)
   stays the fallback. Urgent work asks for a place the same way; when it cannot start, the
   routine session of the agent in its way (Touches) is paused, or with every place there taken
-  the one started last; the paused claim's Touches never hold the urgent issue, which waits only
+  the one started last; the paused claim records that issue (`paused_for`, migration 0052) and its Touches never hold it; it waits only
   where it needs that session's place or budget, until it is gone; when no pause
   would let it start (its way blocked by another provider's work), it holds nothing else up.
   Repository names compare without case. Known limits: a session the owner starts by hand, or a
@@ -1845,7 +1845,7 @@ its session is asked to end. A paused claim is left alone by the release sweep, 
 `releaseEnded`, refuses its old session's heartbeat and release, and survives that session's
 `end_session`; for the budget it is a session at work until that session is gone. One pause at a
 time. While urgent work waits, the places freed go to new work (`claim_next` gives the urgent
-issue first); once none waits, paused claims resume before fix rounds and new work: a new session
+issue first); once none waits (a claimed one no longer waits, though it still runs), paused claims resume before fix rounds and new work: a new session
 of the same agent, the claim moved to it with a **new fence** (the paused session's token is no
 good) and its activity clock restarted, in the same worktree, told that the work was paused
 (`ResumePrompt`). A pull request opened meanwhile clears `paused_at`. A paused claim of an issue
@@ -1857,7 +1857,8 @@ the runner stops. Two limits, accepted: while a provider's usage reading is unkn
 one-session rule holds urgent work back too (`Decide` counts the session that would be paused),
 so nothing is paused then; and an unassigned urgent issue either provider may take can pause a
 session of each, the other resuming once it is claimed. *Tests:*
-`TestUrgentPausesAndResumes`, `TestUrgentInGracePausesNothing`, `TestUrgent`,
+`TestUrgentPausesAndResumes`, `TestPausedResumesBesideUrgent`, `TestUrgentNotHeldByThePausedClaim`,
+`TestSecondUrgentHeldByThePausedClaim`, `TestPausedProcessGone`, `TestUrgentInGracePausesNothing`, `TestUrgent`,
 `TestPausedClaimRefusesItsSession`, `TestPausedClaimIsLeftAlone`, `TestCeilingLeavesPausedClaims`,
 `TestDecideUnknownAllowsOneSession`.
 **Split proposals.** An open issue of size L in Backlog or Todo, nobody on it, not

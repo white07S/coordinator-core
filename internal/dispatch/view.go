@@ -68,7 +68,7 @@ func (d *Dispatcher) Queue(ctx context.Context, tx pgx.Tx) ([]claims.Queued, err
 		for _, q := range list {
 			// claim_next's conditions on the issue itself, then what else keeps a session away.
 			if q.Hold == "" || q.Hold == claims.HoldBudget {
-				blockers, err := claims.Blockers(ctx, tx, q.Repo, q.Body, "", true, q.Urgent)
+				blockers, err := claims.Blockers(ctx, tx, q.Repo, q.Body, "", true, q.Issue)
 				if err != nil {
 					return nil, err
 				}
@@ -180,7 +180,7 @@ func (d *Dispatcher) fixHold(ctx context.Context, tx pgx.Tx, c heldClaim) (strin
 	if paused, err := pausedAfterFailure(ctx, tx, c.agent); err != nil || paused {
 		return string(HoldPaused), err
 	}
-	if blockers, err := claims.Blockers(ctx, tx, c.repo, c.body, c.id, false, false); err != nil || len(blockers) > 0 {
+	if blockers, err := claims.Blockers(ctx, tx, c.repo, c.body, c.id, false, 0); err != nil || len(blockers) > 0 {
 		return string(touchesHold(blockers)), err
 	}
 	if b := d.Claims.Budget; b != nil {

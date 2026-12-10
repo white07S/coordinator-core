@@ -1015,9 +1015,9 @@ func TestUrgentPausesAndResumes(t *testing.T) {
 	urgent := starts[0]
 	w.sync(SyncRequest{Done: []DoneReport{{ID: urgent.ID, OK: true}}})
 	w.places(2, 1) // a place free
-	w.round()      // the urgent work runs: nothing resumes, place or not
+	w.round()      // the urgent work runs and, with no Touches, holds every file: nothing resumes
 	if got := w.actions(w.sync(SyncRequest{}), "start"); len(got) != 0 {
-		t.Fatalf("resumed while urgent work runs: %+v", got)
+		t.Fatalf("resumed beside urgent work with no Touches: %+v", got)
 	}
 	w.places(1, 1)
 	uc, _, _ := w.claimOf(urgent.SessionID)
@@ -1072,7 +1072,7 @@ func TestUrgentNotHeldByThePausedClaim(t *testing.T) {
 }
 
 // With every place taken, the urgent issue waits for the paused session to end, and the wait
-// line says so. Once the runner reports the process gone, the next round starts it.
+// line says so. Once that session is reported gone, the next round starts it.
 func TestUrgentWaitNamesThePause(t *testing.T) {
 	w := newWorld(t)
 	w.issue(40, "S", "")
@@ -1103,12 +1103,11 @@ func TestUrgentWaitNamesThePause(t *testing.T) {
 	if got, want := wait(), HoldPlace+": the session paused for urgent work on the claim on #40 has not ended"; got != want {
 		t.Fatalf("while the paused session ends: %q, want %q", got, want)
 	}
-	// Routine work is still held by the paused claim's files until the runner reports the ended
-	// process gone; that one report ends it.
+	// Routine work is still held by the paused claim's files until its session is reported gone.
 	held := func() (n int) {
 		t.Helper()
 		if err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
-			blockers, err := claims.Blockers(ctx, tx, w.repo, "", "", true, false)
+			blockers, err := claims.Blockers(ctx, tx, w.repo, "", "", true, 0)
 			n = len(blockers)
 			return err
 		}); err != nil {
@@ -1126,6 +1125,71 @@ func TestUrgentWaitNamesThePause(t *testing.T) {
 	w.round()
 	if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 1 || starts[0].Payload.Issue != 41 {
 		t.Fatalf("after the session is gone: %+v", starts)
+	}
+}
+
+// The urgent issue, once claimed, is no urgent work waiting: with a free place and Touches apart,
+// the paused claim has a session again after one round, the urgent one still running.
+func TestPausedResumesBesideUrgent(t *testing.T) {
+	w := newWorld(t)
+	w.issue(40, "S", "")
+	w.touches(40, "internal/a")
+	sid, _ := w.started()
+	cid, _, _ := w.claimOf(sid)
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: sid, Alive: true, Activity: "busy"}}})
+	w.issue(41, "S", "")
+	w.touches(41, "internal/b")
+	w.exec(`update issues set labels = '{urgent}' where repo = $1 and number = 41`, w.repo)
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`) // not a quick death
+	w.round()                                                               // the pause
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: sid, Alive: false}}})
+	urgent, _ := w.started()
+	w.places(2, 1)
+	w.round()
+	starts := w.actions(w.sync(SyncRequest{}), "start")
+	if len(starts) != 1 || starts[0].Payload.Issue != 40 {
+		t.Fatalf("resume beside the urgent work: %+v", starts)
+	}
+	var on string
+	var paused bool
+	w.one(`select session_id::text, paused_at is not null from claims where id = $1::uuid`, []any{&on, &paused}, cid)
+	if on != starts[0].SessionID || on == sid || paused {
+		t.Fatalf("claim on %s, paused %v", on, paused)
+	}
+	if _, _, closed := w.claimOf(urgent); closed {
+		t.Fatal("the urgent claim closed")
+	}
+}
+
+// Only the urgent issue a claim was paused for passes its files: another urgent issue that shares
+// them waits until the paused session is gone.
+func TestSecondUrgentHeldByThePausedClaim(t *testing.T) {
+	w := newWorld(t)
+	w.places(3, 0)
+	w.issue(40, "S", "")
+	w.touches(40, "internal/a, internal/b")
+	sid, _ := w.started()
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: sid, Alive: true, Activity: "busy"}}})
+	urgent := func(n int, paths string) {
+		w.issue(n, "S", "")
+		w.touches(n, paths)
+		w.exec(`update issues set labels = '{urgent}' where repo = $1 and number = $2`, w.repo, n)
+	}
+	urgent(41, "internal/a")
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`) // not a quick death
+	w.round()
+	if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 1 || starts[0].Payload.Issue != 41 {
+		t.Fatalf("the urgent issue paused for: %+v", starts)
+	}
+	urgent(42, "internal/b")
+	w.round()
+	if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 0 {
+		t.Fatalf("started on the files of a paused session still running: %+v", starts)
+	}
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: sid, Alive: false}}})
+	w.round()
+	if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 1 || starts[0].Payload.Issue != 42 {
+		t.Fatalf("after the paused session is gone: %+v", starts)
 	}
 }
 

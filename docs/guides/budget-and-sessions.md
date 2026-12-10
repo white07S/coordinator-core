@@ -44,7 +44,9 @@ of a place or because of Touches, the dispatcher pauses the routine session of t
 agent that is in its way, or, with every place taken, the one started last. The urgent issue never
 waits for the paused claim's Touches. Where it needs the paused session's place or budget, it
 starts once the runner has reported that session gone; until then the status page says the session
-paused for urgent work has not ended.
+paused for urgent work has not ended. Once the urgent issue is claimed it no longer counts as
+waiting: the paused claim is resumed as soon as it has a place and its Touches are clear, while
+the urgent work may still be running.
 
 Leave `coordinator.budget` out and nothing is held back. `budget`, `ceiling` and `auth` all need
 `usage.dir`.
@@ -228,7 +230,7 @@ web/src/cart.tsx
 
 A new session passes over an issue whose Touches overlap those of an open claim in the same
 repository. A claim counts while it is working, in a fix round, paused for urgent work until its
-session is gone (never against an urgent issue), or waiting in review: its files stay held until its pull request is merged or
+session is gone (never against the urgent issue it was paused for), or waiting in review: its files stay held until its pull request is merged or
 closed, or the claim is released. A claim whose review loop stopped for you still counts; release
 it to let the others start. The status page names the claims and pull requests an issue waits for.
 

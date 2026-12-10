@@ -173,7 +173,7 @@ then the board's order.
   An `owner:` assignment wins over Prefers.
 - **`urgent`** (`/urgent`, or the label by hand; only the owner makes work urgent, not the workers' account): first in
   line, it may use the budget up to the urgent limit, and when every place is taken the
-  dispatcher pauses one routine session for it. The paused claim's Touches never hold the urgent
+  dispatcher pauses one routine session for it. The paused claim's Touches never hold that urgent
   issue back. It still waits the grace when unassigned and
   moved to Todo without a ready mark.
 - **`/ready` and `/urgent`** combine in either order: the issue is urgent and does not wait.

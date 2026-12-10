@@ -5,13 +5,16 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
-Upgrading: no schema change.
+Upgrading: apply the database migrations (0052).
 
-- dispatcher: an urgent issue is no longer held back by the Touches of the claim paused for it.
+- dispatcher: an urgent issue is no longer held back by the Touches of the claim paused for it
+  (other issues still are, until that session is gone).
   Before, a paused claim with empty Touches (everything) could keep the urgent issue, and the
   repository, waiting. Routine work still waits for a paused claim until its session is gone.
   While urgent work waits for that session's place or budget, the status page and `/api/status`
   say so ([budget and sessions](docs/guides/budget-and-sessions.md)).
+- dispatcher: a paused claim is resumed once the urgent issue is claimed and there is a place for
+  it and its Touches are clear; it no longer waits for the urgent work to finish.
 - intake: `submit_task` accepts a task with empty Touches and returns a `warning` that empty means
   everything.
 

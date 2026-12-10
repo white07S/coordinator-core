@@ -76,7 +76,7 @@ func (d *Dispatcher) pauseForUrgent(ctx context.Context, provider string, w Work
 			   and s.started_by = 'dispatcher' and s.state = 'running' and s.gone_at is null`
 		// The one in its way (its Touches overlap the urgent issue's), else the one started last
 		// (it has done the least).
-		urgentBody, err := d.Claims.UrgentBody(ctx, tx, w.Agent, repo)
+		urgent, urgentBody, err := d.Claims.UrgentFirst(ctx, tx, w.Agent, repo)
 		if err != nil {
 			return err
 		}
@@ -97,7 +97,7 @@ func (d *Dispatcher) pauseForUrgent(ctx context.Context, provider string, w Work
 		// What blocks it: every claim there, at work or in review, whose Touches overlap. A pause helps only when
 		// each is one this agent may pause (another provider's, one in review or a fix round would stay in its way,
 		// and the pause would be undone each round).
-		blockers, err := claims.Blockers(ctx, tx, repo, urgentBody, "", true, true)
+		blockers, err := claims.Blockers(ctx, tx, repo, urgentBody, "", true, urgent)
 		if err != nil {
 			return err
 		}
@@ -128,7 +128,7 @@ func (d *Dispatcher) pauseForUrgent(ctx context.Context, provider string, w Work
 		} else if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `update claims set paused_at = now() where id = $1::uuid`, claim); err != nil {
+		if _, err := tx.Exec(ctx, `update claims set paused_at = now(), paused_for = nullif($2, 0) where id = $1::uuid`, claim, urgent); err != nil {
 			return err
 		}
 		// The session is ended now: if the end below never reaches it, every later report of it
@@ -195,16 +195,6 @@ func (d *Dispatcher) resumePaused(ctx context.Context, provider string, w Worker
 		if _, err := tx.Exec(ctx, `select 1 from claims where id = $1::uuid for update`, claim); err != nil {
 			return err
 		}
-		// Not while urgent work of the agent still runs (a working claim on an urgent issue).
-		var urgentRuns bool
-		if err := tx.QueryRow(ctx, `select exists (select 1 from claims c join issues i on i.repo = c.repo and i.number = c.issue
-			 where c.agent = $1 and c.closed_at is null and c.state = 'working' and c.paused_at is null
-			   and 'urgent' = any(i.labels))`, w.Agent).Scan(&urgentRuns); err != nil {
-			return err
-		}
-		if urgentRuns {
-			return nil
-		}
 		if b := d.Claims.Budget; b != nil {
 			dec, err := b.Decide(ctx, tx, provider)
 			if err != nil {
@@ -228,7 +218,7 @@ func (d *Dispatcher) resumePaused(ctx context.Context, provider string, w Worker
 		if err := d.queueStart(ctx, tx, sid, nil); err != nil { // reads paused_at: the prompt says go on
 			return err
 		}
-		if _, err := tx.Exec(ctx, `update claims set paused_at = null where id = $1::uuid`, claim); err != nil {
+		if _, err := tx.Exec(ctx, `update claims set paused_at = null, paused_for = null where id = $1::uuid`, claim); err != nil {
 			return err
 		}
 		resumed = true
