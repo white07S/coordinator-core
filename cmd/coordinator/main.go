@@ -2,6 +2,8 @@
 // leader lease, the outbox, the poller, reconcile and the sweeps (DESIGN §6). It reads one
 // configuration file (internal/config): -config, else CONFIG_FILE, else config/coordinator.json.
 //
+// `coordinator build-agent` runs one build job on a build host (DESIGN, "Build host").
+//
 // `coordinator migrate` brings the database to this build's schema as its owner, from
 // DATABASE_OWNER_URL (a deploy runs it once before the new program starts): into the schema of
 // the configuration file when one is given (-config or CONFIG_FILE), else public.
@@ -81,6 +83,15 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "build-agent" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		err := buildAgent(ctx, os.Args[2:], os.Stdin, os.Stdout)
+		stop()
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	a, err := parseArgs(os.Args[1:], os.LookupEnv)
 	if err == nil {
 		switch a.command {
@@ -140,7 +151,7 @@ var commands = map[string][2]int{"": {0, 0}, "migrate": {0, 0}, "would-write": {
 	"runner": {0, 0}, "runner-hook": {2, 2}, "review-gate": {2, 2}, "review-again": {2, 3},
 	"handoff-push": {2, 2}, "refactor-sweep": {0, 1}}
 
-const usageText = "usage: coordinator [-config file] [migrate | would-write [repo] | runner | runner-hook session-end <state dir> | review-gate <repo> <pull> | review-again <repo> <pull> [all] | handoff-push <repo> <issue> | refactor-sweep [dry-run]]"
+const usageText = "usage: coordinator [-config file] [migrate | would-write [repo] | runner | runner-hook session-end <state dir> | review-gate <repo> <pull> | review-again <repo> <pull> [all] | handoff-push <repo> <issue> | refactor-sweep [dry-run] | build-agent [flags]]"
 
 func parseArgs(argv []string, env func(string) (string, bool)) (args, error) {
 	fs := flag.NewFlagSet("coordinator", flag.ContinueOnError)

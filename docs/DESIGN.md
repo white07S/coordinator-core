@@ -1957,7 +1957,8 @@ Three rules keep the coordinator modular:
 Every session's builds and the runner's sandboxed test command run on the coordinator's own
 machine, so its cores, memory and disk bound the whole flow, and the sandbox keeps its build output
 in memory (`runner.Sandboxed` puts `GOCACHE` and `CARGO_TARGET_DIR` on a tmpfs). A deployment with a
-stronger second machine may send that work there. This section fixes how; none of it exists yet.
+stronger second machine may send that work there. This section fixes how. Built so far, with nothing calling
+it yet: slices 1 to 3 of [Implementation slices](#implementation-slices).
 
 ### Existing tools
 
@@ -2089,8 +2090,8 @@ clean-up. It is part of the `coordinator` program, not a new service.
   remove its folders on the host, with a short time limit and no retry; a reproduction removes its
   own. At the start of a job the agent removes folders unused for `-keep`, so one missed while the host was away still goes.
 - **Disk limit:** before a job the agent measures the root and removes the idle job folders used
-  longest ago until it is under `-max-disk-gb`. Still over: it answers "full" and the work runs
-  locally. A running job can pass the limit, so a hard cap is a filesystem or quota of the
+  longest ago until it is under `-max-disk-gb` (GiB; the starting job's own folders go last).
+  Still over: it answers "full" and the work runs locally. A running job can pass the limit, so a hard cap is a filesystem or quota of the
   deployment's own.
 
 ### Fallback

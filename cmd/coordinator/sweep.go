@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/white07S/coordinator-core/config"
 	"github.com/white07S/coordinator-core/internal/dupl"
@@ -131,13 +130,12 @@ func sweepLock() (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "coordinator-refactor-sweep.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	unlock, ok, err := runner.TryLock(filepath.Join(dir, "coordinator-refactor-sweep.lock"))
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
+	if !ok {
 		return nil, errors.New("refactor-sweep: another sweep is running on this machine")
 	}
-	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
+	return unlock, nil
 }

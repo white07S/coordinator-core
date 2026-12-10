@@ -76,6 +76,44 @@ Until you [go live](#going-live), the dispatcher starts no worker sessions. With
 `coordinator.dispatcher.enabled: true` it already starts the review stage's reviews of open
 worker pull requests (a repository's `reviewers` set to 0 stops them there).
 
+## The build agent
+
+`coordinator build-agent` is the build host's side of the optional build host
+([DESIGN, "Build host"](../DESIGN.md#build-host-design-not-built)). **Nothing calls it yet**: the
+client and the runner's part are later work, so there is nothing to set up for now.
+
+It is not a service. It is made to be the forced command of an SSH key on the host, runs once per
+job, talks JSON on its input and output, and ends when the job does or its input closes. It reads
+no configuration file and needs `bwrap`, `rsync`, `git` and the toolchains on the host.
+
+```sh
+coordinator build-agent -root coordinator-builds -slots 2 -max-disk-gb 100 -keep 72h
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-root` | `coordinator-builds` | the agent's folder, relative to the account's home or absolute; never the home folder or one above it |
+| `-slots` | `2` | jobs that run at once; one more is answered `busy`. Size the host so that this many of your heaviest build fit in memory |
+| `-max-disk-gb` | `100` | disk the folder may use (GiB) before a job starts |
+| `-keep` | `72h` | a job's folders unused this long are removed |
+
+Under the root:
+
+| Folder | Holds |
+|---|---|
+| `copy/jobs/<job>/` | `in` (the copied tree), `out` (the files asked back) and `result.json` (the exit code; absent, the host failed) |
+| `copy/modules/go`, `copy/modules/cargo` | the dependencies, read-only to jobs: a Go module cache, and the `registry` folder of Cargo's home |
+| `jobs/<job>/` | `tree` (made anew for each command) and `cache` (the build output, kept between commands) |
+| `locks/` | the slot and job locks |
+
+- Each command runs in `bwrap`: no network, an empty home but for the toolchains, the rest of the
+  root hidden, and only the job's `tree` and `cache` to write.
+- Before a job, folders unused for `-keep` are removed. Then, while the root is over
+  `-max-disk-gb`, the idle job folders used longest ago are removed, the starting job's own last.
+  Still over, the answer is `full`. A running job can pass the limit: for a hard cap, use a
+  filesystem or quota of your own.
+- The agent sets no memory or processor limit per job.
+
 ## Upgrade
 
 1. **Read [CHANGELOG.md](../../CHANGELOG.md)** for every version between yours and the new one.

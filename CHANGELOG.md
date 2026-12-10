@@ -5,6 +5,10 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- build host: new command `coordinator build-agent`, the host's side of the build host in
+  [DESIGN](docs/DESIGN.md#build-host-design-not-built): one sandboxed job per run, within slots
+  and a disk limit ([operations guide](docs/guides/operations.md#the-build-agent)). Nothing calls
+  it yet.
 - releases: GitHub releases are published by the release workflow, once CI and the leak checks
   pass on the pushed tag. A run for a tag that already has a release succeeds when its notes are
   the tag's CHANGELOG section, and fails when they differ; it never edits the release.

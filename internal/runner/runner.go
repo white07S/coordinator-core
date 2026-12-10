@@ -589,6 +589,18 @@ func execReproducer(ctx context.Context, dir string, env, args []string) (int, s
 // else is written but the worktree. An empty one keeps that output in memory (a tmpfs, gone with
 // the command). ok is false when bubblewrap is not installed: then it must not run.
 func Sandboxed(home, worktree, goCache, cargoTarget string, args []string) (wrapped []string, ok bool) {
+	return sandboxed(home, worktree, goCache, cargoTarget, args, sandboxExtra{})
+}
+
+// sandboxExtra is what the build agent's jobs need beyond Sandboxed.
+type sandboxExtra struct {
+	hide     string      // a folder replaced by an empty one, but for what is bound inside it
+	writable string      // a further writable folder, holding goCache and cargoTarget
+	readOnly [][2]string // source and destination, mounted after the writable folders
+	env      [][2]string // set last, so they win
+}
+
+func sandboxed(home, worktree, goCache, cargoTarget string, args []string, extra sandboxExtra) (wrapped []string, ok bool) {
 	bwrap, err := exec.LookPath("bwrap")
 	if err != nil {
 		return nil, false
@@ -603,7 +615,13 @@ func Sandboxed(home, worktree, goCache, cargoTarget string, args []string) (wrap
 		p := filepath.Join(home, cache)
 		wrapped = append(wrapped, "--ro-bind-try", p, p)
 	}
+	if extra.hide != "" {
+		wrapped = append(wrapped, "--tmpfs", extra.hide)
+	}
 	wrapped = append(wrapped, "--bind", worktree, worktree, "--chdir", worktree)
+	if extra.writable != "" {
+		wrapped = append(wrapped, "--bind", extra.writable, extra.writable)
+	}
 	for _, dir := range []*string{&goCache, &cargoTarget} {
 		if *dir == "" {
 			continue
@@ -620,7 +638,14 @@ func Sandboxed(home, worktree, goCache, cargoTarget string, args []string) (wrap
 		"--setenv", "HOME", home, "--setenv", "PATH", ToolPath(home),
 		"--setenv", "GOCACHE", goCache, "--setenv", "GOFLAGS", "-mod=readonly",
 		"--setenv", "CARGO_TARGET_DIR", cargoTarget, "--setenv", "CARGO_NET_OFFLINE", "true",
-		"--setenv", "RUSTC_WRAPPER", "", "--setenv", "CARGO_BUILD_RUSTC_WRAPPER", "", "--")
+		"--setenv", "RUSTC_WRAPPER", "", "--setenv", "CARGO_BUILD_RUSTC_WRAPPER", "")
+	for _, m := range extra.readOnly {
+		wrapped = append(wrapped, "--ro-bind", m[0], m[1])
+	}
+	for _, e := range extra.env {
+		wrapped = append(wrapped, "--setenv", e[0], e[1])
+	}
+	wrapped = append(wrapped, "--")
 	return append(wrapped, args...), true
 }
 
