@@ -178,7 +178,7 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 // Reviews start whenever the dispatcher is enabled, the run-time switch off too: a review only
 // reads, and a repository held from new work still has its pull requests reviewed.
 func (d *Dispatcher) Round(ctx context.Context) error {
-	errs := []error{d.releaseEnded(ctx), d.fixesPushed(ctx), d.handoffsPushed(ctx), d.checkConflicts(ctx), d.checkChecks(ctx), d.checkGates(ctx), d.renewPaused(ctx), d.reviewsEnded(ctx),
+	errs := []error{d.releaseEnded(ctx), d.fixesPushed(ctx), d.handoffsPushed(ctx), d.releaseAnswered(ctx), d.checkConflicts(ctx), d.checkChecks(ctx), d.checkGates(ctx), d.renewPaused(ctx), d.reviewsEnded(ctx),
 		d.queueEnds(ctx), d.queueReviewEnds(ctx), d.queueCleanups(ctx), d.queueReviewCleanups(ctx)}
 	var paused []string
 	starting, err := d.starting(ctx)

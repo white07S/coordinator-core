@@ -201,6 +201,40 @@ func dropSpentRequest(ctx context.Context, tx pgx.Tx, repo string, pull int, und
 	return withdrawRequest(ctx, tx, repo, issue, pull)
 }
 
+// AnsweredSQL is the predicate, over a claim in review c and its review_loops row l, for a
+// request of the review stage that owes the worker no change: no fix round is under way (nor a
+// hand-off waiting), the loop is not stopped or verifying, and each open blocking finding is
+// answered fixed and not upheld since. Those wait for the review of a newer head, not for the
+// worker.
+const AnsweredSQL = `c.closed_at is null and c.state = 'review' and c.changes_requested and c.fix_base_sha is null
+	and not c.handoff_waiting and l.requested_at is not null and l.stuck_at is null
+	and exists (select 1 from review_findings f where f.repo = c.repo and f.pull = c.pull_number
+	      and f.severity = 'blocking' and f.state = 'open')
+	and not exists (select 1 from review_findings f where f.repo = c.repo and f.pull = c.pull_number
+	      and f.severity = 'blocking' and (f.state = 'spec_unclear' or (f.state = 'open'
+	           and (f.answer is distinct from 'fixed' or coalesce(f.decision = 'upheld' and f.answered_at < f.decided_at, false)))))
+	and not exists (select 1 from reviews v where v.kind = 'verify' and v.repo = c.repo and v.pull = c.pull_number
+	      and v.state in ('waiting', 'running'))`
+
+// ReleaseAnswered takes back such a request once head, the branch's, is not the last reviewed
+// one: the answers' fixes are there to verify, and the request would only hold that review back
+// behind a fix round with nothing to change. An unchanged head holds no fix, so the request stays.
+func ReleaseAnswered(ctx context.Context, tx pgx.Tx, repo string, pull int, head string) error {
+	// The claim's lock: an answer or a decision meanwhile is seen.
+	if _, err := tx.Exec(ctx, `select 1 from claims where repo = $1 and pull_number = $2 and closed_at is null for update`,
+		repo, pull); err != nil {
+		return err
+	}
+	var release bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from claims c
+		  join review_loops l on l.repo = c.repo and l.pull = c.pull_number
+		 where c.repo = $1 and c.pull_number = $2 and l.last_head is distinct from $3 and `+AnsweredSQL+`)`,
+		repo, pull, head).Scan(&release); err != nil || !release {
+		return err
+	}
+	return dropSpentRequest(ctx, tx, repo, pull, false)
+}
+
 // FixRoundAbandoned drops the request of a fix round that ended without success while the
 // owner's /review waits for it: the round it asked for reviews the head as it is.
 func FixRoundAbandoned(ctx context.Context, tx pgx.Tx, repo string, pull int) error {

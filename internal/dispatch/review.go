@@ -462,6 +462,49 @@ func (d *Dispatcher) handoffsPushed(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// releaseAnswered takes back the review stage's changes request where every open blocking
+// finding is answered fixed and the branch has a head no review has seen (see
+// reviews.ReleaseAnswered): a ruling asked again and another settled it, or a fix round ended
+// with nothing to push. Before any fix round is started; runs with the dispatcher off too.
+func (d *Dispatcher) releaseAnswered(ctx context.Context) error {
+	type answered struct {
+		repo, branch, lastHead string
+		pull                   int
+	}
+	var list []answered
+	if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select c.repo, c.branch, coalesce(l.last_head, ''), c.pull_number
+			  from claims c join review_loops l on l.repo = c.repo and l.pull = c.pull_number
+			 where coalesce(c.branch, '') <> '' and `+reviews.AnsweredSQL+`
+			   and `+store.WriteAllowedSQL("c.repo", "c.issue"))
+		if err != nil {
+			return err
+		}
+		list, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (answered, error) {
+			var a answered
+			return a, r.Scan(&a.repo, &a.branch, &a.lastHead, &a.pull)
+		})
+		return err
+	}); err != nil {
+		return err
+	}
+	var errs []error
+	for _, a := range list {
+		head, err := d.GitHub.BranchHead(ctx, github.Repo(a.repo), a.branch)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if head.SHA == "" || head.SHA == a.lastHead {
+			continue
+		}
+		errs = append(errs, d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return reviews.ReleaseAnswered(ctx, tx, a.repo, a.pull, head.SHA)
+		}))
+	}
+	return errors.Join(errs...)
+}
+
 // nonNilFailures is failures, or an empty list for none (stored as [], not null).
 func nonNilFailures(f []github.CheckFailure) []github.CheckFailure {
 	if f == nil {

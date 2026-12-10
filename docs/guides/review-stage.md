@@ -253,6 +253,19 @@ conflict round is running. That round is left to end and no fix round follows fo
 findings. `review:clean` is then left to the review of the head after the round
 ([Disagreements and loops](disagreements-and-loops.md)).
 
+## How answered findings are verified
+
+A finding answered `fixed` stays open until a review of a newer head closes it; it owes the
+worker nothing more. Once every open blocking finding is answered (`fixed`, or `disputed` and
+settled) and none is owed a change, the next step is that review: when the branch has a head no
+review has seen, the review stage takes its own `changes-requested` off and no fix round starts.
+This also covers a `/spec` that reopened a finding which a `/drop` then settled, and a fix round
+that ended with nothing to push. On a head already reviewed the request stays, as no fix is there
+to verify. An `/uphold` of a finding after its `fixed` answer asks for a change again.
+
+If a review is still held back this way, comment `/review` on the pull request or its issue: it
+releases it.
+
 ## When a fix round starts
 
 A claim in review with `changes-requested` gets a fix round once its worker's session is gone and

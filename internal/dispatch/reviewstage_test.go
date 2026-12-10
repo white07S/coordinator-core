@@ -702,6 +702,88 @@ func TestDropDuringARound(t *testing.T) {
 	})
 }
 
+// A request of the review stage is taken back, and the new head reviewed, once every open
+// blocking finding is answered fixed: also after a /spec asked again for a finding that a /drop
+// then settled, and after a fix round that ends with nothing to push.
+func TestAnsweredFindingsGoToReview(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		round    bool // a fix round starts between the /spec and the /drop
+		reanswer bool // and its worker confirms the fix, pushing nothing
+	}{{name: "dropped before any round"}, {name: "round ends without a push", round: true},
+		{name: "round confirms the fix", round: true, reanswer: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, claim := reviewWorld(t)
+			ctx := context.Background()
+			var branch, rid string
+			w.one(`select branch from claims where id = $1::uuid`, []any{&branch}, claim)
+			w.pulls.heads[branch], w.pulls.pr.Head.SHA = sha("2"), sha("2") // the fix is pushed
+			w.one(`insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, verdict)
+				values ($1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 'posted', 'changes') returning id::text`, []any{&rid}, w.repo, claim, sha("1"))
+			w.exec(`insert into review_loops (repo, pull, rounds, last_head) values ($1, 31, 1, $2)`, w.repo, sha("1"))
+			w.exec(`insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, fingerprint,
+				answer, answer_commit, answered_at)
+				values ($1, 31, 1, $2::uuid, 1, 'blocking', 'a.go', 'x', 'rule', 'r', 'fp', 'fixed', $3, now())`, w.repo, rid, sha("2"))
+			w.exec(`insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, fingerprint,
+				state, answer, answer_reason, answer_evidence, answered_at)
+				values ($1, 31, 2, $2::uuid, 1, 'blocking', 'b.go', 'y', 'rule', 'r', 'fp2', 'spec_unclear', 'disputed', 'r', 'e', now())`, w.repo, rid)
+			w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+			deliver, labelled := w.github(30, "changes-requested")
+			command := func(name, arg string) {
+				t.Helper()
+				if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := reviews.Owner(ctx, tx, w.repo, 31, name, arg, "")
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			command("spec", "Grids are in scope.")
+			w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim) // as mirrored
+			deliver()
+			var session string
+			if tc.round {
+				// The head the round starts at is the reviewed one until the ruling below.
+				w.exec(`update review_loops set last_head = $2 where repo = $1`, w.repo, sha("2"))
+				w.round()
+				starts := w.workStarts(w.sync(SyncRequest{}))
+				if len(starts) != 1 {
+					t.Fatalf("starts %+v", starts)
+				}
+				w.sync(SyncRequest{Done: []DoneReport{{ID: starts[0].ID, OK: true}}})
+				session = starts[0].SessionID
+				w.exec(`update review_loops set last_head = $2 where repo = $1`, w.repo, sha("1"))
+				if tc.reanswer {
+					w.exec(`update review_findings set answered_at = now() where repo = $1 and n = 1`, w.repo)
+				}
+			}
+			command("drop", "2")
+			if tc.round {
+				w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: session, Alive: false}}})
+			}
+			w.d.reviewChecked = nil
+			w.round()
+			deliver()
+			w.round()
+
+			var requested, underWay bool
+			var why string
+			w.one(`select changes_requested, fix_base_sha is not null, coalesce(fix_waiting, '') from claims where id = $1::uuid`,
+				[]any{&requested, &underWay, &why}, claim)
+			var queued, rounds int
+			w.one(`select count(*) from reviews where repo = $1 and kind = 'review' and head_sha = $2 and state <> 'superseded'`, []any{&queued}, w.repo, sha("2"))
+			w.one(`select count(*) from dispatches where payload->>'claim_id' = $1 and payload->'review' is null and kind = 'start'`, []any{&rounds}, claim)
+			want := 1 // the claim's first session
+			if tc.round {
+				want = 2
+			}
+			if requested || underWay || why != "" || labelled() || queued != 1 || rounds != want {
+				t.Fatalf("requested %v, under way %v, waiting %q, labelled %v, reviews %d, starts %d", requested, underWay, why, labelled(), queued, rounds)
+			}
+		})
+	}
+}
+
 // A fix round ends the changes request when its session ends with a new head and every blocking
 // finding answered, or every finding has been settled without a push. The label and flag go,
 // and the current head is reviewed. Otherwise both stay and the claim records why.
