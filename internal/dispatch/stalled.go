@@ -13,13 +13,16 @@ import (
 // A head waits for its review while its checks are pending. GitHub can show a check as pending
 // although it runs nothing for it any more: every unfinished run's check suite is completed.
 // Nothing here would ever end that wait, so after stalledNoticeAfter the owner is told. The
-// record is in memory: a restart starts the time again.
+// record is in memory: a restart starts the time again. It is told only while the last look at the
+// pull request confirmed it: a look that failed, or found the head no longer due, says nothing
+// about what GitHub is running, but keeps the time the head was first seen like this.
 const stalledNoticeAfter = 30 * time.Minute
 
 type stalledChecks struct {
 	repo, head, names string
 	issue, pull       int
 	since             time.Time // when this head was first seen like this
+	confirmed         bool      // the last look at the pull request found it so
 }
 
 // noteStalled records whether the head's checks only look pending.
@@ -58,8 +61,16 @@ func (d *Dispatcher) noteStalled(ctx context.Context, c reviewCand, head string,
 		d.stalled = map[string]stalledChecks{}
 	}
 	d.stalled[c.claim] = stalledChecks{repo: c.repo, issue: c.issue, pull: c.pull, head: head,
-		names: strings.Join(names, ", "), since: since}
+		names: strings.Join(names, ", "), since: since, confirmed: true}
 	return nil
+}
+
+// doubtStalled withholds the claim's record until a look confirms it again.
+func (d *Dispatcher) doubtStalled(claim string) {
+	if s, ok := d.stalled[claim]; ok {
+		s.confirmed = false
+		d.stalled[claim] = s
+	}
 }
 
 // keepStalled forgets the claims that no longer wait for a review.
@@ -77,7 +88,7 @@ func (d *Dispatcher) keepStalled(waiting []reviewCand) {
 func (d *Dispatcher) stalledNotices(now time.Time) []notify.Notice {
 	var out []notify.Notice
 	for _, s := range d.stalled {
-		if now.Sub(s.since) < stalledNoticeAfter {
+		if !s.confirmed || now.Sub(s.since) < stalledNoticeAfter {
 			continue
 		}
 		out = append(out, notify.Notice{

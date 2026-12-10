@@ -1851,6 +1851,26 @@ func TestStalledChecksAreNoticed(t *testing.T) {
 	if n := notices(); len(n) != 1 || !strings.Contains(n[0].Body, "lint") {
 		t.Fatalf("notices %+v", n)
 	}
+
+	// A look that cannot read GitHub does not repeat what an earlier one found; the next one that
+	// can does, without waiting the set time again.
+	for name, fail := range map[string]*error{"pull request": &w.pulls.pullErr, "check runs": &w.pulls.runsErr,
+		"check suite": &w.pulls.suiteErr} {
+		*fail = errors.New("unavailable")
+		w.rec.sent, w.d.reviewChecked = nil, nil
+		if err := w.d.Round(context.Background()); err == nil {
+			t.Fatalf("the failed %s read is not reported", name)
+		}
+		if n := notices(); len(n) != 1 || n[0].Until.After(time.Now()) {
+			t.Fatalf("the notice did not end while the %s cannot be read: %+v", name, n)
+		}
+		*fail = nil
+		w.rec.sent, w.d.reviewChecked = nil, nil
+		w.round()
+		if n := notices(); len(n) != 1 || !n[0].Until.After(time.Now()) {
+			t.Fatalf("notices after the %s was read again: %+v", name, n)
+		}
+	}
 	if _, ok := w.reviewStart(); ok {
 		t.Fatal("reviewed a head whose checks are pending")
 	}

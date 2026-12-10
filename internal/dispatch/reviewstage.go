@@ -132,6 +132,7 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 			continue
 		}
 		d.reviewChecked[c.claim] = now
+		d.doubtStalled(c.claim) // told again only if this look finds it so
 		reviewer := otherProvider(c.author)
 		if reviewer == "" {
 			continue // no independent provider for this author
@@ -146,7 +147,6 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 		worker := strings.EqualFold(pr.User.Login, d.WorkerLogin) || c.handoff
 		unchanged := c.current && pr.Head.SHA == c.lastHead
 		if pr.State != "open" || !worker || pr.Head.SHA == "" || (pr.Head.SHA == c.lastHead && !unchanged) {
-			delete(d.stalled, c.claim)
 			continue // not a worker's, no longer open, or its head was reviewed
 		}
 		var known, clean bool
@@ -166,7 +166,6 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 		// After the owner's /review a head with an earlier review (a failed one) is reviewed too.
 		again := unchanged || (c.current && known)
 		if known && !again {
-			delete(d.stalled, c.claim)
 			continue
 		}
 		mergeOnly := false
@@ -178,7 +177,6 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 			}
 		}
 		if c.rounds >= c.maxRounds && !mergeOnly {
-			delete(d.stalled, c.claim)
 			continue
 		}
 		round := c.rounds + 1

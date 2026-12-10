@@ -48,13 +48,15 @@ type pulls struct {
 	delta       []string          // files changed between two heads
 	runs        []github.CheckRun // set: the head's check runs, instead of what checks says
 	suites      map[int64]string  // check suite id -> status
+	// Set: that read fails.
+	pullErr, runsErr, suiteErr error
 }
 
 func (p *pulls) GetPull(_ context.Context, _ github.Repo, n int) (github.Pull, error) {
 	p.prReads++
 	pr := p.pr
 	pr.Number = n
-	return pr, nil
+	return pr, p.pullErr
 }
 
 func (p *pulls) Compare(_ context.Context, _ github.Repo, base, head string) (github.Comparison, error) {
@@ -77,10 +79,13 @@ func (p *pulls) CheckState(context.Context, github.Repo, string) (github.Checks,
 }
 
 func (p *pulls) CheckSuiteStatus(_ context.Context, _ github.Repo, id int64) (string, error) {
-	return p.suites[id], nil
+	return p.suites[id], p.suiteErr
 }
 
 func (p *pulls) CheckRuns(context.Context, github.Repo, string) ([]github.CheckRun, error) {
+	if p.runsErr != nil {
+		return nil, p.runsErr
+	}
 	if p.runs != nil {
 		return p.runs, nil
 	}
