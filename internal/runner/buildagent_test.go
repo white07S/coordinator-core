@@ -337,7 +337,7 @@ func TestBuildAgentDiskLimit(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 	defer unlock()
-	used, err := diskUse(a.Root)
+	used, _, err := diskUse(a.Root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,6 +361,33 @@ func TestBuildAgentDiskLimit(t *testing.T) {
 	}
 	if room(size / 2) {
 		t.Fatal("a held folder over the limit is full")
+	}
+}
+
+// A job can close a folder to the agent; what it holds counts all the same.
+func TestBuildAgentDiskLimitCountsClosedFolders(t *testing.T) {
+	a := testAgent(t)
+	const size = 1 << 20
+	idle := folder(t, a, "idle", size, 2*time.Hour)
+	held := folder(t, a, "held", 1, 3*time.Hour)
+	for _, dir := range []string{idle.cache, held.cache} {
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	}
+	unlock, ok, err := TryLock(a.lockFile("held"))
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	defer unlock()
+	a.MaxBytes = size / 2
+	fits, err := a.makeRoom("own")
+	if err != nil || !fits || exists(idle.own) {
+		t.Fatalf("fits %v, left %v, %v: a closed folder was not counted", fits, exists(idle.own), err)
+	}
+	if info, err := os.Stat(held.cache); err != nil || info.Mode().Perm() != 0 {
+		t.Errorf("a running job's folder was opened: %v, %v", info, err)
 	}
 }
 

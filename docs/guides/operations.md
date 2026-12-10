@@ -106,8 +106,12 @@ Under the root:
 | `jobs/<job>/` | `tree` (made anew for each command) and `cache` (the build output, kept between commands) |
 | `locks/` | the slot and job locks |
 
-- Each command runs in `bwrap`: no network, an empty home but for the toolchains, the rest of the
-  root hidden, and only the job's `tree` and `cache` to write.
+- Each command runs in `bwrap`, with no network. It can write only the job's `tree` and `cache`.
+- A job can **read the host's whole filesystem**, read-only, except the account's home, the rest
+  of the agent's root, and the folders of the host's sockets and temporary files (`/run`, `/tmp`,
+  `/var/tmp`). The home is empty but for the toolchains and their caches (`go`, `.cargo`,
+  `.rustup`, `.local/share/uv`, `.cache/uv`). So give the account **nothing secret to read**
+  outside its home or in those folders, and keep the host, or at least the account, for builds.
 - Before a job, folders unused for `-keep` are removed. Then, while the root is over
   `-max-disk-gb`, the idle job folders used longest ago are removed, the starting job's own last.
   Still over, the answer is `full`. A running job can pass the limit: for a hard cap, use a

@@ -28,15 +28,20 @@ func (a BuildAgent) removeJob(name string) error {
 
 // removeTree removes a path a job wrote, folders it made read-only included. No link is followed.
 func removeTree(path string) error {
+	openTree(path)
+	return os.RemoveAll(path)
+}
+
+// openTree gives the owner back every folder under path that a job closed. No link is followed.
+func openTree(path string) {
 	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if d != nil && d.IsDir() {
 			if info, err := d.Info(); err == nil && info.Mode().Perm()&0o700 != 0o700 {
-				_ = os.Chmod(p, info.Mode().Perm()|0o700) // RemoveAll reports what is left
+				_ = os.Chmod(p, info.Mode().Perm()|0o700) // the caller finds what stays closed
 			}
 		}
 		return nil
 	})
-	return os.RemoveAll(path)
 }
 
 type jobUse struct {
@@ -116,11 +121,54 @@ func (a BuildAgent) expire(own string) error {
 	return nil
 }
 
+// openIdle opens the folders of every job nothing runs in: own, whose lock the caller holds, and
+// those whose lock is free. A job's last use stays as it was.
+func (a BuildAgent) openIdle(own string) error {
+	jobs, err := a.jobs()
+	if err != nil {
+		return err
+	}
+	open := func(name string) {
+		d := a.job(name)
+		openTree(d.own)
+		openTree(d.copied)
+	}
+	for _, j := range jobs {
+		if j.name == own {
+			open(own)
+			continue
+		}
+		_, noLock := os.Lstat(a.lockFile(j.name))
+		unlock, ok, err := TryLock(a.lockFile(j.name))
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		open(j.name)
+		if errors.Is(noLock, fs.ErrNotExist) {
+			err = os.Chtimes(a.lockFile(j.name), j.used, j.used)
+		}
+		unlock()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // makeRoom removes idle jobs' folders, the one unused longest first, until the root is within
 // MaxBytes, and says whether it is. own, the job about to start, goes last: nothing runs in it
 // yet, and keeping its cache would refuse it for as long as that cache alone is too large.
 func (a BuildAgent) makeRoom(own string) (bool, error) {
-	total, err := diskUse(a.Root)
+	total, closed, err := diskUse(a.Root)
+	if err == nil && closed {
+		// What a closed folder holds is not measured: open what can be, and measure again.
+		if err = a.openIdle(own); err == nil {
+			total, _, err = diskUse(a.Root)
+		}
+	}
 	if err != nil || total <= a.MaxBytes {
 		return err == nil, err
 	}
@@ -133,7 +181,7 @@ func (a BuildAgent) makeRoom(own string) (bool, error) {
 	})
 	for _, j := range jobs {
 		d := a.job(j.name)
-		size, err := diskUse(d.own, d.copied)
+		size, _, err := diskUse(d.own, d.copied)
 		if err != nil {
 			return false, err
 		}
@@ -163,24 +211,29 @@ func btoi(b bool) int {
 }
 
 // diskUse is the disk the paths take (allocated blocks, a hard-linked file once). What is not
-// there, or goes while it is measured, takes nothing.
-func diskUse(paths ...string) (int64, error) {
+// there, or goes while it is measured, takes nothing. closed says that a folder would not be
+// read, so the total lacks what it holds.
+func diskUse(paths ...string) (total int64, closed bool, err error) {
 	type file struct{ dev, ino uint64 }
 	seen := map[file]bool{}
-	var total int64
+	// skip passes over what cannot be measured, and returns any other error.
+	skip := func(err error) error {
+		switch {
+		case errors.Is(err, fs.ErrPermission):
+			closed = true
+		case !errors.Is(err, fs.ErrNotExist):
+			return err
+		}
+		return nil
+	}
 	for _, root := range paths {
 		err := filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
-			// A folder a running job removed or closed is not counted.
-			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
-				return nil
-			} else if err != nil {
-				return err
+			if err != nil {
+				return skip(err)
 			}
 			info, err := d.Info()
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil
-			} else if err != nil {
-				return err
+			if err != nil {
+				return skip(err)
 			}
 			if s, ok := info.Sys().(*syscall.Stat_t); ok {
 				if k := (file{uint64(s.Dev), s.Ino}); !seen[k] {
@@ -191,8 +244,8 @@ func diskUse(paths ...string) (int64, error) {
 			return nil
 		})
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
-	return total, nil
+	return total, closed, nil
 }
