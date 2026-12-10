@@ -68,8 +68,8 @@ of its own. `/review` takes nothing, so `/review now` does not give a stopped lo
 | `coordinator review-again <repo> <pull> [all]` | sets the last review (or, with `all`, every review) aside and reviews again |
 | `coordinator would-write [repo]` | the writes held outside the write scope |
 | `coordinator go-live check` / `go-live on` | the preconditions; `on` also runs the worker-token trial and turns the dispatcher's switch on |
-| `coordinator dispatcher off -reason "…"` / `dispatcher status` | stops new worker sessions at once (reviews go on); shows the switch and the deploy hold |
-| `coordinator dispatcher hold -reason "…"` | the deploy hold: stops every new session, reviews included, until `go-live on` ([operations](operations.md#turn-off)) |
+| `coordinator dispatcher off -reason "…"` / `dispatcher status` | stops new worker sessions at once (reviews go on); shows the switch, the deploy hold, and the sessions and starts a drain waits for |
+| `coordinator dispatcher hold -reason "…"` | the deploy hold: no new session is handed to the runner, reviews included, until `go-live on` ([operations](operations.md#turn-off)) |
 | `coordinator refactor-sweep [dry-run]` | files refactoring issues (with `coordinator.refactor_sweep.enabled`) |
 
 ## Notices

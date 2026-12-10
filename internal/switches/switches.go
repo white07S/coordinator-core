@@ -45,6 +45,13 @@ func Get(ctx context.Context, s *store.Store, name string) (State, error) {
 	return st, nil
 }
 
+// Pin keeps the switches as they are until tx ends: a Set meanwhile waits for it. So once Set has
+// returned, no transaction that pinned them is still acting on what it read before.
+func Pin(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `lock table switches in share mode`)
+	return err
+}
+
 // Set throws a switch, saying who and why.
 func Set(ctx context.Context, s *store.Store, name string, on bool, by, reason string) error {
 	if by == "" {

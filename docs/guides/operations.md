@@ -135,9 +135,12 @@ Under the root:
    coordinator dispatcher hold -reason "upgrade to v0.1.5"
    ```
 
-   From then on no new session of any kind starts, reviews included
-   ([what the pause and the hold keep back](#turn-off)). The hold ends nothing: wait until the
-   status page shows no session in state `running`. A claim in review ends its idle session after
+   From then on the coordinator hands the runner no new session of any kind, reviews included
+   ([what the pause and the hold keep back](#turn-off)). A start it handed out just before may
+   still begin, and the hold ends nothing: run `coordinator dispatcher status` until it shows no
+   session running and no start at the runner. A start still counted after five minutes, with the
+   runner syncing, lost its reply or its report on the way: check on the runner's machine whether
+   that session runs. A claim in review ends its idle session after
    a few minutes; a worker or a review still at work takes as long as it takes. The service must
    already run a version with the hold: an older one ignores it.
 
@@ -225,8 +228,9 @@ coordinator dispatcher hold -reason "upgrade to v0.1.5"
 coordinator dispatcher status
 ```
 
-While the hold is on, no new worker, review, arbitration or verification session starts, a start
-already queued is not handed to the runner, and no split draft is made. Running sessions go on.
+While the hold is on, the runner is handed no new worker, review, arbitration or verification
+session, a start already queued included, and no split draft. Running sessions go on, and a start
+handed out before the hold may still begin: `dispatcher status` counts both.
 The reproducers of disputed findings still run: they are commands, not sessions. The hold and the
 pause are apart: the hold leaves the owner's switch as it is. The status page and `/api/status`
 show the hold with its reason and who set it. Only `coordinator go-live on` lifts it.

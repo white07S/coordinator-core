@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/white07S/coordinator-core/config"
+	"github.com/white07S/coordinator-core/internal/dispatch"
 	"github.com/white07S/coordinator-core/internal/golive"
 	"github.com/white07S/coordinator-core/internal/store"
 	"github.com/white07S/coordinator-core/internal/switches"
@@ -90,7 +91,7 @@ func kitMain(ctx context.Context, command string, argv []string, out io.Writer) 
 			if err := switches.Set(ctx, s, switches.DeployHold, true, by, *reason); err != nil {
 				return err
 			}
-			fmt.Fprintln(out, "deploy HOLD: no new session of any kind, reviews included; running sessions go on and are watched. `go-live on` lifts it.")
+			fmt.Fprintln(out, "deploy HOLD: no new session of any kind is handed to the runner, reviews included; running sessions go on and are watched. `go-live on` lifts it.")
 			return dispatcherStatus(ctx, s, cfg.Coordinator.Dispatcher.Enabled, out)
 		case "status":
 			return dispatcherStatus(ctx, s, cfg.Coordinator.Dispatcher.Enabled, out)
@@ -156,7 +157,7 @@ func kitMain(ctx context.Context, command string, argv []string, out io.Writer) 
 	return nil
 }
 
-// dispatcherStatus prints the owner's switch and the deploy hold.
+// dispatcherStatus prints the owner's switch, the deploy hold and what a drain waits for.
 func dispatcherStatus(ctx context.Context, s *store.Store, enabled bool, out io.Writer) error {
 	st, err := switches.Get(ctx, s, switches.Dispatcher)
 	if err != nil {
@@ -172,6 +173,11 @@ func dispatcherStatus(ctx context.Context, s *store.Store, enabled bool, out io.
 	} else {
 		fmt.Fprintln(out, "deploy hold: off")
 	}
+	running, starts, err := dispatch.Busy(ctx, s)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "sessions running: %d; starts at the runner, not yet reported: %d\n", running, starts)
 	return nil
 }
 

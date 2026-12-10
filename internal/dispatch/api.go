@@ -239,6 +239,11 @@ func (a *API) Sync(ctx context.Context, req SyncRequest) (SyncResponse, error) {
 			 where id in (select session_id from stale)`); err != nil {
 			return err
 		}
+		// Pinned: a hold or pause thrown meanwhile waits for this sync, so what its command then
+		// shows includes every start handed out here.
+		if err := switches.Pin(ctx, tx); err != nil {
+			return err
+		}
 		var on, held bool
 		if err := tx.QueryRow(ctx, `select coalesce((select is_on from switches where name = $1), false),
 			coalesce((select is_on from switches where name = $2), false)`,
@@ -268,9 +273,8 @@ func (a *API) Sync(ctx context.Context, req SyncRequest) (SyncResponse, error) {
 		if err != nil || !a.Enabled {
 			return err
 		}
-		// A split draft is a model run on Claude (text only): only while the dispatcher is on
-		// and not held,
-		// for a runner that can make one, when one is due, while Claude's budget takes routine work
+		// A split draft is a model run on Claude (text only): only while the dispatcher is on and
+		// not held, for a runner that can make one, when one is due, while Claude's budget takes routine work
 		// (asked only then: its lock is not taken on every sync).
 		if req.Drafts && on {
 			due, err := splits.Due(ctx, tx)

@@ -16,6 +16,17 @@ import (
 // What the dispatcher would decide, for a reader (the status page). These only read, and need no
 // more of the Dispatcher than Claims, Places and Workers.
 
+// Busy is what a drain for a deploy waits for: the dispatcher sessions running, and the starts
+// handed to the runner that it has not reported yet (each may still become a running session).
+func Busy(ctx context.Context, s *store.Store) (running, starts int, err error) {
+	err = s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select
+			(select count(*) from sessions where started_by = 'dispatcher' and state = 'running'),
+			(select count(*) from dispatches where kind = 'start' and state = 'taken')`).Scan(&running, &starts)
+	})
+	return running, starts, err
+}
+
 // The holds the dispatcher adds to claim_next's.
 const (
 	HoldTouches claims.Hold = "Touches overlap"

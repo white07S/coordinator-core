@@ -1638,3 +1638,61 @@ func TestDeployHoldKeepsWorkersBack(t *testing.T) {
 		t.Fatalf("not started once the hold was lifted: %+v", starts)
 	}
 }
+
+// A sync under way when the hold is thrown may still hand out a start: the hold waits for it, so
+// the start counts as at the runner once the command has returned.
+func TestDeployHoldWaitsForASyncUnderWay(t *testing.T) {
+	w := newWorld(t)
+	w.issue(31, "S", "")
+	w.round()
+	ctx := context.Background()
+	// waiting blocks until a transaction waits for a lock on the table.
+	waiting := func(table string) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			var n int
+			w.one(`select count(*) from pg_locks where not granted and relation = to_regclass($1)`, []any{&n}, table)
+			if n > 0 {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("nothing waits for %s", table)
+			}
+		}
+	}
+	synced, thrown := make(chan error, 1), make(chan error, 1)
+	var resp SyncResponse
+	// The sync stops at the reproductions, after it has read the switches.
+	if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `lock table reproductions in share mode`); err != nil {
+			return err
+		}
+		go func() {
+			var err error
+			resp, err = w.api.Sync(context.Background(), SyncRequest{})
+			synced <- err
+		}()
+		waiting("reproductions")
+		go func() {
+			thrown <- switches.Set(context.Background(), w.s, switches.DeployHold, true, "operator", "release")
+		}()
+		waiting("switches")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { w.hold(false) })
+	if err := errors.Join(<-synced, <-thrown); err != nil {
+		t.Fatal(err)
+	}
+	if starts := w.actions(resp, "start"); len(starts) != 1 {
+		t.Fatalf("the sync under way handed out %+v", starts)
+	}
+	var taken int
+	sid, _, _ := w.session()
+	w.one(`select count(*) from dispatches where session_id = $1::uuid and state = 'taken'`, []any{&taken}, sid)
+	_, starts, err := Busy(ctx, w.s)
+	if err != nil || taken != 1 || starts < 1 {
+		t.Fatalf("after the hold: %d taken, %d at the runner, %v", taken, starts, err)
+	}
+}
