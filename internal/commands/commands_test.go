@@ -476,13 +476,20 @@ func (w *world) sent(n int) {
 	w.exec(`update issues set updated_at = now() where repo = $1 and number = $2`, w.repo, n)
 }
 
+// shows has the board show the issue's Status, changed that long ago.
+func (w *world) shows(n int, status string, ago time.Duration) {
+	w.t.Helper()
+	w.exec(`insert into board_items (board, repo, number, item_id, fields, position, updated_at)
+		values ($1, $2, $3::int, 'I' || $3::int::text,
+		        jsonb_build_object('Status', jsonb_build_object('Name', $4::text, 'UpdatedAt', now() - make_interval(secs => $5))), $3::int, now())
+		on conflict (board, item_id) do update set fields = excluded.fields`, w.h.Claims.BoardKey(), w.repo, n, status, ago.Seconds())
+}
+
 // deliver is sent, with the board then showing the issue's Status, changed now.
 func (w *world) deliver(n int, status string) {
 	w.t.Helper()
 	w.sent(n)
-	w.exec(`insert into board_items (board, repo, number, item_id, fields, position, updated_at)
-		values ($1, $2, $3::int, 'I' || $3::int::text, jsonb_build_object('Status', jsonb_build_object('Name', $4::text, 'UpdatedAt', now())), $3::int, now())
-		on conflict (board, item_id) do update set fields = excluded.fields`, w.h.Claims.BoardKey(), w.repo, n, status)
+	w.shows(n, status, 0)
 }
 
 // claimed is the issue a worker is handed now, 0 for none.
@@ -545,6 +552,57 @@ func TestReadyRestoresAnApprovalInTodo(t *testing.T) {
 	w.sent(1) // the replies
 	if n := w.claimed(); n != 1 {
 		t.Fatalf("claimed #%d, want #1", n)
+	}
+}
+
+// /ready on an issue moved to Todo by hand while an earlier write of Todo has yet to show: the
+// approval holds whether or not that write changes the Status again.
+func TestReadyInTodoBeforeAnEarlierWriteShows(t *testing.T) {
+	for _, c := range []struct {
+		name               string
+		delivered, changes bool
+	}{
+		{name: "write pending, changes the Status", changes: true},
+		{name: "write pending, leaves the Status"},
+		{name: "write delivered, not mirrored", delivered: true, changes: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.h.Claims.Grace = time.Hour
+			w.exec(`update issues set labels = '{}' where repo = $1 and number = 1`, w.repo)
+			w.comment(1, "the-owner", "/urgent")
+			w.shows(1, "Todo", 10*time.Minute) // by hand
+			if c.delivered {
+				w.sent(1)
+			}
+			w.comment(1, "the-owner", "/ready")
+			if c.changes {
+				w.deliver(1, "Todo")
+			} else {
+				w.sent(1)
+			}
+			if n := w.claimed(); n != 1 {
+				t.Fatalf("claimed #%d, want #1", n)
+			}
+		})
+	}
+}
+
+// An approval bound to a write delivered before the board's last change is not a move on its
+// way: where the mirror was behind and the issue turns out to be in Backlog, /ready moves it.
+func TestReadyAfterAShownWriteMovesAgain(t *testing.T) {
+	w := newWorld(t)
+	w.exec(`update issues set labels = '{}' where repo = $1 and number = 1`, w.repo)
+	w.comment(1, "the-owner", "/urgent")
+	w.sent(1)
+	w.exec(`update outbox set done_at = now() - interval '1 hour' where order_key = $1 || '#1'`, w.repo)
+	w.shows(1, "Todo", 30*time.Minute)
+	w.comment(1, "the-owner", "/ready")
+	w.sent(1)
+	w.shows(1, "Backlog", 10*time.Minute) // moved before /ready was read
+	w.comment(1, "the-owner", "/ready")
+	if got := strings.Join(w.writes(1), "\n"); strings.Count(got, `"option_id":"O_Todo"`) != 2 {
+		t.Fatalf("%s", got)
 	}
 }
 

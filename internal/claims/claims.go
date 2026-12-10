@@ -361,7 +361,7 @@ func HeldByForm(ctx context.Context, tx pgx.Tx, board, repo string, issue int) (
 //     limit: a move by hand within two minutes after the approved one was delivered still counts
 //     as approved;
 //   - or, for an issue already in Todo when it was approved, the Status change the mirror showed
-//     then (seenKeySQL), without a write.
+//     then (seenKeySQL), without a write of its own (MarkReadyInTodo).
 const approvedSQL = `exists (select 1 from ready_marks m
 	 where m.repo = i.repo and m.issue = i.number
 	   and m.at > coalesce((select max(r.closed_at) from claims r where r.repo = i.repo and r.issue = i.number), '-infinity')
@@ -395,11 +395,22 @@ func MarkReady(ctx context.Context, tx pgx.Tx, repo string, issue int, via, ref 
 }
 
 // MarkReadyInTodo records the owner's approval of an issue the mirrored board already shows in
-// Todo: it counts for that Status change, with no write (approvedSQL).
+// Todo, with no write: it counts for that Status change (approvedSQL). An earlier write of Todo
+// may still be on its way to the board and change the Status again, so the approval is bound to
+// the issue's last Status write too, if that one sets Todo; a write the board showed long ago
+// matches no later change.
 func MarkReadyInTodo(ctx context.Context, tx pgx.Tx, board, repo string, issue int, via, ref string) error {
-	_, err := tx.Exec(ctx, `insert into ready_marks (repo, issue, via, ref, outbox_key)
+	if _, err := tx.Exec(ctx, `insert into ready_marks (repo, issue, via, ref, outbox_key)
 		select b.repo, b.number, $4, $5, `+seenKeySQL+` from board_items b
-		 where b.board = $1 and b.repo = $2 and b.number = $3`, board, repo, issue, via, ref)
+		 where b.board = $1 and b.repo = $2 and b.number = $3`, board, repo, issue, via, ref); err != nil {
+		return err
+	}
+	// A time of its own: marks of an issue are told apart by it.
+	_, err := tx.Exec(ctx, `insert into ready_marks (repo, issue, at, via, ref, outbox_key)
+		select $1, $2, clock_timestamp(), $3, $4, w.idem_key
+		  from (select idem_key, payload from outbox where order_key = $5 and field = 'board:Status'
+		         order by id desc limit 1) w
+		 where w.payload->'args'->>'option_name' = 'Todo'`, repo, issue, via, ref, fmt.Sprintf("%s#%d", repo, issue))
 	return err
 }
 
@@ -414,15 +425,16 @@ func Approved(ctx context.Context, tx pgx.Tx, board, repo string, issue int) (bo
 
 // ApprovalOnItsWay says whether an approved move of an issue to Todo is still to show on the
 // board: a mark newer than the board's last Status change, whose write is neither dead nor
-// overtaken. Writing Status again then would overtake that write, and the approval with it.
+// overtaken, nor delivered before that change. Writing Status again then would overtake that write, and the approval with it.
 func ApprovalOnItsWay(ctx context.Context, tx pgx.Tx, board, repo string, issue int) (bool, error) {
 	var yes bool
-	err := tx.QueryRow(ctx, `select exists (select 1 from ready_marks m
+	err := tx.QueryRow(ctx, `with shown as (select coalesce((select (b.fields->'Status'->>'UpdatedAt')::timestamptz
+		        from board_items b where b.board = $1 and b.repo = $2 and b.number = $3), '-infinity') as at)
+		select exists (select 1 from shown, ready_marks m
 		  join outbox o on o.idem_key = m.outbox_key and o.state <> 'dead'
 		       and not coalesce((o.result->>'superseded')::bool, false)
-		 where m.repo = $2 and m.issue = $3
-		   and m.at > coalesce((select (b.fields->'Status'->>'UpdatedAt')::timestamptz from board_items b
-		                         where b.board = $1 and b.repo = $2 and b.number = $3), '-infinity'))`,
+		 where m.repo = $2 and m.issue = $3 and m.at > shown.at
+		   and coalesce(o.done_at, 'infinity') > shown.at)`,
 		board, repo, issue).Scan(&yes)
 	return yes, err
 }
