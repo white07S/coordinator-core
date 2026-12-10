@@ -129,7 +129,19 @@ Under the root:
 2. **Pin an exact version** (`@v0.1.5`, never a branch or `latest`). The same version runs the
    service and the runner.
 3. **Back up** the database ([below](#back-up)).
-4. **Stop, migrate, start:**
+4. **Hold new sessions** and wait for the running ones:
+
+   ```sh
+   coordinator dispatcher hold -reason "upgrade to v0.1.5"
+   ```
+
+   From then on no new session of any kind starts, reviews included
+   ([what the pause and the hold keep back](#turn-off)). The hold ends nothing: wait until the
+   status page shows no session in state `running`. A claim in review ends its idle session after
+   a few minutes; a worker or a review still at work takes as long as it takes. The service must
+   already run a version with the hold: an older one ignores it.
+
+5. **Stop, migrate, start:**
 
    ```sh
    systemctl stop coordinator
@@ -145,7 +157,15 @@ Under the root:
 
    Running claims and sessions survive a short stop ([below](#the-service-is-down)).
 
-5. **Check** the version in the `coordinator listens` log line, `/healthz`, and the status page.
+6. **Check** the version in the `coordinator listens` log line, `/healthz`, and the status page.
+7. **Go live** ([below](#going-live)), which lifts the hold:
+
+   ```sh
+   coordinator go-live on -runner-config ~/.config/coordinator/runner.json -reason "upgraded to v0.1.5"
+   ```
+
+   It also turns the owner's switch on. If new worker sessions were paused before the upgrade,
+   pause them again with `coordinator dispatcher off`.
 
 Migrations only add. Once you have migrated, the previous version refuses to start on that
 database. To roll back, restore the backup you took before migrating.
@@ -197,12 +217,26 @@ It prints `dispatcher OFF: no new worker sessions from the next round (within 30
 running sessions go on and are watched.` The switch is kept in the database with who threw it and why. To turn it on
 again, run `coordinator go-live on` ([below](#going-live)).
 
+This **pause** holds back worker sessions only: open pull requests are still reviewed. To keep
+every new session back, for a deploy, use the **deploy hold**:
+
+```sh
+coordinator dispatcher hold -reason "upgrade to v0.1.5"
+coordinator dispatcher status
+```
+
+While the hold is on, no new worker, review, arbitration or verification session starts, a start
+already queued is not handed to the runner, and no split draft is made. Running sessions go on.
+The reproducers of disputed findings still run: they are commands, not sessions. The hold and the
+pause are apart: the hold leaves the owner's switch as it is. The status page and `/api/status`
+show the hold with its reason and who set it. Only `coordinator go-live on` lifts it.
+
 These commands read the deployed files. `-config` (default `/etc/coordinator/coordinator.json`)
 is read with `sudo -n` when your user cannot read it. `-env-file` (default
 `/etc/coordinator/env`) is always read with `sudo -n`. Give `-env-file ""` to take the variables
 from your own environment instead.
 
-| While the dispatcher is off | |
+| While the dispatcher is off (paused) | |
 |---|---|
 | Still runs | the mirror, the outbox, reconcile, intake (`submit_task`), commands on issues, claims over MCP by agents you start yourself, the budget, the login checks and the token ceiling (which can still stop a claim), and notices |
 | Still watched | running sessions: they are ended when their claim closes, and cleaned up after |

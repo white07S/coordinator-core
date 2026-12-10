@@ -18,8 +18,10 @@ import (
 
 	"github.com/white07S/coordinator-core/internal/auth"
 	"github.com/white07S/coordinator-core/internal/budget"
+	"github.com/white07S/coordinator-core/internal/golive"
 	"github.com/white07S/coordinator-core/internal/store"
 	"github.com/white07S/coordinator-core/internal/store/storetest"
+	"github.com/white07S/coordinator-core/internal/switches"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -347,5 +349,32 @@ func TestWaitingAfterAFixRound(t *testing.T) {
 		if len(snap.Claims) != 1 || snap.Claims[0].Waiting == nil || *snap.Claims[0].Waiting != why {
 			t.Fatalf("%s: claims %+v", why, snap.Claims)
 		}
+	}
+}
+
+// The deploy hold shows with who set it and why, and nothing starts while it is on; going live
+// lifts it.
+func TestDeployHoldShownAndLifted(t *testing.T) {
+	s := world(t)
+	ctx := context.Background()
+	if err := golive.SwitchOn(ctx, s, "owner", "go live"); err != nil {
+		t.Fatal(err)
+	}
+	if err := switches.Set(ctx, s, switches.DeployHold, true, "operator", "release"); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := Read(ctx, s, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := snap.Dispatcher
+	if d.Hold == nil || d.Hold.By != "operator" || d.Hold.Reason != "release" || d.Hold.At.IsZero() || d.On || !d.Switch || d.SwitchBy != "owner" {
+		t.Fatalf("held: %+v hold %+v", d, d.Hold)
+	}
+	if err := golive.SwitchOn(ctx, s, "owner", "deployed"); err != nil {
+		t.Fatal(err)
+	}
+	if snap, err = Read(ctx, s, inputs); err != nil || snap.Dispatcher.Hold != nil || !snap.Dispatcher.On {
+		t.Fatalf("after go-live: %+v %v", snap.Dispatcher, err)
 	}
 }

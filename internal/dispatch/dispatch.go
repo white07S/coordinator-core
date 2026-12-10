@@ -106,8 +106,8 @@ type GitHubReads interface {
 }
 
 // Dispatcher is the leader part that decides. It always runs: disabled (Enabled false) it starts
-// nothing new, and with the owner's switch off no new worker session (reviews still start); either
-// way it still ends, cleans up after and gives back the sessions already running.
+// nothing new, with the owner's switch off no new worker session (reviews still start), and under
+// the deploy hold no new session at all; in each case it still ends, cleans up after and gives back the sessions already running.
 type Dispatcher struct {
 	Enabled bool
 	Runner  string // the runner's agent (its last sync tells whether it is up)
@@ -178,12 +178,13 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 // sessions whose work is done or gone; clean up after them; start sessions where there is work,
 // budget and room; tell the owner about sessions idle too long, providers paused, the runner down.
 // Reviews start whenever the dispatcher is enabled, the run-time switch off too: a review only
-// reads, and a repository held from new work still has its pull requests reviewed.
+// reads, and a repository held from new work still has its pull requests reviewed. The deploy
+// hold stops them as well.
 func (d *Dispatcher) Round(ctx context.Context) error {
 	errs := []error{d.releaseEnded(ctx), d.fixesPushed(ctx), d.handoffsPushed(ctx), d.releaseAnswered(ctx), d.checkConflicts(ctx), d.checkChecks(ctx), d.checkGates(ctx), d.renewPaused(ctx), d.reviewsEnded(ctx),
 		d.queueEnds(ctx), d.queueReviewEnds(ctx), d.queueCleanups(ctx), d.queueReviewCleanups(ctx)}
 	var paused []string
-	starting, err := d.starting(ctx)
+	starting, reviewing, err := d.starting(ctx)
 	errs = append(errs, err)
 	if d.Enabled {
 		errs = append(errs, d.settleDisputes(ctx), d.queueReviews(ctx))
@@ -191,21 +192,30 @@ func (d *Dispatcher) Round(ctx context.Context) error {
 	if starting { // off, a start a crash left out is not queued either: its claim's lease runs out
 		errs = append(errs, d.repairStarts(ctx))
 	}
-	if d.Enabled {
+	if reviewing {
 		paused, err = d.startAll(ctx, starting)
 		errs = append(errs, err)
 	}
 	return errors.Join(append(errs, d.notices(ctx, starting, paused))...)
 }
 
-// starting says whether new worker sessions may start (reviews need only Enabled): the configuration allows it (Enabled) and the
-// owner's run-time switch is on (`coordinator go-live on` throws it, `coordinator dispatcher off` at once undoes it).
-func (d *Dispatcher) starting(ctx context.Context) (bool, error) {
+// starting says which new sessions may start. reviews: the configuration allows it (Enabled) and
+// there is no deploy hold. work (worker sessions): reviews, and the owner's run-time switch is on
+// (`coordinator go-live on` throws it, `coordinator dispatcher off` at once undoes it). Neither on
+// an error.
+func (d *Dispatcher) starting(ctx context.Context) (work, reviews bool, err error) {
 	if !d.Enabled {
-		return false, nil
+		return false, false, nil
+	}
+	hold, err := switches.Get(ctx, d.Store, switches.DeployHold)
+	if err != nil || hold.On {
+		return false, false, err
 	}
 	st, err := switches.Get(ctx, d.Store, switches.Dispatcher)
-	return err == nil && st.On, err
+	if err != nil {
+		return false, false, err
+	}
+	return st.On, true, nil
 }
 
 // pauseFor is how long a provider gets no new session after one failed to start, or died within

@@ -14,13 +14,14 @@ import (
 
 	"github.com/white07S/coordinator-core/config"
 	"github.com/white07S/coordinator-core/internal/golive"
+	"github.com/white07S/coordinator-core/internal/store"
 	"github.com/white07S/coordinator-core/internal/switches"
 )
 
 // The go-live kit's commands, each with flags of its own:
 //
 //	coordinator go-live check|on [flags]   the preconditions; `on` also runs the token trial and throws the switch
-//	coordinator dispatcher off|status [-reason r]
+//	coordinator dispatcher off|hold|status [-reason r]
 //
 // The rulesets and the worker's access are managed outside the coordinator.
 var kitCommands = map[string]bool{"go-live": true, "dispatcher": true}
@@ -84,17 +85,17 @@ func kitMain(ctx context.Context, command string, argv []string, out io.Writer) 
 				return err
 			}
 			fmt.Fprintln(out, "dispatcher OFF: no new worker sessions from the next round (within 30 s); reviews and running sessions go on and are watched.")
-			fallthrough
-		case "status":
-			st, err := switches.Get(ctx, s, switches.Dispatcher)
-			if err != nil {
+			return dispatcherStatus(ctx, s, cfg.Coordinator.Dispatcher.Enabled, out)
+		case "hold":
+			if err := switches.Set(ctx, s, switches.DeployHold, true, by, *reason); err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "switch: on=%v (by %q at %s: %q); configuration allows it: %v\n", st.On, st.By, st.At, st.Reason,
-				cfg.Coordinator.Dispatcher.Enabled)
-			return nil
+			fmt.Fprintln(out, "deploy HOLD: no new session of any kind, reviews included; running sessions go on and are watched. `go-live on` lifts it.")
+			return dispatcherStatus(ctx, s, cfg.Coordinator.Dispatcher.Enabled, out)
+		case "status":
+			return dispatcherStatus(ctx, s, cfg.Coordinator.Dispatcher.Enabled, out)
 		}
-		return errors.New("usage: coordinator dispatcher off|status [-reason r] (on is `go-live on`)")
+		return errors.New("usage: coordinator dispatcher off|hold|status [-reason r] (on is `go-live on`)")
 	}
 
 	// go-live
@@ -150,8 +151,27 @@ func kitMain(ctx context.Context, command string, argv []string, out io.Writer) 
 	if err := golive.SwitchOn(ctx, s, by, *reason); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "dispatcher ON (by %s): new worker sessions start from the next round, one per provider at most.\n"+
+	fmt.Fprintf(out, "deploy hold lifted. dispatcher ON (by %s): new worker sessions start from the next round, one per provider at most.\n"+
 		"Stop new worker sessions at once (reviews go on): coordinator dispatcher off\n", by)
+	return nil
+}
+
+// dispatcherStatus prints the owner's switch and the deploy hold.
+func dispatcherStatus(ctx context.Context, s *store.Store, enabled bool, out io.Writer) error {
+	st, err := switches.Get(ctx, s, switches.Dispatcher)
+	if err != nil {
+		return err
+	}
+	hold, err := switches.Get(ctx, s, switches.DeployHold)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "switch: on=%v (by %q at %s: %q); configuration allows it: %v\n", st.On, st.By, st.At, st.Reason, enabled)
+	if hold.On {
+		fmt.Fprintf(out, "deploy hold: on (by %q at %s: %q)\n", hold.By, hold.At, hold.Reason)
+	} else {
+		fmt.Fprintln(out, "deploy hold: off")
+	}
 	return nil
 }
 

@@ -5,6 +5,15 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+Upgrading: no schema change. The deploy hold works once the service runs this version, so for
+this upgrade itself `coordinator dispatcher off` is still all there is.
+
+- dispatcher: `coordinator dispatcher hold -reason "…"` drains a deployment for a deploy: no new
+  session starts, reviews included, until `coordinator go-live on` lifts the hold. The owner's
+  pause (`dispatcher off`) is unchanged and still lets open pull requests be reviewed. The status
+  page and `/api/status` (`dispatcher.hold`) show the hold, its reason and who set it, and the
+  release procedure uses it ([operations](docs/guides/operations.md#turn-off)).
+
 ## v0.2.10
 
 Upgrading: no schema change; `coordinator migrate` has nothing to do. A new notice,

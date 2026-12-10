@@ -613,7 +613,11 @@ func (k *Kit) ReportTrial(steps []Step) bool {
 	return all
 }
 
-// SwitchOn throws the dispatcher's switch, recording who and why.
+// SwitchOn throws the dispatcher's switch and lifts the deploy hold, recording who and why. The
+// hold goes last: if either write fails, nothing new has started.
 func SwitchOn(ctx context.Context, s *store.Store, by, reason string) error {
-	return switches.Set(ctx, s, switches.Dispatcher, true, by, reason)
+	if err := switches.Set(ctx, s, switches.Dispatcher, true, by, reason); err != nil {
+		return err
+	}
+	return switches.Set(ctx, s, switches.DeployHold, false, by, reason)
 }

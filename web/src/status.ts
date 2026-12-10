@@ -10,6 +10,7 @@ export type Snapshot = {
     switch_at: string | null;
     switch_by: string;
     switch_reason: string;
+    hold: { at: string; by: string; reason: string } | null;
     on: boolean;
   };
   leader: { name: string; holder: string | null; fence: number; lease_until: string | null; held: boolean };

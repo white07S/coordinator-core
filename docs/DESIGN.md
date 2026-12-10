@@ -1209,7 +1209,11 @@ force pushes, only Admin bypassing; the kit reads the service's own settings, ov
 database of another deployment; a worker start queued before a pause is not handed out while off, a review's is);
 `coordinator dispatcher off` undoes it at once, with no deploy. Off, the dispatcher still watches, ends
 and cleans up the sessions already running, and still starts the review stage's reviews (the
-switch holds work; a review only reads). The runner reads the workers' GitHub token's expiry
+switch holds work; a review only reads). A deploy has to keep reviews out too:
+`coordinator dispatcher hold` sets a second switch (the `switches` row `deploy_hold`) under which
+no new session of any kind is made or handed to the runner and no split draft is taken; running
+sessions and reproducers go on. `go-live on` lifts it, after turning the owner's switch on, so
+that a failed write leaves the hold. The runner reads the workers' GitHub token's expiry
 from GitHub (the header `github-authentication-token-expiration`) every six hours and sends it
 with a sync (`runner_syncs.worker_token_expires`, migration 0027); the dispatcher's notice
 `worker-token-expiry` warns from 14 days ahead. Claude Code asks once per repository whether to trust it, and

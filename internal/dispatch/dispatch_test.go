@@ -1600,3 +1600,41 @@ func TestChecksRoundReadsAgain(t *testing.T) {
 		t.Fatalf("green kept the red: %v", gone)
 	}
 }
+
+// hold throws the deploy hold, lifted again when the test ends (the switches are the schema's).
+func (w *world) hold(on bool) {
+	w.t.Helper()
+	set := func(on bool) {
+		if err := switches.Set(context.Background(), w.s, switches.DeployHold, on, "operator", "release"); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	set(on)
+	if on {
+		w.t.Cleanup(func() { set(false) })
+	}
+}
+
+// Under the deploy hold no worker starts, though the owner's switch is on: none is claimed for,
+// and a start queued before the hold is not handed to the runner.
+func TestDeployHoldKeepsWorkersBack(t *testing.T) {
+	w := newWorld(t)
+	w.issue(30, "S", "")
+	w.hold(true)
+	w.round()
+	var sessions int
+	w.one(`select count(*) from sessions where agent = $1`, []any{&sessions}, w.worker)
+	if starts := w.actions(w.sync(SyncRequest{}), "start"); sessions != 0 || len(starts) != 0 {
+		t.Fatalf("under the hold: %d sessions, starts %+v", sessions, starts)
+	}
+	w.hold(false)
+	w.round()
+	w.hold(true)
+	if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 0 {
+		t.Fatalf("a queued start handed out under the hold: %+v", starts)
+	}
+	w.hold(false)
+	if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 1 {
+		t.Fatalf("not started once the hold was lifted: %+v", starts)
+	}
+}

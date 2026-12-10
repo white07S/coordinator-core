@@ -210,7 +210,7 @@ is refused. `<provider>` is `claude` or `codex`; `[]` is an entry of a list.
 | `coordinator.budget.providers.<provider>.orchestration.stop` | percent | none | reserved, as `warn` | `85` |
 | `coordinator.auth.warn_before` | duration | required with `auth` (optional section) | a login's expiry is announced this long ahead | `"120h"` |
 | `coordinator.auth.stale_after` | duration | required with `auth` | a login check older than this is unknown | `"45m"` |
-| `coordinator.dispatcher.enabled` | boolean | `false` | start and end worker sessions; needs `workers`. The go-live switch (`coordinator go-live on`, `coordinator dispatcher off`) must also be on for work; reviews start whatever the switch | `true` |
+| `coordinator.dispatcher.enabled` | boolean | `false` | start and end worker sessions; needs `workers`. The go-live switch (`coordinator go-live on`, `coordinator dispatcher off`) must also be on for work; reviews start whatever the switch. `coordinator dispatcher hold` keeps back both until `go-live on` | `true` |
 | `coordinator.dispatcher.runner` | agent | required with `enabled` or `workers` | the runner's agent: the only token the runner's API accepts | `"runner"` |
 | `coordinator.dispatcher.workers.<provider>.agent` | agent | required in an entry (`<provider>`: `claude` or `codex`) | the worker agent the dispatcher claims work for | `"claude-worker"` |
 | `coordinator.dispatcher.max_sessions` | integer | `6` | dispatcher sessions at once on the machine, reviewers included (0 to 16; 0 is the default; checked when the dispatcher is used) | `4` |

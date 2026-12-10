@@ -15,6 +15,10 @@ import (
 // reviews start without it.
 const Dispatcher = "dispatcher"
 
+// DeployHold, on, starts no new session of any kind, reviews included: a deployment drains for a
+// deploy. It leaves the Dispatcher switch as it is; going live lifts it.
+const DeployHold = "deploy_hold"
+
 // State is a switch as last thrown.
 type State struct {
 	On     bool

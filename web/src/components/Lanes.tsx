@@ -30,6 +30,14 @@ export function Shared({ snap }: { snap: Snapshot }) {
         </Chip>
       </li>
       {d.switch_reason && <li className="min-w-0 text-small text-fg-2">{d.switch_reason}</li>}
+      {d.hold && (
+        <li className="min-w-0">
+          <Chip state="warn" title={stamp(d.hold.at)}>
+            Deploy hold by {d.hold.by}
+            {d.hold.reason ? `: ${d.hold.reason}` : ""}
+          </Chip>
+        </li>
+      )}
     </ul>
   );
 }

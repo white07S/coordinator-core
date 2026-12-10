@@ -239,13 +239,16 @@ func (a *API) Sync(ctx context.Context, req SyncRequest) (SyncResponse, error) {
 			 where id in (select session_id from stale)`); err != nil {
 			return err
 		}
-		var on bool
-		if err := tx.QueryRow(ctx, `select coalesce((select is_on from switches where name = $1), false)`,
-			switches.Dispatcher).Scan(&on); err != nil {
+		var on, held bool
+		if err := tx.QueryRow(ctx, `select coalesce((select is_on from switches where name = $1), false),
+			coalesce((select is_on from switches where name = $2), false)`,
+			switches.Dispatcher, switches.DeployHold).Scan(&on, &held); err != nil {
 			return err
 		}
+		on = on && !held
 		// A start is handed out while the dispatcher is enabled and its switch on; a review
-		// session's, enabled whatever the switch (reviews run with work held).
+		// session's, enabled whatever the switch (reviews run with work held). The deploy hold
+		// keeps both back, a start queued before it too.
 		rows, err := tx.Query(ctx, `
 			update dispatches set state = 'taken', taken_at = now(), attempts = attempts + 1
 			 where id in (select d.id from dispatches d
@@ -254,7 +257,7 @@ func (a *API) Sync(ctx context.Context, req SyncRequest) (SyncResponse, error) {
 			                 and (d.kind <> 'start' or $2
 			                      or ($3 and exists (select 1 from sessions s where s.id = d.session_id and s.review_id is not null)))
 			               order by d.id for update of d skip locked)
-			returning id, kind, session_id::text, payload`, retake.Seconds(), a.Enabled && on, a.Enabled)
+			returning id, kind, session_id::text, payload`, retake.Seconds(), a.Enabled && on, a.Enabled && !held)
 		if err != nil {
 			return err
 		}
@@ -265,7 +268,8 @@ func (a *API) Sync(ctx context.Context, req SyncRequest) (SyncResponse, error) {
 		if err != nil || !a.Enabled {
 			return err
 		}
-		// A split draft is a model run on Claude (text only): only while the dispatcher is on,
+		// A split draft is a model run on Claude (text only): only while the dispatcher is on
+		// and not held,
 		// for a runner that can make one, when one is due, while Claude's budget takes routine work
 		// (asked only then: its lock is not taken on every sync).
 		if req.Drafts && on {

@@ -15,6 +15,7 @@ import (
 	"github.com/white07S/coordinator-core/internal/budget"
 	"github.com/white07S/coordinator-core/internal/dispatch"
 	"github.com/white07S/coordinator-core/internal/store"
+	"github.com/white07S/coordinator-core/internal/switches"
 )
 
 // Inputs is what the snapshot needs from the configuration.
@@ -48,7 +49,8 @@ type Snapshot struct {
 }
 
 // Dispatcher is whether worker sessions start: the configuration's flag and the owner's runtime
-// switch (the `switches` row named dispatcher). A missing table or row is off.
+// switch (the `switches` row named dispatcher), unless the deploy hold is on. A missing table or
+// row is off.
 type Dispatcher struct {
 	ConfigEnabled bool       `json:"config_enabled"`
 	Switch        bool       `json:"switch"`
@@ -56,7 +58,15 @@ type Dispatcher struct {
 	SwitchAt      *time.Time `json:"switch_at"`
 	SwitchBy      string     `json:"switch_by"`
 	SwitchReason  string     `json:"switch_reason"`
-	On            bool       `json:"on"` // both
+	Hold          *Hold      `json:"hold"` // nil: no deploy hold
+	On            bool       `json:"on"`   // enabled, switched on and not held
+}
+
+// Hold is the deploy hold while it is on: no new session of any kind starts.
+type Hold struct {
+	At     time.Time `json:"at"`
+	By     string    `json:"by"`
+	Reason string    `json:"reason"`
 }
 
 // Leader is the leader lease.
@@ -220,8 +230,8 @@ func readClock(ctx context.Context, tx pgx.Tx, _ Inputs, snap *Snapshot) error {
 	return tx.QueryRow(ctx, `select now()`).Scan(&snap.At)
 }
 
-// readDispatcher reads the owner's runtime switch (migration 0023, the row named dispatcher).
-// Before the table exists in this deployment's schema, or without the row, the switch is off.
+// readDispatcher reads the owner's runtime switch and the deploy hold (migration 0023). Before
+// the table exists in this deployment's schema, or without a row, the switch or hold is off.
 func readDispatcher(ctx context.Context, tx pgx.Tx, in Inputs, snap *Snapshot) error {
 	d := &snap.Dispatcher
 	d.ConfigEnabled = in.DispatcherEnabled
@@ -230,18 +240,28 @@ func readDispatcher(ctx context.Context, tx pgx.Tx, in Inputs, snap *Snapshot) e
 		return err
 	}
 	if exists {
-		var at time.Time
-		var by, reason string
-		err := tx.QueryRow(ctx, `select is_on, at, by_whom, reason from switches where name = 'dispatcher'`).Scan(&d.Switch, &at, &by, &reason)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-		case err != nil:
+		rows, err := tx.Query(ctx, `select name, is_on, at, by_whom, reason from switches where name = any($1)`,
+			[]string{switches.Dispatcher, switches.DeployHold})
+		if err != nil {
 			return err
-		default:
-			d.SwitchKnown, d.SwitchAt, d.SwitchBy, d.SwitchReason = true, &at, by, reason
+		}
+		var name, by, reason string
+		var on bool
+		var at time.Time
+		if _, err := pgx.ForEachRow(rows, []any{&name, &on, &at, &by, &reason}, func() error {
+			switch {
+			case name == switches.Dispatcher:
+				set := at
+				d.SwitchKnown, d.Switch, d.SwitchAt, d.SwitchBy, d.SwitchReason = true, on, &set, by, reason
+			case on:
+				d.Hold = &Hold{At: at, By: by, Reason: reason}
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
-	d.On = d.ConfigEnabled && d.Switch
+	d.On = d.ConfigEnabled && d.Switch && d.Hold == nil
 	return nil
 }
 

@@ -163,8 +163,15 @@ function Lines({ children }: { children: React.ReactNode }) {
 function DispatcherCard({ snap }: { snap: Snapshot }) {
   const d = snap.dispatcher;
   return (
-    <Card title="Dispatcher" aside={<Chip state={d.on ? "ok" : "none"}>{d.on ? "Starting sessions" : "Starts nothing"}</Chip>}>
-      <Big>{d.on ? "On" : "Off"}</Big>
+    <Card
+      title="Dispatcher"
+      aside={
+        <Chip state={d.hold ? "warn" : d.on ? "ok" : "none"}>
+          {d.hold ? "Held for a deploy" : d.on ? "Starting sessions" : "Starts nothing"}
+        </Chip>
+      }
+    >
+      <Big>{d.hold ? "Held" : d.on ? "On" : "Off"}</Big>
       <Lines>
         <Line label="Configuration">{d.config_enabled ? "enabled" : "disabled"}</Line>
         <Line label="Owner's switch">{d.switch_known ? (d.switch ? "on" : "off") : "not set (off)"}</Line>
@@ -179,6 +186,16 @@ function DispatcherCard({ snap }: { snap: Snapshot }) {
           )}
         </Line>
         <Line label="Why">{d.switch_reason || "–"}</Line>
+        {d.hold && (
+          <>
+            <Line label="Deploy hold">
+              <span title={stamp(d.hold.at)}>
+                {since(d.hold.at, snap.at)} by {d.hold.by}
+              </span>
+            </Line>
+            <Line label="Held because">{d.hold.reason || "–"}</Line>
+          </>
+        )}
       </Lines>
     </Card>
   );

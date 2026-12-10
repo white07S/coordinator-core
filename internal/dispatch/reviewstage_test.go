@@ -1875,3 +1875,32 @@ func TestStalledChecksAreNoticed(t *testing.T) {
 		t.Fatal("reviewed a head whose checks are pending")
 	}
 }
+
+// A review that is due does not start under the deploy hold, whatever the owner's switch, and
+// starts once the hold is lifted; one queued before the hold is not handed to the runner. (That
+// the switch alone lets it start is TestReviewsWithTheSwitchOff.)
+func TestDeployHoldKeepsReviewsBack(t *testing.T) {
+	w, _ := reviewWorld(t)
+	running := func() (n int) {
+		w.one(`select count(*) from reviews where repo = $1 and state = 'running'`, []any{&n}, w.repo)
+		return n
+	}
+	w.hold(true)
+	w.round()
+	if _, ok := w.reviewStart(); ok || running() != 0 {
+		t.Fatalf("a review started under the hold: %d running", running())
+	}
+	w.hold(false)
+	w.round()
+	if running() != 1 {
+		t.Fatalf("no review once the hold was lifted: %d running", running())
+	}
+	w.hold(true)
+	if _, ok := w.reviewStart(); ok {
+		t.Fatal("a queued review handed out under the hold")
+	}
+	w.hold(false)
+	if _, ok := w.reviewStart(); !ok {
+		t.Fatal("the queued review not handed out once the hold was lifted")
+	}
+}
