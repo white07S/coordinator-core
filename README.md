@@ -349,7 +349,8 @@ The CSS file is loaded after the page's own and may redefine any of the tokens (
 ## Versioning
 
 Releases are tagged `vX.Y.Z` ([semantic versioning](https://semver.org)); until 1.0 a minor
-version may change configuration or behaviour, and `CHANGELOG.md` says how. Use it as a Go module
+version may change configuration or behaviour, and `CHANGELOG.md` says how. A workflow publishes
+each release from its tag (`CONTRIBUTING.md`, "Releasing"). Use it as a Go module
 at an exact version:
 
 ```sh

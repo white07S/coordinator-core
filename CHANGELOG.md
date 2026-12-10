@@ -5,6 +5,9 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- releases: GitHub releases are published by the release workflow, once CI and the leak checks
+  pass on the pushed tag. A run for a tag that already has a release succeeds when its notes are
+  the tag's CHANGELOG section, and fails when they differ; it never edits the release.
 - repository: build output (`target*/`, `node_modules/`, `*.o`, `*.rlib`, `*.rmeta`) is ignored
   at any level, and CI fails when git tracks it or a file larger than 5 MB (`just tracked-files`).
 

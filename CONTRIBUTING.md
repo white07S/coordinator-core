@@ -49,4 +49,21 @@ For example `outbox: retry a lost delivery with backoff`. No trailers (`Co-Autho
 who keeps a list of words that must never appear in public text points the hook at it with
 `git config --global leakscan.denyList <file>` (format: `scripts/leakscan.py`).
 
+## Releasing
+
+For maintainers. The release workflow is the only thing that publishes a GitHub release: do not
+create one by hand.
+
+1. On `main`, through a pull request: put the changes listed under `## Unreleased` in
+   `CHANGELOG.md` under a new heading `## vX.Y.Z`.
+2. Tag the merged commit and push the tag:
+
+       git tag vX.Y.Z <commit>
+       git push origin vX.Y.Z
+
+3. The workflow (`.github/workflows/release.yml`) runs CI and the leak checks on the tag, then
+   publishes the release with that section as its notes. A tag without a section fails. If the
+   release already exists, the run succeeds when its notes are the same and fails, naming the
+   first differing line, when they are not.
+
 By contributing you agree that your contribution is licensed under the Apache License 2.0.

@@ -1,5 +1,6 @@
-# A tag vX.Y.Z is a release: CI and the leak checks must pass on it, then a GitHub release is made
-# with that version's section of CHANGELOG.md as its notes.
+# A tag vX.Y.Z is a release: CI and the leak checks must pass on it, then this workflow publishes
+# the GitHub release with that version's section of CHANGELOG.md as its notes. A release that
+# already exists is not changed: the run fails if its notes differ from that section.
 name: release
 
 on:
@@ -26,11 +27,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Release notes from CHANGELOG.md
+      - name: Publish the release, or check the one that exists
         env:
           TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          awk -v tag="## $TAG" '$0 == tag {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
-          test -s notes.md || { echo "CHANGELOG.md has no section '## $TAG'"; exit 1; }
-          gh release create "$TAG" --title "$TAG" --notes-file notes.md --verify-tag
+        run: python3 -B scripts/publish_release.py
