@@ -5,6 +5,9 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- runner: `coordinator runner` refuses to start when `push_check.deny_list_file` is set and is
+  missing, not a regular file or unreadable. Before, only a worker's push to a public repository
+  showed it, by being refused.
 - build host: new command `coordinator build-agent`, the host's side of the build host in
   [DESIGN](docs/DESIGN.md#build-host-design-not-built): one sandboxed job per run, within slots
   and a disk limit ([operations guide](docs/guides/operations.md#the-build-agent)). Nothing calls

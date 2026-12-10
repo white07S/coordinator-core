@@ -72,6 +72,9 @@ The runner needs `tmux`, `claude`, a running Codex app-server daemon, `git`, `gh
 checkout listed in the runner's `checkouts`. The tokens are described in
 [Logins and credentials](logins-and-credentials.md).
 
+If the runner's file sets `push_check.deny_list_file`, the runner does not start unless it is a
+regular file that its user can read.
+
 Until you [go live](#going-live), the dispatcher starts no worker sessions. With
 `coordinator.dispatcher.enabled: true` it already starts the review stage's reviews of open
 worker pull requests (a repository's `reviewers` set to 0 stops them there).

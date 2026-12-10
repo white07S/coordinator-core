@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"github.com/jackc/pgx/v5"
 	"github.com/white07S/coordinator-core/internal/store"
@@ -150,6 +151,26 @@ func TestRunnerConfig(t *testing.T) {
 	a, _ = parseArgs([]string{"runner", "-config", "r.json"}, env(nil))
 	if got := a.runnerConfig(); got != "r.json" {
 		t.Fatalf("%q", got)
+	}
+}
+
+// A deny-list the runner cannot read stops it at start.
+func TestRunnerRefusesAMissingDenyList(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "runner.json")
+	cfg, err := json.Marshal(map[string]any{
+		"url": "http://127.0.0.1:8536", "token_file": "/srv/t", "worktrees": "/srv/w", "state_dir": "/srv/s",
+		"github_token_file": "/srv/g", "checkouts": map[string]string{"acme/shop": "/srv/shop"},
+		"push_check": map[string]string{"deny_list_file": filepath.Join(dir, "absent")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, cfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runRunner(path); err == nil || !strings.Contains(err.Error(), "push_check.deny_list_file") {
+		t.Fatalf("got %v", err)
 	}
 }
 

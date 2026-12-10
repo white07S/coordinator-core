@@ -233,6 +233,43 @@ func TestPushCheckRemoteAhead(t *testing.T) {
 	}
 }
 
+func TestPushCheckDenyListAtStart(t *testing.T) {
+	dir := t.TempDir()
+	file := func(name string, mode os.FileMode) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("word:Zanzibar\n"), mode); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for _, c := range []struct {
+		name, path string
+		refused    bool
+	}{
+		{"unset", "", false},
+		{"readable", file("list", 0o600), false},
+		{"missing", filepath.Join(dir, "absent"), true},
+		{"a directory", dir, true},
+		{"unreadable", file("closed", 0), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.name == "unreadable" && os.Geteuid() == 0 {
+				t.Skip("root reads any file")
+			}
+			err := PushCheck{DenyListFile: c.path}.CheckDenyList()
+			if !c.refused {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "push_check.deny_list_file") {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+}
+
 func TestPushCheckFailsClosed(t *testing.T) {
 	p := newPushRepo(t)
 	p.commit("work: x", "x", "x")

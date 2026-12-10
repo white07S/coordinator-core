@@ -436,6 +436,9 @@ func runRunner(path string) error {
 	if err != nil {
 		return err
 	}
+	if err := runner.PushCheck(cfg.PushCheck).CheckDenyList(); err != nil {
+		return fmt.Errorf("runner config %s: %w", path, err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	self, err := os.Executable()

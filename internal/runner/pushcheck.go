@@ -36,6 +36,28 @@ type PushCheck struct {
 
 const defaultMaxFileBytes = 5 << 20
 
+// CheckDenyList is the runner's check at start: a deny-list it names must be a regular file it
+// can open, or every push to a public repository would be refused later. The file is not read.
+func (c PushCheck) CheckDenyList() error {
+	if c.DenyListFile == "" {
+		return nil
+	}
+	refused := func(err error) error { return fmt.Errorf("push_check.deny_list_file: %w", err) }
+	// Before the open, which would wait on a named pipe.
+	info, err := os.Stat(c.DenyListFile)
+	if err != nil {
+		return refused(err)
+	}
+	if !info.Mode().IsRegular() {
+		return refused(fmt.Errorf("%s is not a regular file", c.DenyListFile))
+	}
+	f, err := os.Open(c.DenyListFile)
+	if err != nil {
+		return refused(err)
+	}
+	return f.Close()
+}
+
 // The built-in names are always refused; the runner's file can add to them, not take from them.
 // Each kind is matched only where it is build output, so that a source file target.rs passes.
 var (
