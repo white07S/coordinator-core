@@ -88,6 +88,7 @@ func TestDialog(t *testing.T) {
 // A start whose pane shows a dialog fails, naming it after the prefix the coordinator reads, and
 // the session is ended; nothing is typed into it.
 func TestClaudeStartMeetsDialog(t *testing.T) {
+	spec := workerSpec(t)
 	f := &fakeRun{pane: pane(t, "trust.txt")}
 	c := claude(t, f)
 	c.StartWatch = 50 * time.Millisecond
@@ -113,6 +114,7 @@ func TestClaudeStartMeetsDialog(t *testing.T) {
 // gone): the start stands, and its status reports the dialog. A pane that cannot be read leaves
 // the dialog unknown, never "none".
 func TestClaudeStartDialogNotEnded(t *testing.T) {
+	spec := workerSpec(t)
 	f := &fakeRun{pane: pane(t, "trust.txt"), nokill: true}
 	c := claude(t, f)
 	c.StartWatch = 50 * time.Millisecond
@@ -132,6 +134,7 @@ func TestClaudeStartDialogNotEnded(t *testing.T) {
 
 // A start with no dialog stops watching once the transcript is there (or at the deadline).
 func TestClaudeStartWatchesUntilTheTranscript(t *testing.T) {
+	spec := workerSpec(t)
 	f := &fakeRun{pane: pane(t, "idle.txt")}
 	c := claude(t, f)
 	c.Home = t.TempDir()
@@ -164,6 +167,7 @@ func TestClaudeStartWatchesUntilTheTranscript(t *testing.T) {
 // Stop never types into a pane at a dialog, or one it cannot read: it ends the session outright.
 // Status reports the dialog.
 func TestClaudeStopAtDialog(t *testing.T) {
+	spec := workerSpec(t)
 	// A session being ended (stop_at) reports no dialog: it is killed after the grace anyway.
 	f0 := &fakeRun{alive: true, agents: `[]`, pane: pane(t, "autocompact.txt")}
 	stopping := Handle{"tmux": "coord-coordinator-84-" + spec.SessionID, "stop_at": time.Now().UTC().Format(time.RFC3339)}

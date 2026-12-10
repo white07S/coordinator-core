@@ -160,6 +160,7 @@ func TestBuildAgentRefusesRequests(t *testing.T) {
 		"absolute":         {Op: BuildRun, Job: "j", Args: []string{"go"}, Out: []string{"/etc/hosts"}},
 		"git":              {Op: BuildRun, Job: "j", Args: []string{"go"}, Out: []string{"a/.git/config"}},
 		"review folder":    {Op: BuildRun, Job: "j", Args: []string{"go"}, Out: []string{".coordinator-review-1/x"}},
+		"worker folder":    {Op: BuildRun, Job: "j", Args: []string{"go"}, Out: []string{".coordinator-worker/x"}},
 	} {
 		if m := startBuild(t, a, q).expect("error"); m.Error == "" {
 			t.Errorf("%s: no reason", name)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -133,8 +134,7 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Handle, error) {
 			return nil, err
 		}
 		// Claude Code's own temporary files (its scratchpad) would go to the system's.
-		env["CLAUDE_CODE_TMPDIR"] = filepath.Join(priv, "claude")
-		if err := os.Mkdir(env["CLAUDE_CODE_TMPDIR"], 0o700); err != nil {
+		if err := claudeTmpDir(priv, env); err != nil {
 			return nil, err
 		}
 		settings["env"], settings["autoMemoryEnabled"] = env, false
@@ -156,7 +156,14 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Handle, error) {
 		if err != nil {
 			return nil, fmt.Errorf("the worker's MCP token: %w", err)
 		}
-		settings["env"] = sessionEnv(gh, s)
+		env, priv, err := sessionEnv(gh, s)
+		if err != nil {
+			return nil, err
+		}
+		if err := claudeTmpDir(priv, env); err != nil {
+			return nil, err
+		}
+		settings["env"] = env
 		if s.Payload.Public != nil {
 			// Nothing of the tool in a public repository's commits and pull requests: no
 			// co-author line, no generated-with line, no session link.
@@ -236,6 +243,13 @@ func reviewFlags(dirs []string) []string {
 		flags = append(flags, "--add-dir", d)
 	}
 	return flags
+}
+
+// claudeTmpDir keeps Claude Code's own temporary files (its scratchpad), which would go to the
+// system's, in the session's private folder priv.
+func claudeTmpDir(priv string, env map[string]string) error {
+	env["CLAUDE_CODE_TMPDIR"] = filepath.Join(priv, "claude")
+	return ownDir(env["CLAUDE_CODE_TMPDIR"])
 }
 
 // transcript is where Claude Code keeps the session's transcript: its project folder is the
@@ -402,14 +416,43 @@ func reviewerEnv(worktree, home string) (env map[string]string, priv string, err
 	}
 	env = ReviewEnv()
 	env["PATH"], env["GOFLAGS"] = ToolPath(home), "-mod=readonly"
-	for key, dir := range map[string]string{"TMPDIR": "tmp", "GOCACHE": "go-build", "CARGO_TARGET_DIR": "cargo-target"} {
-		env[key] = filepath.Join(priv, dir)
-		if err := os.Mkdir(env[key], 0o700); err != nil {
-			return nil, "", err
-		}
+	if err := outputDirs(priv, env); err != nil {
+		return nil, "", err
 	}
 	return env, priv, nil
 }
+
+// outputDirs sets env's temporary files and build output to folders in priv, and makes them.
+func outputDirs(priv string, env map[string]string) error {
+	for key, dir := range map[string]string{"TMPDIR": "tmp", "GOCACHE": "go-build", "CARGO_TARGET_DIR": "cargo-target"} {
+		env[key] = filepath.Join(priv, dir)
+		if err := ownDir(env[key]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ownDir makes the folder path, or finds the one made before. A link or a file there (a branch
+// may carry one) is refused.
+func ownDir(path string) error {
+	err := os.Mkdir(path, 0o700)
+	if !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a folder", path)
+	}
+	return nil
+}
+
+// workerDir is the private folder of a worker's worktree. Its name is fixed, so that a later
+// session of the claim (a fix round) finds the build cache of the one before.
+const workerDir = ".coordinator-worker"
 
 // WorkerEnv is a worker's environment for GitHub: the worker's token, used by gh and, through
 // gh's credential helper, by git over HTTPS. The checkouts' remotes are SSH (the owner's key,
@@ -430,15 +473,27 @@ func WorkerEnv(githubToken string) map[string]string {
 }
 
 // sessionEnv is a worker session's environment, whatever its provider: WorkerEnv, the public
-// identity, and the hooks that check its pushes.
-func sessionEnv(githubToken string, s Spec) map[string]string {
-	env := PublicEnv(WorkerEnv(githubToken), s.Payload.Public)
+// identity, the hooks that check its pushes, and temporary files and build output in the private
+// folder of its worktree, priv, which it makes. git ignores that folder whole, so nothing in it
+// is committed.
+func sessionEnv(githubToken string, s Spec) (env map[string]string, priv string, err error) {
+	priv = filepath.Join(s.Worktree, workerDir)
+	if err := ownDir(priv); err != nil {
+		return nil, "", err
+	}
+	if err := os.WriteFile(filepath.Join(priv, ".gitignore"), []byte("*\n"), 0o600); err != nil {
+		return nil, "", err
+	}
+	env = PublicEnv(WorkerEnv(githubToken), s.Payload.Public)
 	if s.Hooks != "" {
 		n, _ := strconv.Atoi(env["GIT_CONFIG_COUNT"])
 		env["GIT_CONFIG_KEY_"+strconv.Itoa(n)], env["GIT_CONFIG_VALUE_"+strconv.Itoa(n)] = "core.hooksPath", s.Hooks
 		env["GIT_CONFIG_COUNT"] = strconv.Itoa(n + 1)
 	}
-	return env
+	if err := outputDirs(priv, env); err != nil {
+		return nil, "", err
+	}
+	return env, priv, nil
 }
 
 // PublicEnv is env with, in a public repository, its commits made as the public identity (author

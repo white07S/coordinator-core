@@ -129,13 +129,16 @@ func codexTool(t *testing.T, d *daemon) *Codex {
 		}}
 }
 
-var codexSpec = Spec{SessionID: "33333333-3333-4333-8333-333333333333", Worktree: "/home/x/.cache/worktrees/coordinator-85",
-	Payload: dispatch.Payload{Remote: "coordinator#85", Worktree: "coordinator-85", Model: "gpt-6-astra", Effort: "high", Prompt: "do it"}}
+func codexWorkerSpec(t *testing.T) Spec {
+	return Spec{SessionID: "33333333-3333-4333-8333-333333333333", Worktree: testWorktree(t, "coordinator-85"),
+		Payload: dispatch.Payload{Remote: "coordinator#85", Worktree: "coordinator-85", Model: "gpt-6-astra", Effort: "high", Prompt: "do it"}}
+}
 
 // A start: initialize, the thread in the worktree on the model with no approvals, its
 // configuration (the coordinator as MCP with the worker's token; the worker's GitHub environment),
 // its name for remote control, and the prompt as its first turn with the effort.
 func TestCodexStart(t *testing.T) {
+	codexSpec := codexWorkerSpec(t)
 	d := &daemon{params: map[string]map[string]any{}}
 	h, err := codexTool(t, d).Start(context.Background(), codexSpec)
 	if err != nil {
@@ -169,6 +172,7 @@ func TestCodexStart(t *testing.T) {
 
 // A thread already there under the issue's name is adopted; without its first turn, it gets it.
 func TestCodexStartAdopts(t *testing.T) {
+	codexSpec := codexWorkerSpec(t)
 	d := &daemon{params: map[string]map[string]any{}, threads: []map[string]any{{"id": "other", "name": "coordinator#9"},
 		{"id": "dead", "name": "coordinator#85", "status": map[string]any{"type": "systemError"}}, {"id": "thread-1", "name": "coordinator#85"}},
 		turns: []map[string]any{{"id": "turn-1", "status": "inProgress"}}}
@@ -190,6 +194,7 @@ func TestCodexStartAdopts(t *testing.T) {
 
 // A start that fails after the thread exists archives the thread, and says so without the tokens.
 func TestCodexStartFailureArchives(t *testing.T) {
+	codexSpec := codexWorkerSpec(t)
 	d := &daemon{params: map[string]map[string]any{}, failTurn: true}
 	_, err := codexTool(t, d).Start(context.Background(), codexSpec)
 	if err == nil || !strings.Contains(err.Error(), "model refused") || strings.Contains(err.Error(), "secret") {
@@ -214,6 +219,7 @@ func TestCodexStartFailureArchives(t *testing.T) {
 // no longer there. Stop interrupts the running turn and archives the thread; a thread archived
 // already, or gone, is ended all the same.
 func TestCodexStatusAndStop(t *testing.T) {
+	codexSpec := codexWorkerSpec(t)
 	d := &daemon{params: map[string]map[string]any{}, status: "active"}
 	c := codexTool(t, d)
 	h := Handle{"thread_id": "thread-1", "cwd": codexSpec.Worktree}
@@ -275,6 +281,7 @@ func mustJSON(v any) string {
 
 // A Codex thread in a public repository commits as the public identity.
 func TestCodexStartInAPublicRepository(t *testing.T) {
+	codexSpec := codexWorkerSpec(t)
 	d := &daemon{params: map[string]map[string]any{}}
 	spec := codexSpec
 	spec.Payload.Public = &dispatch.Identity{Name: "acme", Email: "1+acme@users.noreply.github.com"}

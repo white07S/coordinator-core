@@ -731,6 +731,10 @@ func (r *Runner) removeWorktree(ctx context.Context, p dispatch.Payload) error {
 		r.log().Info("runner: worktree left: not on the claim's branch", "worktree", wt, "branch", p.Branch)
 		return nil
 	}
+	// First, by itself: a test may leave read-only folders there, which git cannot remove.
+	if err := removeTree(filepath.Join(wt, workerDir)); err != nil {
+		return err
+	}
 	_, err := r.Git(ctx, nil, "git", "-C", checkout, "worktree", "remove", "--force", wt)
 	return err
 }

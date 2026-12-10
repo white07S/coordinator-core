@@ -7,6 +7,10 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 Upgrading: apply the database migrations (0053).
 
+- runner: a worker session's temporary files, Go build cache and cargo target folder are in the
+  private folder `.coordinator-worker` of its worktree, as a reviewer's are, and are removed with
+  it when the claim closes. Each worktree's build starts with an empty cache
+  ([worker sessions](docs/guides/operations.md#worker-sessions-temporary-files-and-build-output)).
 - dispatcher: a fix round that was held (the dispatcher off, no budget or place) checks its cause
   again before it starts. No conflict round starts for a pull request that no longer conflicts, no
   round for the review stage's findings when none is open any more, and no checks round when the

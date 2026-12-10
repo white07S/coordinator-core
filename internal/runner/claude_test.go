@@ -60,15 +60,28 @@ func claude(t *testing.T, f *fakeRun) *Claude {
 		GitHubToken: func() (string, error) { return "gh-secret", nil }, Run: f.run, Home: "/home/x", EndGrace: time.Minute}
 }
 
-var spec = Spec{SessionID: "22222222-2222-4222-8222-222222222222", Worktree: "/home/x/.cache/worktrees/coordinator-84",
-	Payload: dispatch.Payload{Remote: "coordinator#84", Worktree: "coordinator-84", Model: "sonnet", Effort: "high",
-		Prompt: "do it; rm -rf ~ $(id) `x` 'q'"}}
+// workerSpec is a worker's start in an existing worktree (the start makes folders there).
+func workerSpec(t *testing.T) Spec {
+	return Spec{SessionID: "22222222-2222-4222-8222-222222222222", Worktree: testWorktree(t, "coordinator-84"),
+		Payload: dispatch.Payload{Remote: "coordinator#84", Worktree: "coordinator-84", Model: "sonnet", Effort: "high",
+			Prompt: "do it; rm -rf ~ $(id) `x` 'q'"}}
+}
+
+func testWorktree(t *testing.T, name string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), name)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
 
 // The start is one tmux command given as arguments: the session id, remote control by the issue,
 // the model and effort, the settings (the hook, and GH_TOKEN with git over HTTPS) and the MCP
 // configuration in the session's own 0600 files, the prompt in one too. Neither the prompt nor a
 // token is on tmux's command line.
 func TestClaudeStart(t *testing.T) {
+	spec := workerSpec(t)
 	f := &fakeRun{}
 	c := claude(t, f)
 	h, err := c.Start(context.Background(), spec)
@@ -90,7 +103,8 @@ func TestClaudeStart(t *testing.T) {
 		}
 	}
 	if h["tmux"] != "coord-coordinator-84-22222222-2222-4222-8222-222222222222" ||
-		h["transcript"] != "/home/x/.claude/projects/-home-x--cache-worktrees-coordinator-84/"+spec.SessionID+".jsonl" {
+		!strings.HasPrefix(h["transcript"], "/home/x/.claude/projects/-") ||
+		!strings.HasSuffix(h["transcript"], "-coordinator-84/"+spec.SessionID+".jsonl") {
 		t.Fatalf("handle %v", h)
 	}
 	var settings struct {
@@ -139,6 +153,7 @@ func TestClaudeStart(t *testing.T) {
 // tmux that cannot be asked is no sign that a session is gone; the coord- sessions are found by
 // their full session id.
 func TestClaudeTmuxErrorsAndDiscover(t *testing.T) {
+	spec := workerSpec(t)
 	f := &fakeRun{broken: true}
 	c := claude(t, f)
 	if _, err := c.Status(context.Background(), spec.SessionID, Handle{"tmux": "coord-x-" + spec.SessionID}); err == nil {
@@ -155,6 +170,7 @@ func TestClaudeTmuxErrorsAndDiscover(t *testing.T) {
 // Alive with tmux, busy or idle by `claude agents`; gone with the hook's reason; asked to end,
 // it is killed after the grace.
 func TestClaudeStatusAndStop(t *testing.T) {
+	spec := workerSpec(t)
 	f := &fakeRun{alive: true, agents: `[{"sessionId":"x","status":"busy"},{"sessionId":"22222222-2222-4222-8222-222222222222","status":"idle"}]`}
 	c := claude(t, f)
 	h := Handle{"tmux": "coord-coordinator-84-22222222-2222-4222-8222-222222222222"}
@@ -190,6 +206,7 @@ func TestClaudeStatusAndStop(t *testing.T) {
 
 // With a socket, every tmux call goes to the workers' own server, never the owner's.
 func TestClaudeTmuxSocket(t *testing.T) {
+	spec := workerSpec(t)
 	f := &fakeRun{agents: `[]`}
 	c := claude(t, f)
 	c.Socket = "coordinator"
@@ -219,6 +236,7 @@ func TestClaudeTmuxSocket(t *testing.T) {
 // In a public repository a worker commits as the public identity, and Claude Code adds no
 // attribution of its own; elsewhere neither.
 func TestClaudeStartInAPublicRepository(t *testing.T) {
+	spec := workerSpec(t)
 	settings := func(public *dispatch.Identity) map[string]any {
 		f := &fakeRun{}
 		c := claude(t, f)
@@ -271,7 +289,7 @@ func startLongPrompt(t *testing.T, lines int) {
 	c := claude(t, &fakeRun{})
 	c.Command, c.Tmux, c.Run, c.Socket = tool, tmux, Exec, fmt.Sprintf("coord-test-%d", os.Getpid())
 	t.Cleanup(func() { _, _ = c.tmux(context.Background(), "kill-server") })
-	long := spec
+	long := workerSpec(t)
 	long.Worktree = dir
 	long.Payload.Prompt = strings.Repeat("- `x` $(id) 'q' \"d\" é\n", lines) + "end"
 	if len(long.Payload.Prompt) < 48<<10 {

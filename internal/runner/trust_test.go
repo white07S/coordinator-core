@@ -62,7 +62,7 @@ func TestClaudeStartRefusesUntrusted(t *testing.T) {
 	if err := os.WriteFile(c.TrustFile, []byte(`{"projects": {}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Start(context.Background(), spec); err == nil || !strings.Contains(err.Error(), "run `claude` once in") {
+	if _, err := c.Start(context.Background(), workerSpec(t)); err == nil || !strings.Contains(err.Error(), "run `claude` once in") {
 		t.Fatalf("%v", err)
 	}
 	for _, call := range f.calls {

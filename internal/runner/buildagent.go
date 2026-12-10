@@ -95,10 +95,10 @@ func (q BuildRequest) check() error {
 	}
 	for _, p := range q.Out {
 		private := func(part string) bool {
-			return part == ".git" || strings.HasPrefix(part, ".coordinator-review-")
+			return part == ".git" || part == workerDir || strings.HasPrefix(part, ".coordinator-review-")
 		}
 		if !filepath.IsLocal(p) || slices.ContainsFunc(strings.Split(filepath.ToSlash(filepath.Clean(p)), "/"), private) {
-			return fmt.Errorf("%q cannot be returned: a relative path inside the tree, not in .git or a review's folder", p)
+			return fmt.Errorf("%q cannot be returned: a relative path inside the tree, not in .git or a session's private folder", p)
 		}
 	}
 	return nil

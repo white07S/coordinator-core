@@ -299,7 +299,11 @@ func TestPushHooks(t *testing.T) {
 		}
 	}
 	p.git("config", "core.hooksPath", ".githooks")
-	for k, v := range sessionEnv("token", Spec{Hooks: hooks, Payload: dispatch.Payload{}}) {
+	env, _, err := sessionEnv("token", Spec{Hooks: hooks, Worktree: p.dir, Payload: dispatch.Payload{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range env {
 		if strings.HasPrefix(k, "GIT_CONFIG_") {
 			t.Setenv(k, v)
 		}

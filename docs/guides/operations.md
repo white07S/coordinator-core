@@ -79,6 +79,16 @@ Until you [go live](#going-live), the dispatcher starts no worker sessions. With
 `coordinator.dispatcher.enabled: true` it already starts the review stage's reviews of open
 worker pull requests (a repository's `reviewers` set to 0 stops them there).
 
+### Worker sessions' temporary files and build output
+
+A worker session, of either provider, has its `TMPDIR`, `GOCACHE` and `CARGO_TARGET_DIR` (and a
+Claude worker its `CLAUDE_CODE_TMPDIR`) in the folder `.coordinator-worker` of its worktree, so
+that they do not fill the system's temporary folder. git ignores the folder, later sessions of the
+claim (a fix round) find their build cache in it, and it is removed with the worktree when the
+claim closes. What a session writes elsewhere of its own accord is not covered. A worktree takes
+as much disk as its build output, and each starts with an empty cache: size the disk under the
+runner's worktrees folder for that. Dependencies (Go's module cache, Cargo's home) stay shared.
+
 ## The build agent
 
 `coordinator build-agent` is the build host's side of the optional build host

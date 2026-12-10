@@ -177,14 +177,19 @@ func (c *Codex) Start(ctx context.Context, s Spec) (Handle, error) {
 		}
 		return Handle{"thread_id": id, "cwd": s.Worktree}, nil
 	}
+	env, _, err := sessionEnv(gh, s)
+	if err != nil {
+		return nil, err
+	}
 	params := map[string]any{
 		"cwd": s.Worktree, "approvalPolicy": "never", "sandbox": "danger-full-access",
 		"config": map[string]any{
 			// The coordinator, as the worker agent, in place of the owner's own entry.
 			"mcp_servers.coordinator": map[string]any{"url": c.MCPURL,
 				"http_headers": map[string]string{"Authorization": "Bearer " + mcpToken}},
-			// The worker's GitHub token and git over HTTPS, for the thread's commands.
-			"shell_environment_policy.set": sessionEnv(gh, s),
+			// For the thread's commands: the worker's GitHub token, git over HTTPS, and where
+			// temporary files and build output go.
+			"shell_environment_policy.set": env,
 		},
 	}
 	if s.Payload.Model != "" {
