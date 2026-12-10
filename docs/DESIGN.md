@@ -1452,11 +1452,7 @@ since it answered), the worker is asked first (`changes-requested`) and the roun
 of that fix round, whatever it pushed; an unsuccessful one has its request dropped. When none is
 owed, a request left over from an earlier round is dropped at once. On a loop with a waiting
 review, `/review` asks the dispatcher to refresh that round on the current head without granting
-another round. On a loop that used all its rounds on a clean review without stopping, what
-`/review` queues depends on the head, which the command handler cannot read: it sets
-`review_current`, and the dispatcher grants one more round only when the head is more than a
-merge of the base on the last reviewed one, then says in a comment what it queued. Waiting
-reviews follow newer heads even when no reviewer place is available.
+another round. Waiting reviews follow newer heads even when no reviewer place is available.
 
 *Reviewing again* (`coordinator review-again <repo> <pull> [all]`, on the owner's word: new rules, a
 stronger model, a review that failed). A failed review is set aside and its head reviewed again.

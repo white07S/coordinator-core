@@ -504,9 +504,9 @@ func Owner(ctx context.Context, tx pgx.Tx, repo string, pull int, command, arg, 
 			}
 		}
 		if tag.RowsAffected() == 0 {
-			reply, err := askAtLimit(ctx, tx, repo, pull)
-			if err != nil || reply != "" {
-				return reply, err
+			asked, err := askAtLimit(ctx, tx, repo, pull)
+			if err != nil || asked {
+				return "", err // asked: the dispatcher answers, once it knows what it queues
 			}
 		}
 		if tag.RowsAffected() == 0 && !waiting {
@@ -573,31 +573,25 @@ func Owner(ctx context.Context, tx pgx.Tx, repo string, pull int, command, arg, 
 // askAtLimit takes the owner's /review of a loop that used all its rounds on a clean review
 // without stopping. What it queues depends on the head: only a merge of the base into the last
 // reviewed head gets a merge-only review, anything more one full round. That takes reading
-// GitHub, so the request is left for the dispatcher, which says in a comment what it queued.
-// It returns "" for every other loop.
-func askAtLimit(ctx context.Context, tx pgx.Tx, repo string, pull int) (string, error) {
+// GitHub, so the request is left for the dispatcher, whose comment is the command's one answer.
+// It reports false for every other loop.
+func askAtLimit(ctx context.Context, tx pgx.Tx, repo string, pull int) (bool, error) {
 	var head string
-	var rounds int
-	err := tx.QueryRow(ctx, `select coalesce(last_head, ''), rounds from review_loops
-		 where repo = $1 and pull = $2 and rounds >= max_rounds`, repo, pull).Scan(&head, &rounds)
+	err := tx.QueryRow(ctx, `select coalesce(last_head, '') from review_loops
+		 where repo = $1 and pull = $2 and rounds >= max_rounds`, repo, pull).Scan(&head)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+		return false, nil
 	}
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	if clean, err := CleanHead(ctx, tx, repo, pull, head, ""); err != nil || !clean {
-		return "", err
+		return false, err
 	}
 	if _, err := tx.Exec(ctx, `update review_loops set review_current = true where repo = $1 and pull = $2`, repo, pull); err != nil {
-		return "", err
+		return false, err
 	}
-	if err := dropSpentRequest(ctx, tx, repo, pull, false); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("`/review`: the review loop of #%d used its %d rounds, so what is queued depends on the head: "+
-		"a merge-only review if it only merges the base into the last reviewed head, one full round if it has other changes. "+
-		"A comment on the pull request says which, and why.", pull, rounds), nil
+	return true, dropSpentRequest(ctx, tx, repo, pull, false)
 }
 
 // StuckSummary is the one comment for the owner when a loop stops: why, and each open finding

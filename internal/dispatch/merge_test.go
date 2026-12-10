@@ -109,7 +109,9 @@ func TestLandBehindBase(t *testing.T) {
 			if tc.command {
 				if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 					msg, err := reviews.Owner(ctx, tx, w.repo, 31, "review", "", "")
-					if err == nil && !strings.Contains(msg, "merge-only") {
+					// At the limit the dispatcher answers, once it has read the head.
+					if want := map[bool]string{true: "", false: "merge-only"}[tc.rounds >= 3]; err == nil &&
+						(want == "" && msg != "" || !strings.Contains(msg, want)) {
 						t.Errorf("command: %s", msg)
 					}
 					return err
@@ -284,7 +286,7 @@ func TestReviewCommandAtTheRoundLimit(t *testing.T) {
 			}
 			if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 				msg, err := reviews.Owner(ctx, tx, w.repo, 31, "review", "", "")
-				if err == nil && (!strings.Contains(msg, "merge-only") || !strings.Contains(msg, "full round")) {
+				if err == nil && msg != "" { // the one reply is the dispatcher's, which knows the head
 					t.Errorf("reply: %s", msg)
 				}
 				return err
@@ -298,9 +300,9 @@ func TestReviewCommandAtTheRoundLimit(t *testing.T) {
 			w.one(`select merge_only, round from reviews where repo=$1 and head_sha=$2 and state <> 'superseded'`,
 				[]any{&mergeOnly, &round}, w.repo, sha("2"))
 			w.one(`select rounds, max_rounds from review_loops where repo=$1 and pull=31`, []any{&rounds, &maximum}, w.repo)
-			want, wantRound, wantMax := "a merge-only review of 2222222", 3, 3
+			want, wantRound, wantMax := "a merge-only review of 2222222, once its checks are green, because it only merges", 3, 3
 			if tc.full {
-				want, wantRound, wantMax = "one full round on 2222222", 4, 4
+				want, wantRound, wantMax = "one full round on 2222222 (or a newer head), once its checks are green, because it is more", 4, 4
 			}
 			if mergeOnly == tc.full || round != wantRound || rounds != 3 || maximum != wantMax {
 				t.Fatalf("merge-only %v, round %d, loop %d/%d", mergeOnly, round, rounds, maximum)
@@ -315,5 +317,57 @@ func TestReviewCommandAtTheRoundLimit(t *testing.T) {
 				t.Fatal("the gate passed before the review")
 			}
 		})
+	}
+}
+
+// A merge-only review does not carry over to a commit that is not a merge of the base: at the
+// round limit, one that completes after such a commit was pushed passes nothing.
+func TestMergeReviewDoesNotPassANewCommit(t *testing.T) {
+	ctx := context.Background()
+	w, claim := reviewWorld(t)
+	w.exec(`insert into reviews (repo,pull,issue,claim_id,head_sha,base_ref,author_provider,reviewer_provider,state,verdict,round)
+ values ($1,31,30,$2::uuid,$3,'main','claude','codex','posted','clean',3)`, w.repo, claim, sha("1"))
+	w.exec(`insert into review_loops (repo,pull,rounds,last_head) values ($1,31,3,$2)`, w.repo, sha("1"))
+	gatePasses := func() bool {
+		t.Helper()
+		checks, err := reviews.Gate(ctx, w.s, w.pulls, w.repo, 31)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reviews.Passed(checks)
+	}
+	w.pulls.pr.Head.SHA = sha("3")
+	w.pulls.comparisons = map[string]github.Comparison{
+		sha("1") + "..." + sha("3"): {Status: "ahead", Commits: []github.Commit{{SHA: sha("3"), Parents: []string{sha("1"), "base2"}}}},
+		sha("3") + "..." + sha("2"): {Status: "ahead", Commits: []github.Commit{{SHA: sha("2"), Parents: []string{sha("3")}}}},
+		"base2...main":              {Status: "identical"},
+	}
+	w.round()
+	a, ok := w.reviewStart()
+	if !ok || !strings.Contains(a.Payload.Prompt, "merge-only review") {
+		t.Fatalf("no merge-only review: %v", ok)
+	}
+	w.pulls.pr.Head.SHA = sha("2") // pushed while the merge of the base is being reviewed
+	for _, sub := range []reviews.Submission{
+		{Stage: "review", Verdict: "clean", Checked: "go test ./...: ok example.com/pkg 0.1s", Skipped: []string{}},
+		{Stage: "notes"},
+	} {
+		if _, err := reviews.Submit(ctx, w.s, a.Payload.Review.ID, sub, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if gatePasses() {
+		t.Fatal("a merge-only review passed a head with a new commit")
+	}
+	w.d.reviewChecked = nil
+	w.round()
+	var n int
+	w.one(`select count(*) from reviews where repo=$1 and head_sha=$2`, []any{&n}, w.repo, sha("2"))
+	if n != 0 || gatePasses() {
+		t.Fatalf("the new commit at the limit: %d reviews, gate passed %v", n, gatePasses())
+	}
+	w.pulls.pr.Head.SHA = sha("3") // the merge-only review itself counts, for its own head
+	if !gatePasses() {
+		t.Fatal("the completed merge-only review does not pass its own head")
 	}
 }

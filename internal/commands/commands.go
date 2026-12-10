@@ -179,7 +179,12 @@ func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, e poller.Event) error {
 		if err != nil {
 			return fmt.Errorf("/%s on %s#%d: %w", cmd.Name, repo, issue, err)
 		}
-		answers = append(answers, answer)
+		if answer != "" { // empty: answered later, in a comment of its own
+			answers = append(answers, answer)
+		}
+	}
+	if len(answers) == 0 {
+		return nil
 	}
 	since := c.CreatedAt
 	if since.IsZero() {
