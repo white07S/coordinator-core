@@ -5,6 +5,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.2.7
+
 Upgrading: the database schema goes from 50 to 51 (`coordinator migrate`). Migration 0051 adds
 `claims.fix_owed`. The previous release does not start against schema 51. To go back, stop the
 coordinator and, as the database's owner, run this in one transaction, then start the previous
