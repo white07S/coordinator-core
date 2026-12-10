@@ -5,6 +5,11 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.2.8
+
+Upgrading: no schema change; `coordinator migrate` has nothing to do. To go back, install the
+previous release; nothing else changes.
+
 - reviews: a `/drop` or `/uphold` (or an arbiter's decision) that leaves no blocking finding open
   while a fix or conflict round is running now withdraws the review's `changes-requested` at once.
   Before, the request could stay and start a further fix round for a settled finding. The running
