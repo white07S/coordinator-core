@@ -355,16 +355,22 @@ func TestWaitingAfterAFixRound(t *testing.T) {
 // A claim in review says why an owed fix round was not started, unless changes are requested.
 func TestSkippedFixRound(t *testing.T) {
 	s := world(t)
-	exec(t, s, `update claims set state = 'review', lease_until = null, pull_number = 9, fix_skipped = 'conflict'
+	exec(t, s, `update claims set state = 'review', lease_until = null, pull_number = 9
 		where repo = 't/status' and closed_at is null`)
-	for _, requested := range []bool{false, true} {
-		exec(t, s, `update claims set changes_requested = $1 where repo = 't/status' and closed_at is null`, requested)
-		snap, err := Read(context.Background(), s, inputs)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(snap.Claims) != 1 || (snap.Claims[0].Skipped != nil) == requested {
-			t.Fatalf("requested %v: claims %+v", requested, snap.Claims)
+	for _, why := range []string{"conflict", "findings", "checks"} {
+		for _, requested := range []bool{false, true} {
+			exec(t, s, `update claims set fix_skipped = $1, changes_requested = $2 where repo = 't/status' and closed_at is null`, why, requested)
+			snap, err := Read(context.Background(), s, inputs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(snap.Claims) != 1 {
+				t.Fatalf("%s: claims %+v", why, snap.Claims)
+			}
+			got := snap.Claims[0].Skipped
+			if requested && got != nil || !requested && (got == nil || *got != why) {
+				t.Fatalf("%s, requested %v: claims %+v", why, requested, snap.Claims)
+			}
 		}
 	}
 }
