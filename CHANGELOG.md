@@ -5,6 +5,12 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.2.10
+
+Upgrading: no schema change; `coordinator migrate` has nothing to do. A new notice,
+`checks-stalled-<owner>-<repo>-<issue>`, goes wherever the deployment routes its notices. To go
+back, install the previous release; nothing else changes.
+
 - checks: a check run with a conclusion and a completion time counts as finished, even when
   GitHub still shows it as `in_progress`, so the head is no longer held as pending. A head waiting
   for review whose checks look pending for 30 minutes while their check suites are completed is a
