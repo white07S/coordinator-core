@@ -5,6 +5,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.2.12
+
 Upgrading: apply the database migrations (0052).
 
 - dispatcher: an urgent issue is no longer held back by the Touches of the claim paused for it
