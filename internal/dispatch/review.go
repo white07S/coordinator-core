@@ -35,16 +35,17 @@ const labelWriteOwed = `exists (select 1 from outbox o where o.kind = '` + outbo
 // write scope, its pull request known, changes requested, its session gone, no fix under way,
 // and no write of the label still owed (the mirror may still show the label it is about to
 // take off). A condition added here is one for fixHold to name too. After an earlier round it
-// also gives when that round ended (the label's removal done, or the round abandoned): the label
-// must have been put back since (checked against GitHub's label events in resumeOne). Not while
-// the review stage's request is owed a round (fix_owed): that request is newer than any round,
-// in whatever order its label and the end of an earlier round were recorded.
+// also gives when that round ended (the round pushed or abandoned, or a removal of the label
+// delivered after that, however early it was asked for): the label must have been put back since
+// (checked against GitHub's label events in resumeOne). Not while the review stage's request is
+// owed a round (fix_owed): that request is newer than any round, in whatever order its label and
+// the end of an earlier round were recorded.
 var resumable = `
 	select c.id::text, c.repo, c.issue, c.branch, c.pull_number,
 	       case when not c.fix_owed then greatest(c.fix_abandoned_at, c.fix_pushed_at,
 	         (select max(o.done_at) from outbox o where o.kind = $2 and o.payload->>'repo' = c.repo
 	             and (o.payload->>'issue')::int = c.issue and o.payload->'args'->>'name' = 'changes-requested'
-	             and o.created_at >= greatest(c.fix_pushed_at, c.fix_abandoned_at))) end
+	             and o.done_at >= greatest(c.fix_pushed_at, c.fix_abandoned_at))) end
 	  from claims c join sessions s on s.id = c.session_id
 	 where c.agent = $1 and c.closed_at is null and c.state = 'review' and c.changes_requested
 	   and c.pull_number is not null and coalesce(c.branch, '') <> '' and c.fix_base_sha is null
@@ -295,7 +296,8 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 			var pull *int
 			err := tx.QueryRow(ctx, `update claims set fix_base_sha = null, fix_reason = null, fix_tokens_from = null,
 				fix_abandoned_at = case when $3 in ('conflict', 'checks', 'merge') then fix_abandoned_at else now() end,
-				fix_waiting = case when $3 in ('conflict', 'checks', 'merge') then fix_waiting else $5 end,
+				-- nothing waits for a request withdrawn while the round ran
+				fix_waiting = case when $3 in ('conflict', 'checks', 'merge') or not changes_requested then fix_waiting else $5 end,
 				conflict_round_ended_at = case when $3 = 'conflict' then now() else conflict_round_ended_at end,
 				-- a checks round whose session never started is not a round: its count is given back and
 				-- its end not recorded, so the same red may start one again

@@ -1411,8 +1411,11 @@ Evidence and the arbiter decide only an undecided finding (a late outcome never 
 owner); the owner may decide any. A dropped finding is never raised again. When no blocking
 finding is left open, `changes-requested` is taken off and `review:clean` put on, but only when
 the review stage itself asked for the changes (`review_loops.requested_at`, cleared when a push
-answers it): the owner's own request is never taken back. Settling every finding also allows a
-review of the current head without a new commit, once any active fix round ends. After a decision,
+answers it): the owner's own request is never taken back. The request is withdrawn also while a
+fix or conflict round is under way: the round is left to end, none follows for the settled
+findings, and `review:clean` is not put on then but by the review of the head. Settling every
+finding also allows a review of the current head without a new commit, once any active round
+ends. After a decision,
 the worker is resumed only for a blocking finding that still needs an answer (unanswered, or a
 dispute upheld), with none waiting for the owner and no dispute pending. A finding answered fixed
 awaits review, so a late decision cannot request another fix for it. Decisions that came while

@@ -5,6 +5,11 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- reviews: a `/drop` or `/uphold` (or an arbiter's decision) that leaves no blocking finding open
+  while a fix or conflict round is running now withdraws the review's `changes-requested` at once.
+  Before, the request could stay and start a further fix round for a settled finding. The running
+  round is left to end; `review:clean` then comes from the review of the head.
+
 ## v0.2.7
 
 Upgrading: the database schema goes from 50 to 51 (`coordinator migrate`). Migration 0051 adds

@@ -78,9 +78,11 @@ disputed ──▶ has a reproducer? ── yes ──▶ run it in a sandbox on
 
 After a decision, the worker starts again only for blocking findings that still need an answer,
 with no pending dispute or question for you and the loop not stopped. Findings answered `fixed`
-await review. If every finding is settled, once any active fix session ends, `changes-requested`
-comes off the issue and `review:clean` goes on the pull request (only when the review stage itself
-had asked for the changes). The next review can use the current head without a new commit.
+await review. If every finding is settled, `changes-requested` comes off the issue (only when the
+review stage itself had asked for the changes) and `review:clean` goes on the pull request. While
+a fix or conflict round is running, the label comes off at once all the same: the round is left to
+end, no fix round follows for the settled findings, and `review:clean` is left to the review of
+the head. That review can use the current head without a new commit.
 
 ## Settled findings are never raised again
 

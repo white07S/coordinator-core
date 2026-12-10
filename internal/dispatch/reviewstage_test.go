@@ -598,6 +598,110 @@ func TestDecisionDuringAFixRound(t *testing.T) {
 	}
 }
 
+// The owner's /drop of the last open finding withdraws the review's request while a fix round or
+// a conflict round runs. The round is left to end, and no further one starts. A request the owner
+// makes after that is theirs: a round that ends without a push does not take it.
+func TestDropDuringARound(t *testing.T) {
+	for _, reason := range []string{"changes", "conflict"} {
+		for _, pushed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s round, pushed %v", reason, pushed), func(t *testing.T) {
+				w, claim := reviewWorld(t)
+				ctx := context.Background()
+				var branch string
+				w.one(`select branch from claims where id = $1::uuid`, []any{&branch}, claim)
+				w.pulls.heads[branch] = sha("1")
+				var rid string
+				w.one(`insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, verdict)
+					values ($1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 'posted', 'changes') returning id::text`, []any{&rid}, w.repo, claim, sha("1"))
+				w.exec(`insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, fingerprint)
+					values ($1, 31, 1, $2::uuid, 1, 'blocking', 'b.go', 'x', 'rule', 'r', 'fp')`, w.repo, rid)
+				w.exec(`insert into review_loops (repo, pull, rounds, last_head) values ($1, 31, 1, $2)`, w.repo, sha("1"))
+				request := func() {
+					w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
+					w.exec(`update review_loops set requested_at = now(), requested_seen = true where repo = $1`, w.repo)
+				}
+				if reason == "changes" {
+					request()
+				} else {
+					w.pulls.merge = github.MergeConflict
+				}
+				w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+				deliver, labelled := w.github(30, "changes-requested")
+				w.round()
+				w.round()
+				starts := w.workStarts(w.sync(SyncRequest{}))
+				if len(starts) != 1 {
+					t.Fatalf("starts %+v", starts)
+				}
+				w.sync(SyncRequest{Done: []DoneReport{{ID: starts[0].ID, OK: true}}})
+				if reason == "conflict" {
+					request() // asked for while the conflict round runs
+				}
+				if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := reviews.Owner(ctx, tx, w.repo, 31, "drop", "1", "")
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				deliver()
+				var requested, underWay bool
+				claimNow := func() {
+					w.one(`select changes_requested, fix_base_sha is not null from claims where id = $1::uuid`, []any{&requested, &underWay}, claim)
+				}
+				if claimNow(); requested || !underWay || labelled() {
+					t.Fatalf("after /drop: requested %v, under way %v, labelled %v", requested, underWay, labelled())
+				}
+
+				w.pulls.merge = ""
+				if pushed {
+					w.pulls.heads[branch], w.pulls.pr.Head.SHA = sha("2"), sha("2")
+				}
+				w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+				w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: starts[0].SessionID, Alive: false}}})
+				w.round()
+				deliver()
+				w.round()
+				if again := w.workStarts(w.sync(SyncRequest{})); len(again) != 0 {
+					t.Fatalf("a round for a dropped finding: %+v", again)
+				}
+				if claimNow(); requested || underWay || labelled() {
+					t.Fatalf("after the round: requested %v, under way %v, labelled %v", requested, underWay, labelled())
+				}
+			})
+		}
+	}
+	t.Run("the owner asks after the drop", func(t *testing.T) {
+		w, claim := reviewWorld(t)
+		ctx := context.Background()
+		var branch string
+		w.one(`select branch from claims where id = $1::uuid`, []any{&branch}, claim)
+		w.pulls.heads[branch] = sha("1")
+		w.exec(`update claims set changes_requested = true, fix_base_sha = $2, fix_reason = 'changes' where id = $1::uuid`, claim, sha("1"))
+		w.exec(`insert into review_loops (repo, pull, rounds, last_head, requested_at) values ($1, 31, 1, $2, now())`, w.repo, sha("1"))
+		w.exec(`with r as (insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, verdict)
+				values ($1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 'posted', 'changes') returning id)
+			insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, fingerprint)
+			select $1, 31, 1, id, 1, 'blocking', 'b.go', 'x', 'rule', 'r', 'fp' from r`, w.repo, claim, sha("1"))
+		if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := reviews.Owner(ctx, tx, w.repo, 31, "drop", "1", ""); err != nil {
+				return err
+			}
+			// The label put on again, as the mirror reports it; then the round is abandoned.
+			if _, err := tx.Exec(ctx, `update claims set changes_requested = true where id = $1::uuid`, claim); err != nil {
+				return err
+			}
+			return reviews.FixRoundAbandoned(ctx, tx, w.repo, 31)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var requested bool
+		w.one(`select changes_requested from claims where id = $1::uuid`, []any{&requested}, claim)
+		if !requested {
+			t.Fatal("the owner's request was taken back")
+		}
+	})
+}
+
 // A fix round ends the changes request when its session ends with a new head and every blocking
 // finding answered, or every finding has been settled without a push. The label and flag go,
 // and the current head is reviewed. Otherwise both stay and the claim records why.

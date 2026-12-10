@@ -247,6 +247,12 @@ comments and reviews in its prompt; the label comes off when that session
 ends with a new head pushed and every open blocking finding answered. The review stage never
 removes a `changes-requested` you put on.
 
+When every blocking finding is settled without a push (your `/drop` or `/uphold`, or an arbiter's
+decision), the review stage takes its own `changes-requested` off at once, also while a fix or
+conflict round is running. That round is left to end and no fix round follows for the settled
+findings. `review:clean` is then left to the review of the head after the round
+([Disagreements and loops](disagreements-and-loops.md)).
+
 ## When a fix round starts
 
 A claim in review with `changes-requested` gets a fix round once its worker's session is gone and

@@ -110,9 +110,10 @@ func decide(ctx context.Context, tx pgx.Tx, findingID, verdict, by, reason strin
 const UnansweredSQL = `(answer is null or (answer = 'disputed' and decision = 'upheld'))`
 
 // Reconcile moves the pull request on after a decision, or after a fix round ended without a
-// push. Nothing blocking left: the worker's changes are no longer requested and the pull request
-// can be reviewed on its current head. After a decision (resume), unanswered findings left and
-// no dispute pending, while the worker is not fixing: it is resumed, once per decision (its
+// push. Nothing blocking left: the worker's changes are no longer requested, also while a round
+// is under way (it is left to end), and the pull request can be reviewed on its current head.
+// After a decision (resume), unanswered findings left and no dispute pending, while the worker
+// is not fixing: it is resumed, once per decision (its
 // round's end no longer bars a new one). After a round's end (not resume) it never resumes: that
 // would loop. Not while stuck (the owner decides there), nor while a finding is being verified
 // (conclude follows).
@@ -158,15 +159,20 @@ func Reconcile(ctx context.Context, tx pgx.Tx, repo string, pull int, resume boo
 		return err
 	}
 	switch {
-	case open == 0 && unclear == 0 && ours && !fixing:
+	case open == 0 && unclear == 0 && ours:
 		// Decisions can settle every finding without a commit. Consume the request once and
 		// let the dispatcher review the current head; never start an empty fix round.
 		if _, err := tx.Exec(ctx, `update review_loops set review_current = true
 			 where repo = $1 and pull = $2`, repo, pull); err != nil {
 			return err
 		}
-		if err := dropSpentRequest(ctx, tx, repo, pull); err != nil {
+		// Withdrawn under a running round too: its push need not come back here, and the request
+		// would then start a fix round for findings already settled.
+		if err := dropSpentRequest(ctx, tx, repo, pull, true); err != nil {
 			return err
+		}
+		if fixing {
+			return nil // the round may still push: the review of the head marks it clean
 		}
 		return outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: pull, Payload: outbox.Label{Name: Label, Present: true}})
 	case resume && owed > 0 && unclear == 0 && pending == 0 && !fixing: // nothing waits for the owner
@@ -176,16 +182,16 @@ func Reconcile(ctx context.Context, tx pgx.Tx, repo string, pull int, resume boo
 }
 
 // dropSpentRequest takes back a changes request that no fix round will answer: the review
-// stage's own, or one whose round was abandoned. A fix round under way, and a request of the
-// owner's not yet worked on, stay.
-func dropSpentRequest(ctx context.Context, tx pgx.Tx, repo string, pull int) error {
+// stage's own, or one whose round was abandoned. A request of the owner's not yet worked on
+// stays, and so does any while a round is under way, unless underWay.
+func dropSpentRequest(ctx context.Context, tx pgx.Tx, repo string, pull int, underWay bool) error {
 	var issue int
 	err := tx.QueryRow(ctx, `update claims c set changes_requested = false, fix_waiting = null, fix_owed = false
 		  from review_loops l
-		 where c.repo = $1 and c.pull_number = $2 and c.closed_at is null and c.state = 'review' and c.fix_base_sha is null
+		 where c.repo = $1 and c.pull_number = $2 and c.closed_at is null and c.state = 'review' and (c.fix_base_sha is null or $3)
 		   and l.repo = c.repo and l.pull = c.pull_number
 		   and (l.requested_at is not null or (c.changes_requested and c.fix_abandoned_at is not null))
-		returning c.issue`, repo, pull).Scan(&issue)
+		returning c.issue`, repo, pull, underWay).Scan(&issue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -203,6 +209,7 @@ func FixRoundAbandoned(ctx context.Context, tx pgx.Tx, repo string, pull int) er
 		  from review_loops l
 		 where c.repo = $1 and c.pull_number = $2 and c.closed_at is null and c.state = 'review'
 		   and l.repo = c.repo and l.pull = c.pull_number and l.review_current and l.stuck_at is null
+		   and l.requested_at is not null -- not one withdrawn already, nor the owner's own since
 		returning c.issue`, repo, pull).Scan(&issue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -512,7 +519,7 @@ func Owner(ctx context.Context, tx pgx.Tx, repo string, pull int, command, arg, 
 			}
 		}
 		// No fix is owed: a request left by an earlier fix round would hold the round back.
-		if err := dropSpentRequest(ctx, tx, repo, pull); err != nil {
+		if err := dropSpentRequest(ctx, tx, repo, pull, false); err != nil {
 			return "", err
 		}
 		if waiting {
