@@ -145,6 +145,18 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 		// A worker's: by the machine user, or opened by a maintainer for a handed-off claim (the
 		// pull request was paired with the claim by its branch).
 		worker := strings.EqualFold(pr.User.Login, d.WorkerLogin) || c.handoff
+		// The owner's /review at the round limit: what the head is due is settled first.
+		if c.current && c.rounds >= c.maxRounds && pr.State == "open" && worker && pr.Head.SHA != "" {
+			granted, err := d.answerAtLimit(ctx, c, pr)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			c.current = false
+			if granted {
+				c.maxRounds = c.rounds + 1
+			}
+		}
 		unchanged := c.current && pr.Head.SHA == c.lastHead
 		if pr.State != "open" || !worker || pr.Head.SHA == "" || (pr.Head.SHA == c.lastHead && !unchanged) {
 			continue // not a worker's, no longer open, or its head was reviewed
@@ -280,6 +292,63 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 		}))
 	}
 	return errors.Join(errs...)
+}
+
+// answerAtLimit settles the owner's /review of a loop at its round limit, now that the head is
+// known, and tells it in a comment. A head with more than a merge of the base on the last
+// reviewed one gets one full round (granted); a merge of the base keeps to its merge-only review,
+// which spends none.
+func (d *Dispatcher) answerAtLimit(ctx context.Context, c reviewCand, pr github.Pull) (granted bool, err error) {
+	head := pr.Head.SHA
+	var clean, known bool
+	if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if clean, err = reviews.CleanHead(ctx, tx, c.repo, c.pull, c.lastHead, pr.Base.Ref); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select exists (select 1 from reviews where kind = 'review' and repo = $1 and pull = $2
+			and head_sha = $3 and state <> 'superseded')`, c.repo, c.pull, head).Scan(&known)
+	}); err != nil {
+		return false, err
+	}
+	var queued string
+	switch {
+	case head == c.lastHead:
+		queued = fmt.Sprintf("nothing new is queued: the head %s is the last one reviewed.", short(head))
+	case known:
+		queued = fmt.Sprintf("nothing new is queued: the head %s has its review already.", short(head))
+	default:
+		mergeOnly := false
+		if clean {
+			if mergeOnly, err = reviews.BaseMerge(ctx, d.GitHub, github.Repo(c.repo), c.lastHead, head, pr.Base.Ref); err != nil {
+				return false, err
+			}
+		}
+		if mergeOnly {
+			queued = fmt.Sprintf("a merge-only review of %s, once its checks are green, because it only merges the base into "+
+				"the last reviewed head %s. No round is spent.", short(head), short(c.lastHead))
+		} else {
+			granted = true
+			queued = fmt.Sprintf("one full round on %s (or a newer head), once its checks are green, because it is more than "+
+				"a merge of the base on top of a clean review of %s.", short(head), short(c.lastHead))
+		}
+	}
+	applied := false
+	err = d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		// Only for the loop as it was read, and once.
+		tag, err := tx.Exec(ctx, `update review_loops set review_current = false,
+			   max_rounds = case when $5 then rounds + 1 else max_rounds end
+			 where repo = $1 and pull = $2 and review_current and rounds = $3 and coalesce(last_head, '') = $4`,
+			c.repo, c.pull, c.rounds, c.lastHead, granted)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		applied = true
+		return outbox.Enqueue(ctx, tx, outbox.Write{Repo: c.repo, Issue: c.pull,
+			Key:     fmt.Sprintf("review-at-limit:%s:%s:%d", c.claim, head, time.Now().UnixNano()),
+			Payload: outbox.Comment{Body: "`/review` at the round limit: " + queued}})
+	})
+	return granted && applied && err == nil, err
 }
 
 func nullJSON(b []byte) *string {

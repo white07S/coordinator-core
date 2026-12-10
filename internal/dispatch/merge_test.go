@@ -236,3 +236,84 @@ func TestCleanAtLimitDoesNotGiveOrdinaryCommitAFreeRound(t *testing.T) {
 		t.Fatal("ordinary commit received a free review")
 	}
 }
+
+// At the round limit, a commit made after the last full round is no merge-only review's to pass:
+// it waits for the owner, whose /review grants one full round on it. A merge of the base keeps to
+// the merge-only review.
+func TestReviewCommandAtTheRoundLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		parents []string // of the new head
+		waiting bool     // a merge-only review of an older head still waits
+		full    bool
+	}{
+		{name: "new commit", parents: []string{sha("1")}, full: true},
+		{name: "new commit past a waiting merge review", parents: []string{sha("3")}, waiting: true, full: true},
+		{name: "merge of the base", parents: []string{sha("1"), "base2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			w, claim := reviewWorld(t)
+			w.exec(`insert into reviews (repo,pull,issue,claim_id,head_sha,base_ref,author_provider,reviewer_provider,state,verdict,round)
+ values ($1,31,30,$2::uuid,$3,'main','claude','codex','posted','clean',3)`, w.repo, claim, sha("1"))
+			w.exec(`insert into review_loops (repo,pull,rounds,last_head) values ($1,31,3,$2)`, w.repo, sha("1"))
+			if tc.waiting {
+				w.exec(`insert into reviews (repo,pull,issue,claim_id,head_sha,base_ref,author_provider,reviewer_provider,state,round,last_head,merge_only,waiting_since)
+ values ($1,31,30,$2::uuid,$3,'main','claude','codex','waiting',3,$4,true,now())`, w.repo, claim, sha("3"), sha("1"))
+			}
+			w.pulls.pr.Head.SHA = sha("2")
+			w.pulls.comparisons = map[string]github.Comparison{
+				sha("1") + "..." + sha("2"): {Status: "ahead", Commits: []github.Commit{{SHA: sha("2"), Parents: tc.parents}}},
+				"base2...main":              {Status: "identical"},
+			}
+			gatePasses := func() bool {
+				t.Helper()
+				checks, err := reviews.Gate(ctx, w.s, w.pulls, w.repo, 31)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return reviews.Passed(checks)
+			}
+			if tc.full && !tc.waiting {
+				w.round()
+				var n int
+				w.one(`select count(*) from reviews where repo=$1 and head_sha=$2`, []any{&n}, w.repo, sha("2"))
+				if n != 0 || gatePasses() {
+					t.Fatalf("an ordinary commit at the limit: %d reviews, gate passed %v", n, gatePasses())
+				}
+			}
+			if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+				msg, err := reviews.Owner(ctx, tx, w.repo, 31, "review", "", "")
+				if err == nil && (!strings.Contains(msg, "merge-only") || !strings.Contains(msg, "full round")) {
+					t.Errorf("reply: %s", msg)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			w.d.reviewChecked = nil
+			w.round()
+			var mergeOnly bool
+			var round, rounds, maximum int
+			w.one(`select merge_only, round from reviews where repo=$1 and head_sha=$2 and state <> 'superseded'`,
+				[]any{&mergeOnly, &round}, w.repo, sha("2"))
+			w.one(`select rounds, max_rounds from review_loops where repo=$1 and pull=31`, []any{&rounds, &maximum}, w.repo)
+			want, wantRound, wantMax := "a merge-only review of 2222222", 3, 3
+			if tc.full {
+				want, wantRound, wantMax = "one full round on 2222222", 4, 4
+			}
+			if mergeOnly == tc.full || round != wantRound || rounds != 3 || maximum != wantMax {
+				t.Fatalf("merge-only %v, round %d, loop %d/%d", mergeOnly, round, rounds, maximum)
+			}
+			var told int
+			w.one(`select count(*) from outbox where idem_key like $1 and payload->'args'->>'body' like '%' || $2 || '%'`,
+				[]any{&told}, "review-at-limit:"+claim+":%", want)
+			if told != 1 {
+				t.Fatalf("comments naming %q: %d", want, told)
+			}
+			if gatePasses() {
+				t.Fatal("the gate passed before the review")
+			}
+		})
+	}
+}

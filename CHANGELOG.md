@@ -14,6 +14,10 @@ this upgrade itself `coordinator dispatcher off` is still all there is.
   page and `/api/status` (`dispatcher.hold`) show the hold, its reason and who set it, and the
   release procedure uses it ([operations](docs/guides/operations.md#turn-off)). `dispatcher status` counts
   the sessions running and the starts already at the runner, which a deploy waits for.
+- reviews: on a loop that used all its rounds, `/review` grants one full round when the head has
+  more than a merge of the base on the last reviewed one. Before, it announced a merge-only review
+  and queued nothing. A comment says which kind was queued, and why
+  ([disagreements and loops](docs/guides/disagreements-and-loops.md)).
 
 ## v0.2.10
 

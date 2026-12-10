@@ -72,6 +72,10 @@ Merge-only reviews spend no review round, including after a clean verdict at the
 reviews or increasing the limit. Additional topic commits and rebases use ordinary review
 rounds. Findings from a merge-only review follow the usual fix and round-limit rules.
 
+At the round limit, a head with more than such a merge on the last reviewed one gets no review by
+itself, so it cannot pass the gate. `/review` then grants one full round, and a comment on the pull
+request says which kind of review was queued.
+
 ## What the reviewer sees, and what it does not
 
 The reviewer is a fresh session (never resumed) in a new worktree of its own, checked out at the
