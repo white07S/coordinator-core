@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -15,7 +16,9 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestHealthz(t *testing.T) {
@@ -154,23 +157,92 @@ func TestRunnerConfig(t *testing.T) {
 	}
 }
 
-// A deny-list the runner cannot read stops it at start.
-func TestRunnerRefusesAMissingDenyList(t *testing.T) {
+// A deny-list the runner cannot read stops it at start; with a readable one, or none, it
+// starts. Each case runs the runner command in a copy of the test binary.
+func TestRunnerDenyListAtStart(t *testing.T) {
+	if path := os.Getenv("TEST_RUNNER_CONFIG"); path != "" {
+		if err := runRunner(path); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	dir := t.TempDir()
-	path := filepath.Join(dir, "runner.json")
-	cfg, err := json.Marshal(map[string]any{
-		"url": "http://127.0.0.1:8536", "token_file": "/srv/t", "worktrees": "/srv/w", "state_dir": "/srv/s",
-		"github_token_file": "/srv/g", "checkouts": map[string]string{"acme/shop": "/srv/shop"},
-		"push_check": map[string]string{"deny_list_file": filepath.Join(dir, "absent")},
-	})
-	if err != nil {
-		t.Fatal(err)
+	file := func(name string, data []byte, mode os.FileMode) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, data, mode); err != nil {
+			t.Fatal(err)
+		}
+		return p
 	}
-	if err := os.WriteFile(path, cfg, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := runRunner(path); err == nil || !strings.Contains(err.Error(), "push_check.deny_list_file") {
-		t.Fatalf("got %v", err)
+	words := []byte("word:Zanzibar\n")
+	for _, c := range []struct {
+		name, denyList string
+		refusal        string // empty: the runner starts
+	}{
+		{"unset", "", ""},
+		{"readable", file("list", words, 0o600), ""},
+		{"missing", filepath.Join(dir, "absent"), "cannot be read"},
+		{"a directory", dir, "is not a regular file"},
+		{"unreadable", file("closed", words, 0), "cannot be read"},
+		// A regular file that opens, and fails when it is read.
+		{"failing to read", "/proc/self/mem", "cannot be read"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.name == "unreadable" && os.Geteuid() == 0 {
+				t.Skip("root reads any file")
+			}
+			if _, err := os.Stat(c.denyList); c.name == "failing to read" && err != nil {
+				t.Skip("no /proc")
+			}
+			cfg := map[string]any{
+				// Nothing listens there: a runner that starts only logs its failed rounds.
+				"url": "http://127.0.0.1:1", "token_file": filepath.Join(dir, "token"),
+				"worktrees": t.TempDir(), "state_dir": t.TempDir(),
+				"github_token_file": filepath.Join(dir, "github"),
+				"checkouts":         map[string]string{"acme/shop": t.TempDir()},
+			}
+			if c.denyList != "" {
+				cfg["push_check"] = map[string]string{"deny_list_file": c.denyList}
+			}
+			raw, err := json.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRunnerDenyListAtStart$")
+			cmd.Env = append(os.Environ(), "HOME="+t.TempDir(),
+				"TEST_RUNNER_CONFIG="+file("runner.json", raw, 0o600))
+			stderr, err := cmd.StderrPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			started, out := false, strings.Builder{}
+			for lines := bufio.NewScanner(stderr); lines.Scan(); {
+				fmt.Fprintln(&out, lines.Text())
+				if !started && strings.Contains(lines.Text(), "runner: started") {
+					started = true
+					if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			err = cmd.Wait()
+			if c.refusal == "" {
+				if !started || err != nil {
+					t.Fatalf("started %v, %v: %s", started, err, &out)
+				}
+				return
+			}
+			want := "push_check.deny_list_file: " + c.denyList + " " + c.refusal + "\n"
+			if started || err == nil || !strings.HasSuffix(out.String(), want) || strings.Contains(out.String(), "Zanzibar") {
+				t.Fatalf("started %v, %v: %s", started, err, &out)
+			}
+		})
 	}
 }
 
