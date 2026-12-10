@@ -1208,8 +1208,13 @@ func TestRequestBeforeAFixRoundEnds(t *testing.T) {
 	branch := ""
 	w.one(`select branch from claims where id = $1::uuid`, []any{&branch}, claim)
 	w.pulls.heads[branch] = sha("1")
-	w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
 	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+	w.round()
+	review, ok := w.reviewStart()
+	if !ok {
+		t.Fatal("no review started")
+	}
+	w.sync(SyncRequest{Done: []DoneReport{{ID: review.ID, OK: true}}})
 	run := func() Action {
 		w.round()
 		starts := w.workStarts(w.sync(SyncRequest{}))
@@ -1220,33 +1225,26 @@ func TestRequestBeforeAFixRoundEnds(t *testing.T) {
 		return starts[0]
 	}
 	end := func(a Action) {
-		w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: a.SessionID, Alive: false}}})
 		w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+		w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: a.SessionID, Alive: false}}})
 		w.round()
 	}
+	// The owner asks for changes while the review runs; the review posts during their round.
+	w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
 	first := run()
-	// The review's request, its label put on before the round under way ends.
-	var rid string
-	w.one(`insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, verdict)
-		values ($1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 'posted', 'changes') returning id::text`, []any{&rid}, w.repo, claim, sha("1"))
-	w.exec(`insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, fingerprint)
-		values ($1, 31, 1, $2::uuid, 1, 'blocking', 'b.go', 'x', 'rule', 'r', 'fp')`, w.repo, rid)
-	w.exec(`insert into review_loops (repo, pull, rounds, last_head, stuck_at, stuck_reason)
-		values ($1, 31, 1, $2, now(), 'no progress')`, w.repo, sha("1"))
-	if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := reviews.Owner(ctx, tx, w.repo, 31, "review", "", "")
-		return err
-	}); err != nil {
-		t.Fatal(err)
+	for _, in := range []reviews.Submission{{Verdict: "changes", Findings: []reviews.Finding{{Severity: "blocking",
+		File: "b.go", Line: 3, Claim: "Adds nothing.", Proof: &reviews.Proof{Kind: "rule", Quote: "it adds"}}}}, {Stage: "notes"}} {
+		if _, err := reviews.Submit(ctx, w.s, review.Payload.Review.ID, in, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// /review's own wait for that round is not what is tested here.
-	w.exec(`update review_loops set review_current = false where repo = $1`, w.repo)
 	w.pulls.label = time.Now().Add(-time.Hour) // the label's last change: before either end
 	deliver, labelled := w.github(30, "changes-requested")
 	deliver()
 	end(first)
 	second := run()
 	end(second)
+	deliver()
 	w.round()
 	if !labelled() {
 		t.Fatal("the label is gone")
@@ -1254,6 +1252,55 @@ func TestRequestBeforeAFixRoundEnds(t *testing.T) {
 	if starts := w.workStarts(w.sync(SyncRequest{})); len(starts) != 0 {
 		t.Fatalf("a label older than the settled round started another: %+v", starts)
 	}
+}
+
+// A claim with changes requested says why no fix round can start, for each of the resume
+// query's conditions that its reader cannot see.
+func TestFixHolds(t *testing.T) {
+	w, claim := reviewWorld(t)
+	ctx := context.Background()
+	w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes'`) // not a quick death
+	why := func(scope string) string {
+		t.Helper()
+		var out string
+		if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `select set_config('coordinator.write_scope', $1, true)`, scope); err != nil {
+				return err
+			}
+			held, err := w.d.FixHolds(ctx, tx)
+			for _, h := range held {
+				if h.Repo == w.repo {
+					out = h.Why
+				}
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	w.exec(`delete from outbox where payload->>'repo' = $1`, w.repo)
+	if got := why(""); got != "" {
+		t.Fatalf("held with nothing in the way: %q", got)
+	}
+	if got := why("[]"); !strings.Contains(got, "write scope") {
+		t.Fatalf("outside the write scope: %q", got)
+	}
+	if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		return outbox.Enqueue(ctx, tx, outbox.Write{Repo: w.repo, Issue: 30,
+			Payload: outbox.Label{Name: "changes-requested", Present: false}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"pending", "inflight"} {
+		w.exec(`update outbox set state = $2::text, lease_owner = case when $2::text = 'inflight' then gen_random_uuid() end,
+			lease_until = case when $2::text = 'inflight' then now() + interval '1 minute' end where payload->>'repo' = $1`, w.repo, state)
+		if got := why(""); !strings.Contains(got, "not delivered") {
+			t.Fatalf("with a %s label write: %q", state, got)
+		}
+	}
+	w.exec(`delete from outbox where payload->>'repo' = $1`, w.repo)
 }
 
 // Amendments that take a fix prompt over the budget do not stop it: the session starts with

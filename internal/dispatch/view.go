@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/white07S/coordinator-core/internal/claims"
+	"github.com/white07S/coordinator-core/internal/store"
 )
 
 // What the dispatcher would decide, for a reader (the status page). These only read, and need no
@@ -98,13 +99,9 @@ type HeldFix struct {
 // than a place keeps from one: resumeOne's conditions that a reader of the claim cannot see. A
 // round that ended without success is not among them (the claim's fix_waiting says so).
 func (d *Dispatcher) FixHolds(ctx context.Context, tx pgx.Tx) ([]HeldFix, error) {
-	type claim struct {
-		id, repo, agent, body string
-		issue                 int
-		dispatched, gone      bool
-	}
 	rows, err := tx.Query(ctx, `select c.id::text, c.repo, c.agent, coalesce(i.body, ''), c.issue,
-		       coalesce(s.started_by = 'dispatcher', false), s.gone_at is not null
+		       coalesce(s.started_by = 'dispatcher', false), s.gone_at is not null, coalesce(c.branch, '') <> '',
+		       `+store.WriteAllowedSQL("c.repo", "c.issue")+`, `+labelWriteOwed+`
 		  from claims c
 		  left join sessions s on s.id = c.session_id
 		  left join issues i on i.repo = c.repo and i.number = c.issue
@@ -114,16 +111,16 @@ func (d *Dispatcher) FixHolds(ctx context.Context, tx pgx.Tx) ([]HeldFix, error)
 	if err != nil {
 		return nil, err
 	}
-	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (claim, error) {
-		var c claim
-		return c, r.Scan(&c.id, &c.repo, &c.agent, &c.body, &c.issue, &c.dispatched, &c.gone)
+	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (heldClaim, error) {
+		var c heldClaim
+		return c, r.Scan(&c.id, &c.repo, &c.agent, &c.body, &c.issue, &c.dispatched, &c.gone, &c.branch, &c.inScope, &c.labelOwed)
 	})
 	if err != nil {
 		return nil, err
 	}
 	var out []HeldFix
 	for _, c := range list {
-		why, err := d.fixHold(ctx, tx, c.id, c.repo, c.agent, c.body, c.dispatched, c.gone)
+		why, err := d.fixHold(ctx, tx, c)
 		if err != nil {
 			return nil, err
 		}
@@ -134,23 +131,38 @@ func (d *Dispatcher) FixHolds(ctx context.Context, tx pgx.Tx) ([]HeldFix, error)
 	return out, nil
 }
 
-func (d *Dispatcher) fixHold(ctx context.Context, tx pgx.Tx, claim, repo, agent, body string, dispatched, gone bool) (string, error) {
+// heldClaim is what FixHolds reads of a claim.
+type heldClaim struct {
+	id, repo, agent, body string
+	issue                 int
+	dispatched, gone      bool
+	branch, inScope       bool
+	labelOwed             bool
+}
+
+func (d *Dispatcher) fixHold(ctx context.Context, tx pgx.Tx, c heldClaim) (string, error) {
 	var provider string
 	for p, w := range d.Workers {
-		if w.Agent == agent {
+		if w.Agent == c.agent {
 			provider = p
 		}
 	}
 	switch {
-	case provider == "" || !dispatched:
+	case provider == "" || !c.dispatched:
 		return "no dispatcher worker holds the claim, so no fix round starts", nil
-	case !gone:
+	case !c.gone:
 		return "its last session has not ended", nil
+	case !c.branch:
+		return "the claim has no branch, so no fix round starts", nil
+	case !c.inScope:
+		return "the issue is outside the write scope, so no fix round starts", nil
+	case c.labelOwed:
+		return "a write of the changes-requested label is not delivered yet", nil
 	}
-	if paused, err := pausedAfterFailure(ctx, tx, agent); err != nil || paused {
+	if paused, err := pausedAfterFailure(ctx, tx, c.agent); err != nil || paused {
 		return string(HoldPaused), err
 	}
-	if blockers, err := claims.Blockers(ctx, tx, repo, body, claim, false); err != nil || len(blockers) > 0 {
+	if blockers, err := claims.Blockers(ctx, tx, c.repo, c.body, c.id, false); err != nil || len(blockers) > 0 {
 		return string(touchesHold(blockers)), err
 	}
 	if b := d.Claims.Budget; b != nil {

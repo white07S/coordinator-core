@@ -26,14 +26,19 @@ import (
 // or reached the ceiling) the round is abandoned: the label stays, the claim records why, and
 // another round starts only when the owner puts the label back after that.
 
+// labelWriteOwed is true while a write of the claim's `changes-requested` label (claim c, the
+// label writes) is not delivered yet: the mirror may still change.
+const labelWriteOwed = `exists (select 1 from outbox o where o.kind = '` + outbox.KindLabel + `' and o.state in ('pending', 'inflight') and o.payload->>'repo' = c.repo
+	and (o.payload->>'issue')::int = c.issue and o.payload->'args'->>'name' = 'changes-requested')`
+
 // resumable selects the candidates of a round: an open claim of this agent in review, in the
 // write scope, its pull request known, changes requested, its session gone, no fix under way,
-// and no removal of the label still owed (the mirror may still show the label it is about to
-// take off). After an earlier round it also gives when that round ended (the label's removal
-// done, or the round abandoned): the label must have been put back since (checked against
-// GitHub's label events in resumeOne). Not while the review stage's request is owed a round
-// (fix_owed): that request is newer than any round, in whatever order its label and the end of
-// an earlier round were recorded.
+// and no write of the label still owed (the mirror may still show the label it is about to
+// take off). A condition added here is one for fixHold to name too. After an earlier round it
+// also gives when that round ended (the label's removal done, or the round abandoned): the label
+// must have been put back since (checked against GitHub's label events in resumeOne). Not while
+// the review stage's request is owed a round (fix_owed): that request is newer than any round,
+// in whatever order its label and the end of an earlier round were recorded.
 var resumable = `
 	select c.id::text, c.repo, c.issue, c.branch, c.pull_number,
 	       case when not c.fix_owed then greatest(c.fix_abandoned_at, c.fix_pushed_at,
@@ -45,8 +50,7 @@ var resumable = `
 	   and c.pull_number is not null and coalesce(c.branch, '') <> '' and c.fix_base_sha is null
 	   and s.started_by = 'dispatcher' and s.gone_at is not null
 	   and ` + store.WriteAllowedSQL("c.repo", "c.issue") + `
-	   and not exists (select 1 from outbox o where o.kind = $2 and o.state in ('pending', 'inflight') and o.payload->>'repo' = c.repo
-	           and (o.payload->>'issue')::int = c.issue and o.payload->'args'->>'name' = 'changes-requested')`
+	   and not ` + labelWriteOwed
 
 type candidate struct {
 	claim, repo, branch string

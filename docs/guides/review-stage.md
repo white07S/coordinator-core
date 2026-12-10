@@ -261,6 +261,7 @@ there is a place for one.
 
 While such a claim waits for something other than a place, the status page shows
 `Changes waiting` (the round did not start, or ended without a new head or with a finding
-unanswered) or `Changes held`, with the reason: the worker's last session has not ended, the
-provider has no budget or is paused after a failed start, another claim's Touches overlap, or no
+unanswered) or `Changes held`, with the reason: the worker's last session has not ended, a write of
+the label is not delivered yet, the issue is outside the write scope, the provider has no budget
+or is paused after a failed start, another claim's Touches overlap, the claim has no branch, or no
 dispatcher worker holds the claim. In `/api/status` these are the claim's `waiting` and `held`.
