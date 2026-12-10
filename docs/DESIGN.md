@@ -1796,14 +1796,16 @@ agents in `intake.ready_agents` may pass it (the identities of the maintainers w
 worked by hand under the same identity cannot be told apart), a human-only task may not, and `status: Todo` without it is refused (one way).
 The owner's `/ready` moves a Backlog issue nobody holds to Todo with a ready mark and a reply;
 said again it changes nothing; a closed, claimed, `who:human-only` or `needs-template` issue is
-refused with the reason (an issue already in Todo is answered so: `/ready` approves a move, it
-does not cut a running grace). An issue moved to Todo with a ready mark skips the grace for unassigned issues: a mark is bound to the Status write that makes the move
-(`outbox_key`) and counts for that move only, so a later move by hand or `/approve` keeps the
+refused with the reason. On an issue already in Todo without an approval that counts, `/ready`
+records one for the Status change the mirror shows, with no write; `/urgent` writes no Status
+while an approved move is still to show, so it does not overtake that move's write. An issue moved to Todo with a ready mark skips the grace for unassigned issues: a mark is bound to the Status write that makes the move
+(`outbox_key`: the write, or the mirrored change `/ready` found in Todo) and counts for that move only, so a later move by hand or `/approve` keeps the
 grace; it counts after the issue's last release, and only once every write of the coordinator on
 the issue is delivered and mirrored and its intake is done (labels such as `who:human-only` and
 blocker links show first). `claim_next` then takes it in its next round.
 Any other move to Todo (`/approve`, by hand) keeps the grace. *Tests:* `TestReady`,
-`TestReadyField`, `TestReadyFromAWorkerRefused`, `TestReadyTaskCreatedInTodo`, `TestReadySkipsTheGrace`. Known limit: a move by hand within two
+`TestReadyField`, `TestReadyFromAWorkerRefused`, `TestReadyTaskCreatedInTodo`, `TestReadySkipsTheGrace`,
+`TestUrgentAfterReadySkipsTheGrace`, `TestReadyRestoresAnApprovalInTodo`. Known limit: a move by hand within two
 minutes after the approved move was delivered still counts as approved.
 
 **The owner's commands.** A comment on an issue whose line is only `/<command>` (and its

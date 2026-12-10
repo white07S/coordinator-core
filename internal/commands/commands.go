@@ -285,18 +285,25 @@ func (h *Handler) apply(ctx context.Context, tx pgx.Tx, repo string, issue int, 
 			}
 			return "`/ready`: no agent would take it: " + why + "; not marked ready.", nil
 		}
+		ref := fmt.Sprintf("https://github.com/%s/issues/%d#issuecomment-%d", repo, issue, comment)
 		switch {
 		case status == "Todo":
-			return "`/ready`: the issue is in Todo already; nothing changed.", nil
+			// Moved without an approval, or its approval no longer counts: recorded now.
+			approved, err := claims.Approved(ctx, tx, h.Claims.BoardKey(), repo, issue)
+			if err != nil {
+				return "", err
+			}
+			if approved {
+				return "`/ready`: the issue is in Todo with the owner's approval already; nothing changed.", nil
+			}
+			return "`/ready`: the issue is in Todo already; the owner's approval is recorded now: an agent may take it in the next round (no grace).",
+				claims.MarkReadyInTodo(ctx, tx, h.Claims.BoardKey(), repo, issue, "ready-command", ref)
 		case status != "" && status != "Backlog":
 			return fmt.Sprintf("`/ready`: the issue is in %s, not Backlog; nothing changed.", status), nil
 		}
 		// Said again before the board shows the first one's move: nothing more.
-		var marked bool
-		if err := tx.QueryRow(ctx, `select exists (select 1 from ready_marks m where m.repo = $1 and m.issue = $2
-			   and m.at > coalesce((select (b.fields->'Status'->>'UpdatedAt')::timestamptz from board_items b
-			                         where b.board = $3 and b.repo = $1 and b.number = $2), '-infinity'))`,
-			repo, issue, h.Claims.BoardKey()).Scan(&marked); err != nil {
+		marked, err := claims.ApprovalOnItsWay(ctx, tx, h.Claims.BoardKey(), repo, issue)
+		if err != nil {
 			return "", err
 		}
 		if marked {
@@ -310,7 +317,7 @@ func (h *Handler) apply(ctx context.Context, tx pgx.Tx, repo string, issue int, 
 			return "", err
 		}
 		return "`/ready`: Status set to Todo with the owner's approval; an agent may take it in the next round (no grace).",
-			claims.MarkReady(ctx, tx, repo, issue, "ready-command", fmt.Sprintf("https://github.com/%s/issues/%d#issuecomment-%d", repo, issue, comment))
+			claims.MarkReady(ctx, tx, repo, issue, "ready-command", ref)
 	case "reject":
 		if a, ok := inReview(); ok {
 			return a, nil
@@ -375,7 +382,18 @@ func (h *Handler) apply(ctx context.Context, tx pgx.Tx, repo string, issue int, 
 		}
 		writes := []outbox.Write{{Repo: repo, Issue: issue, Payload: outbox.Label{Name: "urgent", Present: true}}}
 		note := ""
-		if claimID == "" && (status == "" || status == "Backlog") {
+		move := claimID == "" && (status == "" || status == "Backlog")
+		if move {
+			// An approved move not shown yet is left to arrive: a second write would overtake it.
+			approved, err := claims.ApprovalOnItsWay(ctx, tx, h.Claims.BoardKey(), repo, issue)
+			if err != nil {
+				return "", err
+			}
+			if approved {
+				move, note = false, " It is on its way to Todo with the owner's approval."
+			}
+		}
+		if move {
 			todo, err := h.Claims.StatusWrite(repo, issue, node, "Todo")
 			if err != nil {
 				return "", err

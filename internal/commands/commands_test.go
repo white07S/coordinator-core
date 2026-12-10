@@ -469,6 +469,85 @@ func TestUrgent(t *testing.T) {
 	}
 }
 
+// sent marks the issue's writes delivered and the issue mirrored since.
+func (w *world) sent(n int) {
+	w.t.Helper()
+	w.exec(`update outbox set state = 'done', done_at = now() where order_key = $1 || '#' || $2::text and state = 'pending'`, w.repo, n)
+	w.exec(`update issues set updated_at = now() where repo = $1 and number = $2`, w.repo, n)
+}
+
+// deliver is sent, with the board then showing the issue's Status, changed now.
+func (w *world) deliver(n int, status string) {
+	w.t.Helper()
+	w.sent(n)
+	w.exec(`insert into board_items (board, repo, number, item_id, fields, position, updated_at)
+		values ($1, $2, $3::int, 'I' || $3::int::text, jsonb_build_object('Status', jsonb_build_object('Name', $4::text, 'UpdatedAt', now())), $3::int, now())
+		on conflict (board, item_id) do update set fields = excluded.fields`, w.h.Claims.BoardKey(), w.repo, n, status)
+}
+
+// claimed is the issue a worker is handed now, 0 for none.
+func (w *world) claimed() int {
+	w.t.Helper()
+	var id [16]byte
+	_, _ = rand.Read(id[:])
+	id[6], id[8] = id[6]&0x0f|0x40, id[8]&0x3f|0x80
+	next, err := w.h.Claims.ClaimNext(context.Background(), strings.TrimPrefix(w.repo, "t/"), "",
+		fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:]))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if next.Claim == nil {
+		return 0
+	}
+	return next.Claim.Issue
+}
+
+// /urgent right after /ready, before the board shows the move, writes no second Status: the
+// approval stays and the issue skips the grace.
+func TestUrgentAfterReadySkipsTheGrace(t *testing.T) {
+	w := newWorld(t)
+	w.h.Claims.Grace = time.Hour
+	w.exec(`update issues set labels = '{}' where repo = $1 and number = 1`, w.repo)
+	w.comment(1, "the-owner", "/ready")
+	w.comment(1, "the-owner", "/urgent")
+	got := strings.Join(w.writes(1), "\n")
+	if strings.Count(got, `"option_id":"O_Todo"`) != 1 || !strings.Contains(got, "on its way to Todo") {
+		t.Fatalf("%s", got)
+	}
+	w.deliver(1, "Todo")
+	if n := w.claimed(); n != 1 {
+		t.Fatalf("claimed #%d, want #1", n)
+	}
+}
+
+// An issue in Todo whose approval was overtaken by a later write waits the grace until /ready
+// records a new one, without a write; said again it changes nothing.
+func TestReadyRestoresAnApprovalInTodo(t *testing.T) {
+	w := newWorld(t)
+	w.h.Claims.Grace = time.Hour
+	w.exec(`update issues set labels = '{}' where repo = $1 and number = 1`, w.repo)
+	w.comment(1, "the-owner", "/ready")
+	w.exec(`update outbox set state = 'done', done_at = now(), result = '{"superseded": true}'
+		where order_key = $1 || '#1' and field = 'board:Status'`, w.repo)
+	w.deliver(1, "Todo")
+	if n := w.claimed(); n != 0 {
+		t.Fatalf("claimed #%d on an overtaken approval", n)
+	}
+	w.comment(1, "the-owner", "/ready")
+	got := strings.Join(w.writes(1), "\n")
+	if strings.Count(got, `"option_id":"O_Todo"`) != 1 || !strings.Contains(got, "approval is recorded now") {
+		t.Fatalf("%s", got)
+	}
+	w.comment(1, "the-owner", "/ready")
+	if got = strings.Join(w.writes(1), "\n"); !strings.Contains(got, "with the owner's approval already") {
+		t.Fatalf("%s", got)
+	}
+	w.sent(1) // the replies
+	if n := w.claimed(); n != 1 {
+		t.Fatalf("claimed #%d, want #1", n)
+	}
+}
+
 // /ready: the owner's approval moves a Backlog issue to Todo once, recorded as a ready
 // mark (claim_next skips the grace for it); said again it changes nothing; a closed, human-only
 // or needs-template issue is refused with the reason.

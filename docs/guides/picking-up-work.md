@@ -79,7 +79,7 @@ it". Moving an issue from Backlog to Todo is the owner's decision:
 | `/approve` | Status set to Todo when nobody holds the issue. The grace period applies. |
 | `/ready` | Status set to Todo with a recorded approval; no grace period (below). |
 | `submit_task` with `ready` | The issue is created in Todo with a recorded approval; no grace period. |
-| `/urgent` | Labels it `urgent`; from Backlog, with nobody on it, also sets Todo. |
+| `/urgent` | Labels it `urgent`; from Backlog, with nobody on it, also sets Todo, with the grace unless the move is approved. |
 | Moving the card by hand | Todo, with the grace period. |
 
 ## The grace period
@@ -99,9 +99,11 @@ moved to Todo with a ready mark, does not wait.
   repository, without where).
 - **`/ready`** on a Backlog issue nobody holds: Status Todo with a ready mark, taken in the next
   round without the grace. Refused, with the reason, for a closed, claimed, `who:human-only` or
-  `needs-template` issue. On an issue already in Todo it changes nothing: it approves a move, it
-  does not cut a grace that is running.
-- A ready mark counts for the one move it was made with, and only once the coordinator's own
+  `needs-template` issue.
+- **`/ready`** on an issue already in Todo, moved there without an approval or with one that no
+  longer counts: records the approval, so the issue does not wait out the grace. With an
+  approval that counts, it changes nothing.
+- A ready mark counts for one move to Todo (the one it made, or the one `/ready` found), and only once the coordinator's own
   writes on the issue (labels, blocker links) are on GitHub and mirrored and no blocker is open.
   A later move by hand or by `/approve` waits the grace again, except a move by hand within two
   minutes after the approved move (taken as part of it).
@@ -133,7 +135,7 @@ The coordinator reads each changed issue's timeline to tell; with no `worker` se
 | it has the label `needs-template` or `possible-duplicate` | Complete the form and remove the label; `/dup-ok` or `/dup-of #n`. |
 | it has an `owner:` label that is not the agent's (`owner:me`, another agent's) | Remove the label, or `/assign`. |
 | it has two `owner:` labels | Leave one; the coordinator comments once to ask. |
-| it is unassigned and within the grace | Wait, or `/ready` from Backlog. |
+| it is unassigned and within the grace | Wait, or `/ready`. |
 | its Touches overlap an open claim in the repository, at work or in review (dispatcher sessions) | Wait; empty Touches means the whole repository. |
 
 **The `blocked` label.** The coordinator adds it while a "Blocked by" link is open (for a blocker
@@ -173,6 +175,9 @@ then the board's order.
   line, it may use the budget up to the urgent limit, and when every place is taken the
   dispatcher pauses one routine session for it. It still waits the grace when unassigned and
   moved to Todo without a ready mark.
+- **`/ready` and `/urgent`** combine in either order: the issue is urgent and does not wait.
+  `/urgent` leaves an approved move that is still on its way as it is, and `/ready` on an issue
+  that `/urgent` already moved to Todo records the approval.
 - **`who:human-only`**: never taken by an agent, and `/ready` refuses it.
 
 ## What a claim does on GitHub
@@ -224,7 +229,7 @@ result of each command.
 | Command | Does |
 |---|---|
 | `/approve` | Backlog to Todo, with the grace. |
-| `/ready` | Backlog to Todo, without the grace. |
+| `/ready` | Backlog to Todo, without the grace; in Todo, records the approval. |
 | `/assign claude` · `/assign codex` | Assigns the issue to that provider's worker agent. |
 | `/urgent` | Labels `urgent`; from Backlog also to Todo. |
 | `/release` | Ends a working claim; the issue back in Todo. |

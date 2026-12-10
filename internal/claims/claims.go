@@ -353,25 +353,37 @@ func HeldByForm(ctx context.Context, tx pgx.Tx, board, repo string, issue int) (
 	return "", nil
 }
 
-// readySQL says an issue (i, its board item b) was moved to Todo with the owner's approval
-// (/ready, submit_task's ready), so it skips the grace. The mark counts for the move its
-// own Status write made: the board's last Status change is that write's (between the mark and
-// shortly after the write was delivered; a later move by hand is not), after the issue's last
-// release; and only once everything the coordinator writes on the issue is delivered and
-// mirrored (intake's labels such as who:human-only, its blocker links),
-// so nothing is handed out before its restrictions show. Known limit: a move by hand within two
-// minutes after the approved one was delivered still counts as approved.
-const readySQL = `exists (select 1 from ready_marks m join outbox o on o.idem_key = m.outbox_key and o.state = 'done'
-	                          and not coalesce((o.result->>'superseded')::bool, false) -- sent, not overtaken
+// approvedSQL says the Todo the board shows for an issue (i, its board item b) has the owner's
+// approval (/ready, submit_task's ready), given after the issue's last release. A mark counts
+// for one move, named by its outbox_key:
+//   - the move its own Status write made: the board's last Status change is that write's (between
+//     the mark and shortly after the write was delivered; a later move by hand is not). Known
+//     limit: a move by hand within two minutes after the approved one was delivered still counts
+//     as approved;
+//   - or, for an issue already in Todo when it was approved, the Status change the mirror showed
+//     then (seenKeySQL), without a write.
+const approvedSQL = `exists (select 1 from ready_marks m
 	 where m.repo = i.repo and m.issue = i.number
-	   and (b.fields->'Status'->>'UpdatedAt')::timestamptz >= m.at - interval '1 minute'
-	   and (b.fields->'Status'->>'UpdatedAt')::timestamptz <= o.done_at + interval '2 minutes'
 	   and m.at > coalesce((select max(r.closed_at) from claims r where r.repo = i.repo and r.issue = i.number), '-infinity')
+	   and (m.outbox_key = ` + seenKeySQL + `
+	        or exists (select 1 from outbox o where o.idem_key = m.outbox_key and o.state = 'done'
+	             and not coalesce((o.result->>'superseded')::bool, false) -- sent, not overtaken
+	             and (b.fields->'Status'->>'UpdatedAt')::timestamptz >= m.at - interval '1 minute'
+	             and (b.fields->'Status'->>'UpdatedAt')::timestamptz <= o.done_at + interval '2 minutes')))`
+
+// seenKeySQL names the Status change a board item (b) shows, as a ready mark's outbox_key.
+const seenKeySQL = `'seen:' || (b.fields->'Status'->>'UpdatedAt')`
+
+// readySQL says an issue (i, its board item b) skips the grace: its Todo is approved
+// (approvedSQL), and everything the coordinator writes on the issue is delivered and mirrored
+// (intake's labels such as who:human-only, its blocker links), so nothing is handed out before
+// its restrictions show.
+const readySQL = approvedSQL + `
 	   and not exists (select 1 from outbox p where p.order_key = i.repo || '#' || i.number and p.state in ('pending', 'inflight'))
 	   and i.updated_at >= (select max(d.done_at) from outbox d where d.order_key = i.repo || '#' || i.number
 	                           and d.state = 'done') - interval '5 seconds'
 	   and not exists (select 1 from intake n where n.repo = i.repo and n.issue_number = i.number
-	                     and (not n.followups_enqueued or exists (select 1 from intake_edges e where e.request_id = n.request_id))))`
+	                     and (not n.followups_enqueued or exists (select 1 from intake_edges e where e.request_id = n.request_id)))`
 
 // MarkReady records the owner's approval of an issue for Todo, bound to the Status write
 // just enqueued for it in this transaction (the last one of the issue).
@@ -380,6 +392,39 @@ func MarkReady(ctx context.Context, tx pgx.Tx, repo string, issue int, via, ref 
 		select $1, $2, $3, $4, idem_key from outbox where order_key = $5 and field = 'board:Status'
 		 order by id desc limit 1`, repo, issue, via, ref, fmt.Sprintf("%s#%d", repo, issue))
 	return err
+}
+
+// MarkReadyInTodo records the owner's approval of an issue the mirrored board already shows in
+// Todo: it counts for that Status change, with no write (approvedSQL).
+func MarkReadyInTodo(ctx context.Context, tx pgx.Tx, board, repo string, issue int, via, ref string) error {
+	_, err := tx.Exec(ctx, `insert into ready_marks (repo, issue, via, ref, outbox_key)
+		select b.repo, b.number, $4, $5, `+seenKeySQL+` from board_items b
+		 where b.board = $1 and b.repo = $2 and b.number = $3`, board, repo, issue, via, ref)
+	return err
+}
+
+// Approved says whether the Todo the board shows for an issue already has the owner's approval.
+func Approved(ctx context.Context, tx pgx.Tx, board, repo string, issue int) (bool, error) {
+	var yes bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from issues i
+		  join board_items b on b.board = $1 and b.repo = i.repo and b.number = i.number
+		 where i.repo = $2 and i.number = $3 and `+approvedSQL+`)`, board, repo, issue).Scan(&yes)
+	return yes, err
+}
+
+// ApprovalOnItsWay says whether an approved move of an issue to Todo is still to show on the
+// board: a mark newer than the board's last Status change, whose write is neither dead nor
+// overtaken. Writing Status again then would overtake that write, and the approval with it.
+func ApprovalOnItsWay(ctx context.Context, tx pgx.Tx, board, repo string, issue int) (bool, error) {
+	var yes bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from ready_marks m
+		  join outbox o on o.idem_key = m.outbox_key and o.state <> 'dead'
+		       and not coalesce((o.result->>'superseded')::bool, false)
+		 where m.repo = $2 and m.issue = $3
+		   and m.at > coalesce((select (b.fields->'Status'->>'UpdatedAt')::timestamptz from board_items b
+		                         where b.board = $1 and b.repo = $2 and b.number = $3), '-infinity'))`,
+		board, repo, issue).Scan(&yes)
+	return yes, err
 }
 
 // Hold is why claim_next does not hand an issue to an agent now.

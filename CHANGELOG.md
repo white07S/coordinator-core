@@ -5,6 +5,11 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- commands: `/urgent` right after `/ready` no longer makes the issue wait the grace: it leaves an
+  approved move that is still on its way as it is. `/ready` on an issue already in Todo without
+  an approval that counts now records one, and the issue skips the grace; before, it changed
+  nothing ([picking up work](docs/guides/picking-up-work.md#order-prefers-and-urgent)).
+
 ## v0.2.9
 
 Upgrading: no schema change; `coordinator migrate` has nothing to do. The runner now refuses to
