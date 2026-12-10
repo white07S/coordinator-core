@@ -83,8 +83,8 @@ class PublishRelease(unittest.TestCase):
         self.assertEqual(release["args"], ["v1.2.0", "--title", "v1.2.0", "--notes-file", "-", "--verify-tag"])
 
     def test_an_identical_release_is_left_alone(self):
-        # As GitHub may return notes: CRLF line endings and blank lines around them.
-        body = "\n" + NOTES + "\n\n"
+        # As the script sends the notes, and with the CRLF line endings GitHub may return.
+        body = NOTES + "\n"
         for published in (body, body.replace("\n", "\r\n")):
             self.write("release.json", json.dumps({"body": published}))
             status, output = self.run_for("v1.2.0")
@@ -96,6 +96,8 @@ class PublishRelease(unittest.TestCase):
         for published, difference in (
             (NOTES.replace("a change", "another"), "line 3: CHANGELOG.md has '- queue: a change', the release has '- queue: another'"),
             (NOTES + "\n- more", "line 4: CHANGELOG.md has no such line, the release has '- more'"),
+            ("\n" + NOTES, "line 1: CHANGELOG.md has 'Upgrading: nothing to do.', the release has ''"),
+            (NOTES + "\n\n", "line 4: CHANGELOG.md has no such line, the release has ''"),
             ("", "line 1: CHANGELOG.md has 'Upgrading: nothing to do.', the release has ''"),
         ):
             release = json.dumps({"body": published})
@@ -104,7 +106,7 @@ class PublishRelease(unittest.TestCase):
             self.assertEqual(status, 1)
             self.assertIn(difference, output)
             self.assertEqual(self.read("release.json"), release)
-        self.assertEqual(self.calls(), ["view"] * 3)
+        self.assertEqual(self.calls(), ["view"] * 5)
 
     def test_a_missing_section_fails_before_gh(self):
         for tag in ("v9.0.0", "v1.2"):

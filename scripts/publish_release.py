@@ -41,8 +41,8 @@ def published_notes(tag, root):
 
 
 def first_difference(notes, published):
-    """Names the first line in which they differ, or None. Line endings and outer blank lines do not count."""
-    ours, theirs = (text.replace("\r\n", "\n").strip("\n").split("\n") for text in (notes, published))
+    """Names the first line in which they differ, or None. CRLF and one final newline do not count."""
+    ours, theirs = (text.replace("\r\n", "\n").removesuffix("\n").split("\n") for text in (notes, published))
     for number, (our, their) in enumerate(itertools.zip_longest(ours, theirs), 1):
         if our != their:
             ours_, theirs_ = ("no such line" if line is None else repr(line) for line in (our, their))
