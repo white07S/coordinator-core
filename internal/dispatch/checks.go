@@ -91,11 +91,15 @@ func (d *Dispatcher) checkChecks(ctx context.Context) error {
 			// Red: first seen on this head (a new head is new evidence). A rerun on the same head
 			// (pending) keeps it, so a flapping check neither earns another round nor restarts the
 			// notice's clock. Green, or another head not red, clears it.
+			// Green before a round took the red up: a round skipped.
 			_, err := tx.Exec(ctx, `update claims set checks_checked_at = now(),
+				fix_skipped = case when $5 and checks_red_at > coalesce(checks_round_ended_at, '-infinity')
+				                    and checks_rounds < $6 then 'checks' else fix_skipped end,
 				checks_red_at = case when $2 then (case when checks_red_head = $3 then coalesce(checks_red_at, now()) else now() end)
 				                     when $4 and checks_red_head = $3 then checks_red_at end,
 				checks_red_head = case when $2 or ($4 and checks_red_head = $3) then $3 end
-				 where id = $1::uuid and closed_at is null`, x.claim, state == github.ChecksFailure, head.SHA, state == github.ChecksPending)
+				 where id = $1::uuid and closed_at is null`, x.claim, state == github.ChecksFailure, head.SHA, state == github.ChecksPending,
+				state == github.ChecksSuccess, checksMaxRounds)
 			return err
 		}))
 	}

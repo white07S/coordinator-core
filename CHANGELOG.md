@@ -5,6 +5,14 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+Upgrading: apply the database migrations (0053).
+
+- dispatcher: a fix round that was held (the dispatcher off, no budget or place) checks its cause
+  again before it starts. No conflict round starts for a pull request that no longer conflicts, no
+  round for the review stage's findings when none is open any more, and no checks round when the
+  checks are green. The claim stays in review, and the status page and `/api/status` (`skipped`)
+  say why ([fix rounds](docs/guides/handoffs-conflicts-checks.md#a-round-whose-cause-is-gone)).
+
 ## v0.2.12
 
 Upgrading: apply the database migrations (0052).

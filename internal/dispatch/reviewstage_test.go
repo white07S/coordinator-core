@@ -598,6 +598,31 @@ func TestDecisionDuringAFixRound(t *testing.T) {
 	}
 }
 
+// The owner's /drop of the last open finding while its fix round waits: the claim says why no
+// round starts.
+func TestDropBeforeARound(t *testing.T) {
+	w, claim := reviewWorld(t)
+	var rid string
+	w.one(`insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, verdict)
+		values ($1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 'posted', 'changes') returning id::text`, []any{&rid}, w.repo, claim, sha("1"))
+	w.exec(`insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, fingerprint, state)
+		values ($1, 31, 1, $2::uuid, 1, 'blocking', 'b.go', 'x', 'rule', 'r', 'fp', 'open')`, w.repo, rid)
+	w.exec(`insert into review_loops (repo, pull, rounds, requested_at) values ($1, 31, 1, now())`, w.repo)
+	w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
+	if err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := reviews.Owner(ctx, tx, w.repo, 31, "drop", "F1", "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var skipped string
+	var requested bool
+	w.one(`select coalesce(fix_skipped, ''), changes_requested from claims where id = $1::uuid`, []any{&skipped, &requested}, claim)
+	if skipped != "findings" || requested {
+		t.Fatalf("skipped %q, requested %v", skipped, requested)
+	}
+}
+
 // The owner's /drop of the last open finding withdraws the review's request while a fix round or
 // a conflict round runs. The round is left to end, and no further one starts. A request the owner
 // makes after that is theirs: a round that ends without a push does not take it.

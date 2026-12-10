@@ -131,6 +131,8 @@ type Claim struct {
 	Handoff        *string    `json:"handoff"`          // a commit waiting for a maintainer's push, until its pull request is open
 	// Why changes are still requested after a fix round ended: unstarted, unpushed or unanswered.
 	Waiting *string `json:"waiting"`
+	// Why an owed fix round did not start, its cause gone: conflict, findings or checks.
+	Skipped *string `json:"skipped"`
 	// What else, other than a place, keeps the fix round for requested changes from starting.
 	Held *string `json:"held"`
 }
@@ -353,7 +355,8 @@ func readClaims(ctx context.Context, tx pgx.Tx, _ Inputs, snap *Snapshot) error 
 		       case when c.fix_base_sha is not null then coalesce(c.fix_reason, 'changes') end,
 		       case when c.pull_number is null then c.handoff_sha end,
 		       case when c.changes_requested and c.fix_base_sha is null and c.fix_abandoned_at is not null
-		            and not c.fix_owed then c.fix_waiting end
+		            and not c.fix_owed then c.fix_waiting end,
+		       case when not c.changes_requested and c.fix_base_sha is null then c.fix_skipped end
 		  from claims c left join issues i on i.repo = c.repo and i.number = c.issue
 		 where c.closed_at is null order by c.opened_at`)
 	if err != nil {
@@ -362,7 +365,7 @@ func readClaims(ctx context.Context, tx pgx.Tx, _ Inputs, snap *Snapshot) error 
 	snap.Claims, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Claim, error) {
 		var c Claim
 		return c, r.Scan(&c.Repo, &c.Issue, &c.Title, &c.Agent, &c.State, &c.Fence, &c.OpenedAt, &c.LastActivityAt,
-			&c.LeaseUntil, &c.SessionID, &c.Tokens, &c.Pull, &c.ConflictSince, &c.ChecksRedSince, &c.Fixing, &c.Handoff, &c.Waiting)
+			&c.LeaseUntil, &c.SessionID, &c.Tokens, &c.Pull, &c.ConflictSince, &c.ChecksRedSince, &c.Fixing, &c.Handoff, &c.Waiting, &c.Skipped)
 	})
 	return err
 }

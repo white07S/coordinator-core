@@ -174,11 +174,45 @@ func Reconcile(ctx context.Context, tx pgx.Tx, repo string, pull int, resume boo
 		if fixing {
 			return nil // the round may still push: the review of the head marks it clean
 		}
+		if resume && requested { // a decision settled the last finding before a round took the request up
+			if err := recordSkippedRound(ctx, tx, repo, pull); err != nil {
+				return err
+			}
+		}
 		return outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: pull, Payload: outbox.Label{Name: Label, Present: true}})
 	case resume && owed > 0 && unclear == 0 && pending == 0 && !fixing: // nothing waits for the owner
 		return requestChanges(ctx, tx, repo, issue, pull, requested, "")
 	}
 	return nil
+}
+
+// SkipSettled is asked as a fix round is about to start: when the request is the review stage's
+// own and no blocking finding of the pull request is open (or waits for the owner), there is
+// nothing to fix. It takes the request back, so that the head can be reviewed as it is, records
+// why on the claim and reports true. A request the owner made is left alone. The caller holds the
+// claim's lock.
+func SkipSettled(ctx context.Context, tx pgx.Tx, repo string, pull int) (bool, error) {
+	var settled bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from review_loops where repo = $1 and pull = $2 and requested_at is not null)
+		and exists (select 1 from review_findings where repo = $1 and pull = $2 and severity = 'blocking')
+		and not exists (select 1 from review_findings where repo = $1 and pull = $2 and severity = 'blocking'
+		      and state in ('open', 'spec_unclear'))`, repo, pull).Scan(&settled); err != nil || !settled {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `update review_loops set review_current = true where repo = $1 and pull = $2`, repo, pull); err != nil {
+		return false, err
+	}
+	if err := dropSpentRequest(ctx, tx, repo, pull, false); err != nil {
+		return false, err
+	}
+	return true, recordSkippedRound(ctx, tx, repo, pull)
+}
+
+// recordSkippedRound notes on the claim that a round for findings was not needed after all.
+func recordSkippedRound(ctx context.Context, tx pgx.Tx, repo string, pull int) error {
+	_, err := tx.Exec(ctx, `update claims set fix_skipped = 'findings'
+		 where repo = $1 and pull_number = $2 and closed_at is null and state = 'review'`, repo, pull)
+	return err
 }
 
 // dropSpentRequest takes back a changes request that no fix round will answer: the review

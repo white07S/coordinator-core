@@ -83,7 +83,11 @@ func (d *Dispatcher) checkConflicts(ctx context.Context) error {
 			state = github.MergeUnknown
 		}
 		errs = append(errs, d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			// A conflict gone before a round took it up (not one a round dealt with, whose push
+			// cleared conflict_seen_at) is a round skipped.
 			_, err := tx.Exec(ctx, `update claims set conflict_checked_at = now(),
+				fix_skipped = case when $2 = 'clean' and conflict_seen_at is not null
+				                    and conflict_at > coalesce(conflict_round_ended_at, '-infinity') then 'conflict' else fix_skipped end,
 				conflict_at = case $2 when 'conflict' then coalesce(conflict_at, now()) when 'clean' then null
 				                      when 'closed' then null else conflict_at end,
 				conflict_seen_at = case $2 when 'conflict' then now() when 'clean' then null when 'closed' then null

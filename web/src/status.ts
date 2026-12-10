@@ -85,6 +85,7 @@ export type Claim = {
   fixing: "changes" | "conflict" | "checks" | null;
   handoff: string | null;
   waiting: "unstarted" | "unpushed" | "unanswered" | null;
+  skipped: "conflict" | "findings" | "checks" | null;
   held: string | null;
 };
 

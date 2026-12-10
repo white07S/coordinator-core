@@ -155,8 +155,9 @@ func (d *Dispatcher) resume(ctx context.Context, provider string, w Worker, c ca
 		}
 		if state != github.ChecksFailure {
 			return false, d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, `update claims set checks_red_at = null, checks_red_head = null, checks_checked_at = now()
-					 where id = $1::uuid and closed_at is null`, c.claim)
+				_, err := tx.Exec(ctx, `update claims set checks_red_at = null, checks_red_head = null, checks_checked_at = now(),
+					fix_skipped = case when $2 then 'checks' else fix_skipped end
+					 where id = $1::uuid and closed_at is null`, c.claim, state == github.ChecksSuccess)
 				return err
 			})
 		}
@@ -172,6 +173,24 @@ func (d *Dispatcher) resume(ctx context.Context, provider string, w Worker, c ca
 		failures = &s
 	}
 	query := map[string]string{"changes": resumable, "conflict": conflicted, "checks": checksRed, "merge": mergePending}[c.reason]
+	if c.reason == "conflict" {
+		// The evidence may be old here too: a push since (a maintainer's merge of the base) leaves
+		// it standing while GitHub has not computed the answer yet.
+		state, err := d.GitHub.PullMergeState(ctx, github.Repo(c.repo), c.pull)
+		if err != nil {
+			return false, err
+		}
+		switch state {
+		case github.MergeUnknown, github.MergeClosed:
+			return false, nil // wait for GitHub's answer; a closed pull request ends the claim (prflow)
+		case github.MergeClean:
+			return false, d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `update claims set conflict_at = null, conflict_seen_at = null, conflict_checked_at = now(),
+					fix_skipped = 'conflict' where id = $1::uuid and closed_at is null and fix_base_sha is null`, c.claim)
+				return err
+			})
+		}
+	}
 	started := false
 	err = d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// Still a candidate, under the claim's lock (the claim, then the session).
@@ -183,6 +202,11 @@ func (d *Dispatcher) resume(ctx context.Context, provider string, w Worker, c ca
 			return nil
 		} else if err != nil {
 			return err
+		}
+		if c.reason == "changes" {
+			if skip, err := reviews.SkipSettled(ctx, tx, c.repo, c.pull); err != nil || skip {
+				return err
+			}
 		}
 		if c.reason == "merge" {
 			var same bool
@@ -228,7 +252,7 @@ func (d *Dispatcher) resume(ctx context.Context, provider string, w Worker, c ca
 			fix_owed = fix_owed and $4 <> 'changes',
 			checks_rounds = checks_rounds + case when $4 = 'checks' then 1 else 0 end,
 			checks_failures = case when $4 = 'checks' then $5::jsonb else checks_failures end,
-			fix_tokens_from = coalesce(tokens, 0), last_activity_at = now()
+			fix_tokens_from = coalesce(tokens, 0), fix_skipped = null, last_activity_at = now()
 			 where id = $1::uuid`, c.claim, sid, head.SHA, c.reason, failures); err != nil {
 			return err
 		}

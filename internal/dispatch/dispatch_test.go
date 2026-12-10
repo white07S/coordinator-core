@@ -1844,3 +1844,80 @@ func TestDeployHoldWaitsForASyncUnderWay(t *testing.T) {
 		t.Fatalf("after the hold: %d taken, %d at the runner, %v", taken, starts, err)
 	}
 }
+
+// A round owed while the switch was off does not start once its cause is gone: the claim stays in
+// review with no session, and says why.
+func TestHeldRoundWithoutCauseIsSkipped(t *testing.T) {
+	for _, c := range []struct {
+		skipped string
+		cause   func(w *world, claim string) // owes a round
+		remove  func(w *world, claim string) // before the switch is back on
+	}{
+		{"conflict", func(w *world, claim string) {
+			w.pulls.merge = github.MergeConflict
+		}, func(w *world, claim string) {
+			w.pulls.merge = github.MergeClean // the base merged by hand, not yet asked again
+		}},
+		{"checks", func(w *world, claim string) {
+			w.pulls.checks = github.ChecksFailure
+		}, func(w *world, claim string) {
+			w.pulls.checks = github.ChecksSuccess
+		}},
+		{"findings", func(w *world, claim string) {
+			var rid string
+			w.one(`insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, verdict)
+				values ($1, 31, 30, $2::uuid, 'aaa', 'main', 'claude', 'codex', 'posted', 'changes') returning id::text`, []any{&rid}, w.repo, claim)
+			w.exec(`insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, fingerprint, state)
+				values ($1, 31, 1, $2::uuid, 1, 'blocking', 'b.go', 'x', 'rule', 'r', 'fp', 'open')`, w.repo, rid)
+			w.exec(`insert into review_loops (repo, pull, rounds, requested_at) values ($1, 31, 1, now())`, w.repo)
+			w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
+		}, func(w *world, claim string) {
+			// Dropped where the request is not taken back at once (a stopped loop).
+			w.exec(`update review_findings set state = 'dropped' where repo = $1`, w.repo)
+		}},
+	} {
+		for _, asked := range []bool{false, true} { // whether the cause is read again before the switch is back on
+			t.Run(fmt.Sprintf("%s asked=%v", c.skipped, asked), func(t *testing.T) {
+				w := newWorld(t)
+				w.pulls.pr.State = "open"
+				w.issue(30, "S", "")
+				sid, a := w.started()
+				cid, _, _ := w.claimOf(sid)
+				w.exec(`update claims set state = 'review', lease_until = null, pull_number = 31 where id = $1::uuid`, cid)
+				w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: sid, Alive: false}}})
+				w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+				w.pulls.heads[a.Payload.Branch] = "aaa"
+				w.d.Enabled = false
+				c.cause(w, cid)
+				w.round() // seen, nothing starts
+				c.remove(w, cid)
+				if asked {
+					w.exec(`update claims set conflict_checked_at = null, checks_checked_at = null where id = $1::uuid`, cid)
+					w.round()
+				} else if c.skipped == "conflict" {
+					// Right after a push GitHub has not computed the answer: the round waits for it.
+					w.pulls.merge = github.MergeUnknown
+					w.d.Enabled = true
+					w.round()
+					if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 0 {
+						t.Fatalf("unknown: starts %+v", starts)
+					}
+					w.pulls.merge = github.MergeClean
+				}
+				w.d.Enabled = true
+				w.round()
+				if starts := w.actions(w.sync(SyncRequest{}), "start"); len(starts) != 0 {
+					t.Fatalf("starts %+v", starts)
+				}
+				var state, skipped string
+				var requested bool
+				var base *string
+				w.one(`select state, coalesce(fix_skipped, ''), changes_requested, fix_base_sha from claims where id = $1::uuid`,
+					[]any{&state, &skipped, &requested, &base}, cid)
+				if state != "review" || skipped != c.skipped || requested || base != nil {
+					t.Fatalf("state %s, skipped %q, requested %v, base %v", state, skipped, requested, base)
+				}
+			})
+		}
+	}
+}

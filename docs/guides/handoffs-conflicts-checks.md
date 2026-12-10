@@ -25,6 +25,22 @@ A round is an ordinary worker session: it needs a free place in its repository
 budget, like any other work. The mechanism, with its tests, is in
 [DESIGN.md §9](../DESIGN.md#9-the-dispatcher).
 
+## A round whose cause is gone
+
+A round can be owed for a while: the dispatcher is off, there is no budget or no free place. By
+then its cause may be gone, because someone merged the base or fixed the branch by hand, or you
+dropped the finding. So each round checks its cause again, and none starts when:
+
+| Round | Not started when |
+|---|---|
+| conflict | the pull request no longer conflicts with its base (while GitHub has not computed that yet, the round waits) |
+| changes requested by the review stage | no blocking finding is open or waits for you. The coordinator removes its `changes-requested`. A `changes-requested` you put on yourself is not affected |
+| failed checks | the checks on the branch's head are green |
+
+The claim stays in review, with no session. The status page shows `Review #<pull>`, and hovering
+over it says why the round was not started (`skipped` in `/api/status`: `conflict`, `findings` or
+`checks`). This is cleared when a round next starts.
+
 ## The workflow-file hand-off
 
 The workers' GitHub token has no `workflow` scope, so GitHub refuses a push that changes a file
@@ -166,7 +182,8 @@ the dispatcher asks GitHub at most every 5 minutes. A `mergeable_state` of `dirt
 `unknown` (GitHub computes it lazily) waits for the next check. The coordinator records when the
 conflict was first seen.
 
-**The round.** The same agent, its worktree and branch, with a prompt to read the pull request's
+**The round.** Just before it starts, the dispatcher asks GitHub again whether the pull request
+conflicts ([a round whose cause is gone](#a-round-whose-cause-is-gone)). The same agent, its worktree and branch, with a prompt to read the pull request's
 base branch (never assuming `main`), merge it in, resolve each conflict keeping both sides'
 intent, build and test, and push. It never rebases or force-pushes. A conflict round starts only:
 
@@ -254,7 +271,7 @@ A claim's chip, in this order of precedence (the first that applies is shown):
 | `Fixing checks #<pull>` | a checks round runs |
 | `Conflict #<pull>` | the pull request conflicts with its base; no round runs |
 | `Checks red #<pull>` | the checks failed on the head; no round runs |
-| `Review #<pull>` | in review, nothing of the above |
+| `Review #<pull>` | in review, nothing of the above. Hovering says so when a round was not started because its cause was gone |
 
 Hovering over `Conflict` or `Checks red` shows since when. The page is read-only; see
 [DESIGN.md, Status page](../DESIGN.md#status-page).

@@ -73,6 +73,14 @@ function ClaimChip({ c, at }: { c: Claim; at: string }) {
         {`Checks red${pr}`}
       </Chip>
     );
+  if (c.skipped) {
+    const why = {
+      conflict: "the pull request no longer conflicts with its base",
+      findings: "no blocking finding is open",
+      checks: "the checks are green",
+    }[c.skipped];
+    return <Chip state="ready" title={`A fix round was not started: ${why}`}>{`Review${pr}`}</Chip>;
+  }
   return <Chip state="ready">{`Review${pr}`}</Chip>;
 }
 

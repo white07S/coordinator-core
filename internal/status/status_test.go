@@ -352,6 +352,23 @@ func TestWaitingAfterAFixRound(t *testing.T) {
 	}
 }
 
+// A claim in review says why an owed fix round was not started, unless changes are requested.
+func TestSkippedFixRound(t *testing.T) {
+	s := world(t)
+	exec(t, s, `update claims set state = 'review', lease_until = null, pull_number = 9, fix_skipped = 'conflict'
+		where repo = 't/status' and closed_at is null`)
+	for _, requested := range []bool{false, true} {
+		exec(t, s, `update claims set changes_requested = $1 where repo = 't/status' and closed_at is null`, requested)
+		snap, err := Read(context.Background(), s, inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(snap.Claims) != 1 || (snap.Claims[0].Skipped != nil) == requested {
+			t.Fatalf("requested %v: claims %+v", requested, snap.Claims)
+		}
+	}
+}
+
 // The deploy hold shows with who set it and why, and nothing starts while it is on; going live
 // lifts it.
 func TestDeployHoldShownAndLifted(t *testing.T) {
