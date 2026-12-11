@@ -159,7 +159,9 @@ func testSccacheOutlivesTheClaim(t *testing.T, command string) {
 		t.Fatal("the closed claim's server still ran")
 	}
 	compile(two.Worktree, envTwo)
-	compile(t.TempDir(), nil) // a build outside every session, through the shared server
+	// A build outside every session, through the shared server, which it starts: with a short
+	// TMPDIR too, whatever the test's own is.
+	compile(t.TempDir(), map[string]string{"TMPDIR": trees})
 }
 
 // A reviewer's commands get a server of their worktree's own too.
