@@ -70,7 +70,8 @@ func workerSpec(t *testing.T) Spec {
 func testWorktree(t *testing.T, name string) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), name)
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	// With the private folder the runner makes before a worker starts.
+	if err := os.MkdirAll(filepath.Join(dir, workerDir), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -291,6 +292,9 @@ func startLongPrompt(t *testing.T, lines int) {
 	t.Cleanup(func() { _, _ = c.tmux(context.Background(), "kill-server") })
 	long := workerSpec(t)
 	long.Worktree = dir
+	if err := os.Mkdir(filepath.Join(dir, workerDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	long.Payload.Prompt = strings.Repeat("- `x` $(id) 'q' \"d\" é\n", lines) + "end"
 	if len(long.Payload.Prompt) < 48<<10 {
 		t.Fatalf("only %d bytes", len(long.Payload.Prompt))

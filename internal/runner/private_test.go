@@ -67,15 +67,48 @@ func TestWorkerPrivateFolder(t *testing.T) {
 // A link where the folder goes (a branch may carry one) is not followed.
 func TestWorkerPrivateFolderLink(t *testing.T) {
 	s := workerSpec(t)
-	outside := t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(s.Worktree, workerDir)); err != nil {
+	priv := filepath.Join(s.Worktree, workerDir)
+	for _, name := range []string{"", "tmp", "go-build", "cargo-target", claudeDir} {
+		path, outside := filepath.Join(priv, name), t.TempDir()
+		if err := os.RemoveAll(priv); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, path); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := claude(t, &fakeRun{}).Start(context.Background(), s); err == nil {
+			t.Errorf("%q: started with a link", name)
+		}
+		if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+			t.Errorf("%q: made something through the link", name)
+		}
+	}
+}
+
+// Claude Code's folder from an earlier session is closed again for a session of either provider.
+func TestWorkerPrivateFolderClosedAgain(t *testing.T) {
+	s := codexWorkerSpec(t)
+	var dirs []string
+	for _, name := range []string{"tmp", "go-build", "cargo-target", claudeDir} {
+		dir := filepath.Join(s.Worktree, workerDir, name)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dirs = append(dirs, dir)
+	}
+	if _, _, err := sessionEnv("token", s); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := claude(t, &fakeRun{}).Start(context.Background(), s); err == nil {
-		t.Fatal("started with a link for its private folder")
-	}
-	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
-		t.Fatal("made something through the link")
+	for _, dir := range dirs {
+		if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+			t.Errorf("%s: %v %v", dir, info, err)
+		}
 	}
 }
 
@@ -96,6 +129,11 @@ func TestWorkerPrivateFolderRemoved(t *testing.T) {
 	git("commit", "-q", "--allow-empty", "-m", "start")
 	wt := filepath.Join(trees, "coordinator-84")
 	git("worktree", "add", "-q", "-b", "84-x", wt)
+	r := &Runner{Worktrees: trees, Checkouts: map[string]string{"acme/coordinator": checkout}, Git: Exec, StateDir: t.TempDir()}
+	p := dispatch.Payload{Repo: "acme/coordinator", Worktree: "coordinator-84", Branch: "84-x", ClaimID: "c1"}
+	if err := r.makeWorkerDir(wt, p); err != nil {
+		t.Fatal(err)
+	}
 	env, _, err := sessionEnv("token", Spec{Worktree: wt})
 	if err != nil {
 		t.Fatal(err)
@@ -114,13 +152,46 @@ func TestWorkerPrivateFolderRemoved(t *testing.T) {
 	if out := git("-C", wt, "status", "--porcelain", "--untracked-files=all"); out != "" {
 		t.Fatalf("the private folder shows as changes:\n%s", out)
 	}
-	r := &Runner{Worktrees: trees, Checkouts: map[string]string{"acme/coordinator": checkout}, Git: Exec}
-	p := dispatch.Payload{Repo: "acme/coordinator", Worktree: "coordinator-84", Branch: "84-x"}
 	if err := r.removeWorktree(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(wt); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the worktree is kept: %v", err)
+	}
+	if made, err := r.madeWorkerDir(p); err != nil || made != nil {
+		t.Fatalf("still recorded: %q %v", made, err)
+	}
+}
+
+// The runner starts a worker only where the private folder is new, or was made for the same claim.
+func TestWorkerPrivateFolderOwned(t *testing.T) {
+	r := &Runner{StateDir: t.TempDir()}
+	wt := t.TempDir()
+	priv := filepath.Join(wt, workerDir)
+	p := dispatch.Payload{Worktree: "coordinator-84", ClaimID: "c1"}
+	if err := os.Mkdir(priv, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.makeWorkerDir(wt, p); !errors.Is(err, errNotOurs) {
+		t.Fatalf("a folder the runner did not make: %v", err)
+	}
+	if err := os.Remove(priv); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // a first session, then a fix round
+		if err := r.makeWorkerDir(wt, p); err != nil || !isDir(priv) {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(priv, "cache"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.ClaimID = "c2"
+	if err := r.makeWorkerDir(wt, p); !errors.Is(err, errNotOurs) {
+		t.Fatalf("another claim's folder: %v", err)
+	}
+	if made, err := r.madeWorkerDir(p); err != nil || made != nil {
+		t.Fatalf("still recorded as made: %q %v", made, err)
 	}
 }
 
@@ -131,9 +202,6 @@ func TestWorkerPrivateFolderFound(t *testing.T) {
 	priv := filepath.Join(s.Worktree, workerDir)
 	outside := filepath.Join(t.TempDir(), "outside")
 	if err := os.WriteFile(outside, []byte("kept"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(priv, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(priv, 0o755); err != nil {
@@ -178,7 +246,7 @@ func TestWorkerPrivateFolderTracked(t *testing.T) {
 	git("add", "-f", ".")
 	git("commit", "-q", "-m", "start")
 	fake := &tool{alive: map[string]bool{}}
-	r := &Runner{Worktrees: filepath.Dir(wt), Checkouts: map[string]string{"acme/coordinator": wt}, Git: Exec,
+	r := &Runner{StateDir: t.TempDir(), Worktrees: filepath.Dir(wt), Checkouts: map[string]string{"acme/coordinator": wt}, Git: Exec,
 		Tools: map[string]Tool{"claude": fake}}
 	rep := r.do(context.Background(), dispatch.Action{Kind: "start", Payload: dispatch.Payload{Provider: "claude",
 		Repo: "acme/coordinator", Worktree: filepath.Base(wt), Branch: "84-x"}})

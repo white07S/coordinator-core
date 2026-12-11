@@ -299,6 +299,9 @@ func TestPushHooks(t *testing.T) {
 		}
 	}
 	p.git("config", "core.hooksPath", ".githooks")
+	if err := os.Mkdir(filepath.Join(p.dir, workerDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	env, _, err := sessionEnv("token", Spec{Hooks: hooks, Worktree: p.dir, Payload: dispatch.Payload{}})
 	if err != nil {
 		t.Fatal(err)

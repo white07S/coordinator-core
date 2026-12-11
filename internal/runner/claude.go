@@ -245,10 +245,13 @@ func reviewFlags(dirs []string) []string {
 	return flags
 }
 
+// claudeDir is the folder of Claude Code's temporary files in a session's private folder.
+const claudeDir = "claude"
+
 // claudeTmpDir keeps Claude Code's own temporary files (its scratchpad), which would go to the
 // system's, in the session's private folder priv.
 func claudeTmpDir(priv string, env map[string]string) error {
-	env["CLAUDE_CODE_TMPDIR"] = filepath.Join(priv, "claude")
+	env["CLAUDE_CODE_TMPDIR"] = filepath.Join(priv, claudeDir)
 	return ownDir(env["CLAUDE_CODE_TMPDIR"])
 }
 
@@ -433,13 +436,17 @@ func outputDirs(priv string, env map[string]string) error {
 	return nil
 }
 
-// ownDir makes the folder path, or finds the one made before. A link or a file there (a branch
-// may carry one) is refused.
+// ownDir makes the folder path, or closes the one made before to other users (closeDir).
 func ownDir(path string) error {
 	err := os.Mkdir(path, 0o700)
 	if !errors.Is(err, fs.ErrExist) {
 		return err
 	}
+	return closeDir(path)
+}
+
+// closeDir closes the folder path to other users. A link or a file there is refused.
+func closeDir(path string) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -447,12 +454,8 @@ func ownDir(path string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("%s is not a folder", path)
 	}
-	return nil
+	return os.Chmod(path, 0o700)
 }
-
-// workerDir is the private folder of a worker's worktree. Its name is fixed, so that a later
-// session of the claim (a fix round) finds the build cache of the one before.
-const workerDir = ".coordinator-worker"
 
 // WorkerEnv is a worker's environment for GitHub: the worker's token, used by gh and, through
 // gh's credential helper, by git over HTTPS. The checkouts' remotes are SSH (the owner's key,
@@ -474,15 +477,16 @@ func WorkerEnv(githubToken string) map[string]string {
 
 // sessionEnv is a worker session's environment, whatever its provider: WorkerEnv, the public
 // identity, the hooks that check its pushes, and temporary files and build output in the private
-// folder of its worktree, priv, which it makes, or finds and closes to other users. git ignores
-// that folder whole, so nothing in it is committed. The caller has seen that the repository has no
-// files there.
+// folder of its worktree, priv. The runner has made that folder for the claim (makeWorkerDir):
+// here it and what an earlier session left in it are closed to other users. git ignores it whole,
+// so nothing in it is committed.
 func sessionEnv(githubToken string, s Spec) (env map[string]string, priv string, err error) {
 	priv = filepath.Join(s.Worktree, workerDir)
-	if err := ownDir(priv); err != nil {
+	if err := closeDir(priv); err != nil {
 		return nil, "", err
 	}
-	if err := os.Chmod(priv, 0o700); err != nil {
+	// Claude Code's folder too, whichever provider this session is: an earlier one may have left it.
+	if err := closeDir(filepath.Join(priv, claudeDir)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, "", err
 	}
 	if err := writeNew(filepath.Join(priv, ".gitignore"), "*\n"); err != nil {

@@ -88,8 +88,12 @@ claim (a fix round) find their build cache in it, and it is removed with the wor
 claim closes. What a session writes elsewhere of its own accord is not covered. A worktree takes
 as much disk as its build output, and each starts with an empty cache: size the disk under the
 runner's worktrees folder for that. Dependencies (Go's module cache, Cargo's home) stay shared.
-The folder's name is reserved: no worker starts in a repository that has files under
-`.coordinator-worker`.
+The folder is the runner's own or the session does not start. The runner records in its state
+folder which claim it made it for: a later session of that claim uses it again, and its folders are
+closed to other users again (a link in place of one is refused). Anything else at that path is
+refused and left alone, as is a repository that has files under `.coordinator-worker`. If the
+runner's state folder was lost, remove the folder from the worktree by hand before the claim's next
+session.
 
 ## The build agent
 
