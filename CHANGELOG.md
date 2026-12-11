@@ -5,6 +5,12 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- runner: a build through the shared sccache server no longer fails after a claim closes because a
+  session had started the server and it kept the session's removed temporary folder. A runner that
+  finds `sccache` keeps the server running with a temporary folder in its state folder and no idle
+  timeout, and replaces any other server at the same address
+  ([the shared sccache server](docs/guides/operations.md#the-shared-sccache-server)).
+
 ## v0.2.13
 
 Upgrading: apply the database migrations (0053).

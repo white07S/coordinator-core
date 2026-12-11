@@ -95,6 +95,36 @@ refused and left alone, as is a repository that has files under `.coordinator-wo
 runner's state folder was lost, remove the folder from the worktree by hand before the claim's next
 session.
 
+### The shared sccache server
+
+An sccache server keeps the `TMPDIR` of whoever started it, and stops when idle to be started
+again by the next compile. Started from a session it would keep that session's folder, and every
+build through it would fail once the claim closes. So when the runner finds `sccache` (in its
+`PATH`, or where a session's `PATH` would), it keeps the server running itself: its `TMPDIR` is
+`sccache-tmp` in the runner's state folder and it does not stop when idle
+(`SCCACHE_IDLE_TIMEOUT=0`). Before a worker or reviewer session starts, and before the folders of
+a closed claim are removed, any other server at the same address is stopped (compiles under way
+finish) and the runner's is started; if that fails, the action is tried again. The server gets the
+runner's environment: set `SCCACHE_DIR`, `SCCACHE_SERVER_PORT` and the like in the runner's
+service, to the values your shells and sessions use, or in sccache's configuration file. sccache
+needs the path of its `TMPDIR` to be short (it makes a socket there), so keep `state_dir` short.
+Between two of the runner's checks, a server stopped by hand or lost in a crash is started again by
+whatever compiles next; the next check replaces it.
+
+To see the server's temporary folder (one line for each server of your user):
+
+```sh
+for p in $(pgrep -x sccache); do tr '\0' '\n' </proc/$p/environ | grep -qx SCCACHE_START_SERVER=1 &&
+  tr '\0' '\n' </proc/$p/environ | grep '^TMPDIR='; done
+```
+
+To restart it, run `sccache --stop-server`: the runner starts its own again before the next session
+or cleanup. To have it back at once, start it with the same settings:
+
+```sh
+TMPDIR=<state_dir>/sccache-tmp SCCACHE_IDLE_TIMEOUT=0 sccache --start-server
+```
+
 ## The build agent
 
 `coordinator build-agent` is the build host's side of the optional build host
