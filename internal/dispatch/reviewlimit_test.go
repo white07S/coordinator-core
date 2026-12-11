@@ -53,7 +53,19 @@ func (w *world) reviewsOf(head string) (n int) {
 // A loop that used all its rounds does not wait silently for a new head: it stops for the owner,
 // once, with the reason, and /review grants one more round.
 func TestNewHeadAtTheRoundLimitStopsTheLoop(t *testing.T) {
-	w, _, branch := reviewed(t, 3, "fixed")
+	for name, earlier := range map[string]bool{"new": false, "reviewed in an earlier round": true} {
+		t.Run(name, func(t *testing.T) { newHeadAtTheLimit(t, earlier) })
+	}
+}
+
+func newHeadAtTheLimit(t *testing.T, earlier bool) {
+	w, claim, branch := reviewed(t, 3, "fixed")
+	was := 0
+	if earlier {
+		was = 1
+		w.exec(`insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, round, state, verdict)
+			values ($1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 2, 'posted', 'changes')`, w.repo, claim, sha("2"))
+	}
 	w.push(branch, sha("2"))
 	for range 2 {
 		w.d.reviewChecked = nil
@@ -65,7 +77,7 @@ func TestNewHeadAtTheRoundLimitStopsTheLoop(t *testing.T) {
 	w.one(`select count(*) from outbox where payload->>'repo' = $1 and payload->'args'->>'name' = $2
 		and (payload->'args'->>'present')::boolean`, []any{&labels}, w.repo, reviews.StuckLabel)
 	w.one(`select count(*) from outbox where payload->>'repo' = $1 and idem_key like 'review-limit:%'`, []any{&comments}, w.repo)
-	if !strings.Contains(why, "3 rounds") || labels != 1 || comments != 1 || w.reviewsOf(sha("2")) != 0 {
+	if !strings.Contains(why, "3 rounds") || labels != 1 || comments != 1 || w.reviewsOf(sha("2")) != was {
 		t.Fatalf("stuck %q, %d labels, %d comments, %d reviews", why, labels, comments, w.reviewsOf(sha("2")))
 	}
 	if reply := w.ownerReview(); !strings.Contains(reply, "one more round") {
@@ -73,7 +85,7 @@ func TestNewHeadAtTheRoundLimitStopsTheLoop(t *testing.T) {
 	}
 	w.d.reviewChecked = nil
 	w.round()
-	if w.reviewsOf(sha("2")) != 1 {
+	if _, ok := w.reviewStart(); !ok || w.reviewsOf(sha("2")) != 1+was {
 		t.Fatal("no round granted")
 	}
 }

@@ -74,8 +74,9 @@ reviews or increasing the limit. Additional topic commits and rebases use ordina
 rounds. Findings from a merge-only review follow the usual fix and round-limit rules.
 
 At the round limit, a head with more than such a merge on the last reviewed one gets no review by
-itself, so it cannot pass the gate. The loop stops for you instead: `review:stuck`, one comment
-with the reason, and `review:clean` comes off. `/review` then grants one full round.
+itself, so it cannot pass the gate; the same goes for a head reset to one an earlier round
+reviewed. The loop stops for you instead: `review:stuck`, one comment with the reason, and
+`review:clean` comes off. `/review` then grants one full round.
 
 ## What the reviewer sees, and what it does not
 

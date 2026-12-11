@@ -161,27 +161,28 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 		if pr.State != "open" || !worker || pr.Head.SHA == "" || (pr.Head.SHA == c.lastHead && !unchanged) {
 			continue // not a worker's, no longer open, or its head was reviewed
 		}
-		var known, clean bool
+		var known, pending, clean bool
 		if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
 			clean, err = reviews.CleanHead(ctx, tx, c.repo, c.pull, c.lastHead, pr.Base.Ref)
 			if err != nil {
 				return err
 			}
-			return tx.QueryRow(ctx, `select exists (select 1 from reviews where kind = 'review' and repo = $1 and pull = $2 and head_sha = $3
-				and state <> 'superseded')`,
-				c.repo, c.pull, pr.Head.SHA).Scan(&known)
+			return tx.QueryRow(ctx, `select count(*) > 0, coalesce(bool_or(state in ('waiting', 'running')), false)
+				from reviews where kind = 'review' and repo = $1 and pull = $2 and head_sha = $3 and state <> 'superseded'`,
+				c.repo, c.pull, pr.Head.SHA).Scan(&known, &pending)
 		}); err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		// After the owner's /review a head with an earlier review (a failed one) is reviewed too.
 		again := unchanged || (c.current && known)
-		if known && !again {
+		// At the round limit an earlier round's head, back again, is a changed head too.
+		if known && !again && (pending || c.rounds < c.maxRounds) {
 			continue
 		}
 		mergeOnly := false
-		if clean && !again {
+		if clean && !known {
 			mergeOnly, err = reviews.BaseMerge(ctx, d.GitHub, github.Repo(c.repo), c.lastHead, pr.Head.SHA, pr.Base.Ref)
 			if err != nil {
 				errs = append(errs, err)
