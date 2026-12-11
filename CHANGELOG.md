@@ -5,6 +5,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.2.13
+
 Upgrading: apply the database migrations (0053).
 
 - runner: a worker session's temporary files, Go build cache and cargo target folder are in the
