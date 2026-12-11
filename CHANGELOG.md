@@ -5,6 +5,16 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- review stage: `/review` is always answered, also on a loop at its round limit; one with open
+  findings that never said it stopped gets one more round.
+- review stage: a loop at its round limit whose head changed since the last review now stops for
+  the owner (`review:stuck`, with the reason) instead of waiting silently.
+- dispatcher: a `changes-requested` you put on comes off once its fix round pushed, also with a
+  review finding unanswered. After a round that pushed nothing, a newer head is still reviewed.
+- reviewers: arbitration, verification and review prompts say to keep temporary files and build
+  output where the session's environment puts them, and the runner removes that private folder
+  even when a test left it read-only.
+
 ## v0.2.14
 
 - runner: a build through the shared sccache server no longer fails after a claim closes because a

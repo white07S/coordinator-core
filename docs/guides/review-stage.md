@@ -35,7 +35,8 @@ The dispatcher looks at each worker pull request at most every 2 minutes. A roun
 - its head is new, or another review of the current head is due after every blocking finding
   was settled without a push or the owner's `/review` resumed a stopped loop;
 - its checks are green on that head;
-- nothing else is under way: no `changes-requested` on the issue, no fix round running, no
+- nothing else is under way: no `changes-requested` on the issue (but one whose fix round ended
+  with no new head does not hold back the review of a newer head), no fix round running, no
   dispute or question for the owner pending, the loop not stopped, and fewer than 3 rounds used
   (except for a merge-only review after a clean verdict).
 
@@ -73,8 +74,8 @@ reviews or increasing the limit. Additional topic commits and rebases use ordina
 rounds. Findings from a merge-only review follow the usual fix and round-limit rules.
 
 At the round limit, a head with more than such a merge on the last reviewed one gets no review by
-itself, so it cannot pass the gate. `/review` then grants one full round, and a comment on the pull
-request says which kind of review was queued.
+itself, so it cannot pass the gate. The loop stops for you instead: `review:stuck`, one comment
+with the reason, and `review:clean` comes off. `/review` then grants one full round.
 
 ## What the reviewer sees, and what it does not
 
@@ -156,7 +157,8 @@ A finding that quotes one of these files' lines is a blocking finding with a RUL
 
 A reviewer's `TMPDIR`, `GOCACHE` and `CARGO_TARGET_DIR` (and a Claude reviewer's
 `CLAUDE_CODE_TMPDIR`) point into a private `.coordinator-review-*` folder in its worktree, which
-is removed with the worktree. A reviewer builds and tests with those variables as given and does
+is removed with the worktree (also what a test left read-only there). The same holds for
+arbitration and verification sessions, and their prompts tell them to keep to it. A reviewer builds and tests with those variables as given and does
 not set its own target, cache or temporary folder elsewhere (for example under `/tmp`): output
 there outlives the review and can fill the system's temporary folder when reviews run in parallel.
 
@@ -255,8 +257,9 @@ own `changes-requested` off; the dispatcher then queues the new review.
 Put `changes-requested` on the issue (not on the pull request; a GitHub "Request changes" review
 does not count). Once the worker's session is gone, the same worker is started again with your
 comments and reviews in its prompt; the label comes off when that session
-ends with a new head pushed and every open blocking finding answered. The review stage never
-removes a `changes-requested` you put on.
+ends with a new head pushed. A review finding it left unanswered is for the review of that head.
+A decision on the findings does not remove a `changes-requested` you put on, unless its
+fix round already ended without success.
 
 When every blocking finding is settled without a push (your `/drop` or `/uphold`, or an arbiter's
 decision), the review stage takes its own `changes-requested` off at once, also while a fix or
@@ -273,6 +276,11 @@ review has seen, the review stage takes its own `changes-requested` off and no f
 This also covers a `/spec` that reopened a finding which a `/drop` then settled, and a fix round
 that ended with nothing to push. On a head already reviewed the request stays, as no fix is there
 to verify. An `/uphold` of a finding after its `fixed` answer asks for a change again.
+
+A fix round for the review stage's request that ends with no new head leaves the request on. Once
+the branch has a head newer than the last reviewed one, the review stage takes the request off and
+that head is reviewed. With a `changes-requested` you put on, the newer head is reviewed and your
+label stays.
 
 If a review is still held back this way, comment `/review` on the pull request or its issue: it
 releases it.

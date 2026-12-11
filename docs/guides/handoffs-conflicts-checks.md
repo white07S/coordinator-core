@@ -25,6 +25,20 @@ A round is an ordinary worker session: it needs a free place in its repository
 budget, like any other work. The mechanism, with its tests, is in
 [DESIGN.md §9](../DESIGN.md#9-the-dispatcher).
 
+## How a round for requested changes ends
+
+It is judged when its session ends.
+
+| What happened | `changes-requested` | Then |
+|---|---|---|
+| a new head, your own label | removed | the head is reviewed; a finding left unanswered is that review's |
+| a new head, the review stage's request, every finding answered | removed | the head is reviewed |
+| a new head, the review stage's request, a finding unanswered | stays | no further round for the same label |
+| no new head | stays | no further round until the label is put on again; a head pushed later is reviewed ([review stage](review-stage.md#how-answered-findings-are-verified)) |
+
+A new request is not the same label: a review that asks for changes, or your decision on a
+finding, still starts a round.
+
 ## A round whose cause is gone
 
 A round can be owed for a while: the dispatcher is off, there is no budget or no free place. By

@@ -21,8 +21,8 @@ import (
 // the issue of a claim in review; once the claim's session is gone, the dispatcher starts the same
 // agent again in the same worktree (kept while the claim is in review), with the owner's review
 // in its prompt, and remembers the branch's head. The round is judged when that session ends: if
-// a commit made after it started is the head (the fix is pushed) and no blocking finding waits for
-// an answer, the coordinator removes the label. Otherwise (also when the session failed to start
+// a commit made after it started is the head (the fix is pushed) and, if the label is the review
+// stage's, no blocking finding waits for an answer, the coordinator removes the label. Otherwise (also when the session failed to start
 // or reached the ceiling) the round is abandoned: the label stays, the claim records why, and
 // another round starts only when the owner puts the label back after that.
 
@@ -287,7 +287,8 @@ const unanswered = `exists (select 1 from review_findings u where u.repo = claim
 // fixesPushed ends fix rounds. A conflict or checks round ends once its session has pushed: the
 // branch's head is a commit made after that session started. A changes round is judged only when
 // its session is gone, as until then a push can be undone and a dispute overruled; it succeeds,
-// and `changes-requested` is removed, with such a head and every blocking finding answered. A
+// and `changes-requested` is removed, with such a head and, for the review stage's request, every
+// blocking finding answered. A
 // round whose session is gone without success is abandoned (after the owner's /review its request
 // is dropped too, and the head is reviewed as it is). Runs with the dispatcher off too.
 func (d *Dispatcher) fixesPushed(ctx context.Context) error {
@@ -409,7 +410,7 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 // review stage's request is answered and `changes-requested` is removed. base is the head the
 // round began at; nil for a round already abandoned as unpushed (a maintainer pushed its
 // commit later). It reports false, changing nothing, when the claim moved on, no such round is
-// there, or a blocking finding still waits for an answer.
+// there, or the review stage's request is unmet: a blocking finding still waits for an answer.
 func answerFix(ctx context.Context, tx pgx.Tx, claim, repo string, base *string) (bool, error) {
 	var issue int
 	// A push may have resolved a conflict too: its evidence is cleared and GitHub asked again.
@@ -418,7 +419,10 @@ func answerFix(ctx context.Context, tx pgx.Tx, claim, repo string, base *string)
 		fix_tokens_from = null, fix_waiting = null, fix_owed = false, last_activity_at = now()
 		 where id = $1::uuid and fix_base_sha is not distinct from $2 and closed_at is null
 		   and ($2::text is not null or (changes_requested and fix_abandoned_at is not null))
-		   and not `+unanswered+` returning issue`,
+		   -- the owner's own request is met by the push; findings still unanswered are the next review's
+		   and (not `+unanswered+` or not exists (select 1 from review_loops l where l.repo = claims.repo
+		        and l.pull = claims.pull_number and l.requested_at is not null))
+		 returning issue`,
 		claim, base).Scan(&issue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -486,10 +490,10 @@ func (d *Dispatcher) handoffsPushed(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// releaseAnswered takes back the review stage's changes request where every open blocking
-// finding is answered fixed and the branch has a head no review has seen (see
-// reviews.ReleaseAnswered): a ruling asked again and another settled it, or a fix round ended
-// with nothing to push. Before any fix round is started; runs with the dispatcher off too.
+// releaseAnswered takes back the review stage's changes request where the branch has a head no
+// review has seen and either every open blocking finding is answered fixed (a ruling asked again
+// and another settled it, or a fix round ended with nothing to push) or a fix round ended
+// unpushed (see reviews.ReleaseAnswered). Before any fix round is started; runs with the dispatcher off too.
 func (d *Dispatcher) releaseAnswered(ctx context.Context) error {
 	type answered struct {
 		repo, branch, lastHead string
@@ -499,7 +503,7 @@ func (d *Dispatcher) releaseAnswered(ctx context.Context) error {
 	if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select c.repo, c.branch, coalesce(l.last_head, ''), c.pull_number
 			  from claims c join review_loops l on l.repo = c.repo and l.pull = c.pull_number
-			 where coalesce(c.branch, '') <> '' and `+reviews.AnsweredSQL+`
+			 where coalesce(c.branch, '') <> '' and ((`+reviews.AnsweredSQL+`) or (`+reviews.UnpushedSQL+`))
 			   and `+store.WriteAllowedSQL("c.repo", "c.issue"))
 		if err != nil {
 			return err

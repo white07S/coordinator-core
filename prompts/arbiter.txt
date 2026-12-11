@@ -25,6 +25,8 @@ DO NOT
 - Edit files, commit, push, comment on GitHub, or contact anyone; your only output is the
   submit_arbitration call.
 - Raise other findings or judge anything but this finding.
+- Build and test with TMPDIR, GOCACHE and CARGO_TARGET_DIR as your environment sets them: set
+  no target, cache or temporary folder of your own (/tmp is shared and fills up).
 
 OUTPUT: one submit_arbitration call with
 - verdict: "upheld", "dropped" or "spec_unclear"

@@ -408,12 +408,15 @@ func ReviewEnv() map[string]string {
 		"RUSTC_WRAPPER": "", "CARGO_BUILD_RUSTC_WRAPPER": "", "CARGO_NET_OFFLINE": "true"}
 }
 
+// reviewDirPrefix starts the name of a reviewer's private folder in its worktree.
+const reviewDirPrefix = ".coordinator-review-"
+
 // reviewerEnv is a reviewer's environment, whatever its provider: ReviewEnv, the toolchains, and
 // temporary files and build output in a folder of its own in the worktree (new, a name nobody
 // chose), so no review reads another's and all of it goes when the worktree is removed. It makes
 // that folder, priv, where a provider may add what is its own.
 func reviewerEnv(worktree, home string) (env map[string]string, priv string, err error) {
-	priv, err = os.MkdirTemp(worktree, ".coordinator-review-")
+	priv, err = os.MkdirTemp(worktree, reviewDirPrefix)
 	if err != nil {
 		return nil, "", err
 	}

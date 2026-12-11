@@ -685,16 +685,11 @@ func roundsOut(max int) string {
 func follow(ctx context.Context, tx pgx.Tx, r review, trips string, clean, stillOpen bool, writes ...outbox.Write) error {
 	switch {
 	case trips != "":
-		if _, err := tx.Exec(ctx, `update review_loops set stuck_at = now(), stuck_reason = $3 where repo = $1 and pull = $2`,
-			r.repo, r.pull, trips); err != nil {
-			return err
-		}
-		comment, err := StuckSummary(ctx, tx, r.repo, r.pull, trips)
+		stopped, err := stop(ctx, tx, r.repo, r.pull, trips, "review:"+r.id+":stuck")
 		if err != nil {
 			return err
 		}
-		writes = append(writes, outbox.Write{Repo: r.repo, Issue: r.pull, Payload: outbox.Label{Name: StuckLabel, Present: true}},
-			outbox.Write{Repo: r.repo, Issue: r.pull, Key: "review:" + r.id + ":stuck", Payload: outbox.Comment{Body: comment}})
+		writes = append(writes, stopped...)
 	case clean && !stillOpen: // ready only with nothing open (a finding may wait for the owner)
 		writes = append(writes, outbox.Write{Repo: r.repo, Issue: r.pull, Payload: outbox.Label{Name: Label, Present: true}})
 	}
@@ -708,6 +703,47 @@ func follow(ctx context.Context, tx pgx.Tx, r review, trips string, clean, still
 		return err
 	}
 	return requestChanges(ctx, tx, r.repo, r.issue, r.pull, labelled, r.id)
+}
+
+// stop stops a pull request's loop for the owner, and gives the writes that tell them:
+// review:stuck and one comment, keyed by key.
+func stop(ctx context.Context, tx pgx.Tx, repo string, pull int, why, key string) ([]outbox.Write, error) {
+	if _, err := tx.Exec(ctx, `update review_loops set stuck_at = now(), stuck_reason = $3 where repo = $1 and pull = $2`,
+		repo, pull, why); err != nil {
+		return nil, err
+	}
+	comment, err := StuckSummary(ctx, tx, repo, pull, why)
+	if err != nil {
+		return nil, err
+	}
+	return []outbox.Write{{Repo: repo, Issue: pull, Payload: outbox.Label{Name: StuckLabel, Present: true}},
+		{Repo: repo, Issue: pull, Key: key, Payload: outbox.Comment{Body: comment}}}, nil
+}
+
+// StopAtLimit stops a loop that used all its rounds and whose head is no longer the last reviewed
+// one, lastHead: no round follows by itself. It changes nothing when the loop moved on from what
+// was read, is stopped already, has the owner's /review to answer, or the worker is fixing or
+// asked to.
+func StopAtLimit(ctx context.Context, tx pgx.Tx, repo string, pull, rounds int, lastHead, head string) error {
+	var limit int
+	err := tx.QueryRow(ctx, `select l.max_rounds from review_loops l
+		  join claims c on c.repo = l.repo and c.pull_number = l.pull and c.closed_at is null and c.state = 'review'
+		 where l.repo = $1 and l.pull = $2 and l.rounds = $3 and coalesce(l.last_head, '') = $4 and l.rounds >= l.max_rounds
+		   and l.stuck_at is null and not l.review_current and c.fix_base_sha is null and not `+HeldForFixSQL+`
+		   for update of l`, repo, pull, rounds, lastHead).Scan(&limit)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	why := fmt.Sprintf("the review loop reached its %d rounds and the head %.7s has changed since the last review", limit, head)
+	writes, err := stop(ctx, tx, repo, pull, why, fmt.Sprintf("review-limit:%s#%d:%s:%d", repo, pull, head, limit))
+	if err != nil {
+		return err
+	}
+	// The head is not the clean one any more.
+	return outbox.Enqueue(ctx, tx, append(writes, outbox.Write{Repo: repo, Issue: pull, Payload: outbox.Label{Name: Label, Present: false}})...)
 }
 
 // resumeWorker lets the fix rounds resume the worker on the label the coordinator puts back: a

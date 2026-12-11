@@ -53,7 +53,7 @@ claim. See [The review stage](review-stage.md).
 | `/uphold <n>` | Blocking finding F*n* is upheld. Final for this pull request, over any earlier decision. | no blocking finding F*n*; it is already fixed or dropped |
 | `/drop <n>` | Blocking finding F*n* is dropped and never raised again. Final. | as `/uphold` |
 | `/spec <text>` | Amends the issue's SPEC for this pull request: every later review reads it. Findings that waited for you are open again, for the worker to fix or dispute anew. A text starting `reviewer:` is a [note to the reviewer alone](disagreements-and-loops.md#your-commands). | no text on the line |
-| `/review` | A stopped review loop gets one more round. The current head, or a newer one, is reviewed. If a fix is owed (a finding the worker has not answered, or one upheld since), the worker is asked for it first (`changes-requested`) and the review follows the end of that fix round, pushed or not. | the loop is not stopped |
+| `/review` | A stopped review loop, or one at its round limit with open findings, gets one more round. The current head, or a newer one, is reviewed. If a fix is owed (a finding the worker has not answered, or one upheld since), the worker is asked for it first (`changes-requested`) and the review follows the end of that fix round, pushed or not. | the loop is not stopped |
 
 Extra words after `/uphold`, `/drop` or `/review` refuse the command: the reply says "not done" and
 nothing changes. `/uphold` and `/drop` take the finding alone (`/drop 3`); put a reason in a comment
@@ -134,7 +134,7 @@ number; `<provider>` is `claude` or `codex`.
 | `worker-idle-<repo>-<issue>` | a working session with no pull request has been idle for `coordinator.dispatcher.idle_notice` (30 minutes) | it may wait for an answer: open its remote-control session (named in the body) and answer, or `/release` the issue |
 | `review-waiting-<repo>-<issue>` | the dispatcher is on and a review or arbitration has waited 30 minutes for the other provider (no budget, a failed login, no free place) | nothing, if that will pass; else free a place or fix the login |
 | `review-failed-<repo>-<issue>` | the latest independent review of the claim's pull request failed; nothing is posted and the merge gate stays closed | push again to queue a new review, `coordinator review-again`, or review it by hand |
-| `review-stuck-<repo>-<issue>` | the review loop stopped for the owner (repetition, oscillation, no progress, or rounds used up) | decide each finding with `/uphold n`, `/drop n` or `/spec <text>`, then `/review` |
+| `review-stuck-<repo>-<issue>` | the review loop stopped for the owner (repetition, oscillation, no progress, rounds used up, or a new head after the last round) | decide each finding with `/uphold n`, `/drop n` or `/spec <text>`, then `/review` |
 
 **Route `budget`** (with `coordinator.budget`; checked every minute):
 

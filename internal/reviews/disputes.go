@@ -250,9 +250,27 @@ const AnsweredSQL = `c.closed_at is null and c.state = 'review' and c.changes_re
 	and not exists (select 1 from reviews v where v.kind = 'verify' and v.repo = c.repo and v.pull = c.pull_number
 	      and v.state in ('waiting', 'running'))`
 
+// unpushedSQL is true for a claim whose fix round ended without a new head, that is owed no
+// further round and waits for no maintainer's push.
+const unpushedSQL = `(c.fix_base_sha is null and c.fix_abandoned_at is not null and not c.fix_owed
+	and not c.handoff_waiting and c.fix_waiting is not distinct from 'unpushed')`
+
+// HeldForFixSQL is the predicate, over a claim in review c, for requested changes that keep a
+// review back. The owner's own, once its round ended unpushed, do not hold back the review of a
+// head newer than the last reviewed one. (The review stage's request is taken back first, see
+// UnpushedSQL.)
+const HeldForFixSQL = `(c.changes_requested and not (` + unpushedSQL + ` and exists (select 1 from review_loops u
+	where u.repo = c.repo and u.pull = c.pull_number and u.last_head is not null and u.requested_at is null)))`
+
+// UnpushedSQL is AnsweredSQL's other case, over a claim c and its review_loops row l: the review
+// stage's own request whose fix round ended without a new head. A newer head takes it back too.
+const UnpushedSQL = `c.closed_at is null and c.state = 'review' and c.changes_requested
+	and l.requested_at is not null and l.stuck_at is null and ` + unpushedSQL
+
 // ReleaseAnswered takes back such a request once head, the branch's, is not the last reviewed
-// one: the answers' fixes are there to verify, and the request would only hold that review back
-// behind a fix round with nothing to change. An unchanged head holds no fix, so the request stays.
+// one: the answers' fixes (or what was pushed after an unpushed round) are there to review, and
+// the request would only hold that review back. An unchanged head holds no fix, so the request
+// stays.
 func ReleaseAnswered(ctx context.Context, tx pgx.Tx, repo string, pull int, head string) error {
 	// The claim's lock: an answer or a decision meanwhile is seen.
 	if _, err := tx.Exec(ctx, `select 1 from claims where repo = $1 and pull_number = $2 and closed_at is null for update`,
@@ -262,7 +280,8 @@ func ReleaseAnswered(ctx context.Context, tx pgx.Tx, repo string, pull int, head
 	var release bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from claims c
 		  join review_loops l on l.repo = c.repo and l.pull = c.pull_number
-		 where c.repo = $1 and c.pull_number = $2 and l.last_head is distinct from $3 and `+AnsweredSQL+`)`,
+		 where c.repo = $1 and c.pull_number = $2 and l.last_head is distinct from $3
+		   and ((`+AnsweredSQL+`) or (`+UnpushedSQL+`)))`,
 		repo, pull, head).Scan(&release); err != nil || !release {
 		return err
 	}
@@ -522,9 +541,15 @@ func Owner(ctx context.Context, tx pgx.Tx, repo string, pull int, command, arg, 
 		if err != nil {
 			return "", err
 		}
+		// A loop at its round limit with findings open and no review under way is as stopped,
+		// whether or not it says so: no round would follow by itself.
 		tag, err := tx.Exec(ctx, `update review_loops set stuck_at = null, stuck_reason = null,
 			   max_rounds = case when $3 then max_rounds else rounds + 1 end
-			 where repo = $1 and pull = $2 and stuck_at is not null`, repo, pull, again.RowsAffected() > 0)
+			 where repo = $1 and pull = $2 and (stuck_at is not null or (rounds >= max_rounds
+			   and exists (select 1 from review_findings f where f.repo = $1 and f.pull = $2
+			         and f.severity = 'blocking' and f.state in ('open', 'spec_unclear'))
+			   and not exists (select 1 from reviews v where v.repo = $1 and v.pull = $2 and v.kind in ('review', 'verify')
+			         and v.state in ('waiting', 'running'))))`, repo, pull, again.RowsAffected() > 0)
 		if err != nil {
 			return "", err
 		}
@@ -539,8 +564,13 @@ func Owner(ctx context.Context, tx pgx.Tx, repo string, pull int, command, arg, 
 		}
 		if tag.RowsAffected() == 0 {
 			asked, err := askAtLimit(ctx, tx, repo, pull)
-			if err != nil || asked {
-				return "", err // asked: the dispatcher answers, once it knows what it queues
+			if err != nil {
+				return "", err
+			}
+			if asked {
+				return fmt.Sprintf("`/review`: the review loop of #%d is at its round limit. What it queues depends on the head: "+
+					"another comment says which, once the dispatcher has read it and nothing else holds the review back "+
+					"(a fix round, requested changes).", pull), nil
 			}
 		}
 		if tag.RowsAffected() == 0 && !waiting {
@@ -607,7 +637,7 @@ func Owner(ctx context.Context, tx pgx.Tx, repo string, pull int, command, arg, 
 // askAtLimit takes the owner's /review of a loop that used all its rounds on a clean review
 // without stopping. What it queues depends on the head: only a merge of the base into the last
 // reviewed head gets a merge-only review, anything more one full round. That takes reading
-// GitHub, so the request is left for the dispatcher, whose comment is the command's one answer.
+// GitHub, so the request is left for the dispatcher, which says in a comment what it queued.
 // It reports false for every other loop.
 func askAtLimit(ctx context.Context, tx pgx.Tx, repo string, pull int) (bool, error) {
 	var head string
@@ -644,7 +674,9 @@ func StuckSummary(ctx context.Context, tx pgx.Tx, repo string, pull int, why str
 	defer rows.Close()
 	var b strings.Builder
 	fmt.Fprintf(&b, "**The review loop of this pull request stopped for the owner:** %s. No further automatic rounds.\n\n", why)
+	listed := false
 	for rows.Next() {
+		listed = true
 		var n, line int
 		var verified, file, claim, kind, proof, answer, reason, evidence, decision, by, view, state string
 		if err := rows.Scan(&verified, &n, &file, &line, &claim, &kind, &proof, &answer, &reason, &evidence, &decision, &by, &view, &state); err != nil {
@@ -670,7 +702,11 @@ func StuckSummary(ctx context.Context, tx pgx.Tx, repo string, pull int, why str
 	if err := rows.Err(); err != nil {
 		return "", err
 	}
-	b.WriteString("The owner decides each: `/uphold n`, `/drop n`, or `/spec <text>` to amend the issue; then `/review` for one more round.")
+	if listed {
+		b.WriteString("The owner decides each: `/uphold n`, `/drop n`, or `/spec <text>` to amend the issue; then `/review` for one more round.")
+	} else {
+		b.WriteString("No finding is open: `/review` for one more round.")
+	}
 	return b.String(), nil
 }
 

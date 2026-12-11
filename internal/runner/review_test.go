@@ -372,3 +372,39 @@ func TestSandboxedWritesOnlyTheGivenFolders(t *testing.T) {
 		t.Error("a write to the home reached the host")
 	}
 }
+
+// A review session's temporary files and build output are in its worktree, and go with it, also
+// where a test left a folder closed.
+func TestReviewOutputGoesWithTheWorktree(t *testing.T) {
+	f := newFixture(t)
+	p := reviewPayload()
+	f.git.worktree = filepath.Join(f.trees, p.Worktree)
+	wt, _, err := f.r.reviewWorktree(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(wt, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env, priv, err := reviewerEnv(wt, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkReviewerEnv(t, wt, priv, env)
+	closed := filepath.Join(env["TMPDIR"], "closed")
+	if err := os.MkdirAll(filepath.Join(closed, "kept"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(closed, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	f.git.head = reviewHead
+	if err := f.r.removeReviewWorktree(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"TMPDIR", "GOCACHE", "CARGO_TARGET_DIR"} {
+		if _, err := os.Lstat(env[key]); !os.IsNotExist(err) {
+			t.Errorf("%s left: %v", key, err)
+		}
+	}
+}

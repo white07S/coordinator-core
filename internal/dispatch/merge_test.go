@@ -109,9 +109,9 @@ func TestLandBehindBase(t *testing.T) {
 			if tc.command {
 				if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 					msg, err := reviews.Owner(ctx, tx, w.repo, 31, "review", "", "")
-					// At the limit the dispatcher answers, once it has read the head.
-					if want := map[bool]string{true: "", false: "merge-only"}[tc.rounds >= 3]; err == nil &&
-						(want == "" && msg != "" || !strings.Contains(msg, want)) {
+					// At the limit the dispatcher says what is queued, once it has read the head.
+					if want := map[bool]string{true: "round limit", false: "merge-only"}[tc.rounds >= 3]; err == nil &&
+						!strings.Contains(msg, want) {
 						t.Errorf("command: %s", msg)
 					}
 					return err
@@ -286,7 +286,13 @@ func TestReviewCommandAtTheRoundLimit(t *testing.T) {
 			}
 			if err := w.s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 				msg, err := reviews.Owner(ctx, tx, w.repo, 31, "review", "", "")
-				if err == nil && msg != "" { // the one reply is the dispatcher's, which knows the head
+				// A new commit the dispatcher saw has stopped the loop; else it says what it
+				// queues, once it knows the head.
+				want := "round limit"
+				if tc.full && !tc.waiting {
+					want = "one more round"
+				}
+				if err == nil && !strings.Contains(msg, want) {
 					t.Errorf("reply: %s", msg)
 				}
 				return err
@@ -310,7 +316,7 @@ func TestReviewCommandAtTheRoundLimit(t *testing.T) {
 			var told int
 			w.one(`select count(*) from outbox where idem_key like $1 and payload->'args'->>'body' like '%' || $2 || '%'`,
 				[]any{&told}, "review-at-limit:"+claim+":%", want)
-			if told != 1 {
+			if wantTold := map[bool]int{true: 0, false: 1}[tc.full && !tc.waiting]; told != wantTold {
 				t.Fatalf("comments naming %q: %d", want, told)
 			}
 			if gatePasses() {
@@ -367,7 +373,13 @@ func TestMergeReviewDoesNotPassANewCommit(t *testing.T) {
 		t.Fatalf("the new commit at the limit: %d reviews, gate passed %v", n, gatePasses())
 	}
 	w.pulls.pr.Head.SHA = sha("3") // the merge-only review itself counts, for its own head
-	if !gatePasses() {
-		t.Fatal("the completed merge-only review does not pass its own head")
+	checks, err := reviews.Gate(ctx, w.s, w.pulls, w.repo, 31)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range checks { // but the new head has stopped the loop for the owner
+		if c.OK == (c.Name == "review loop not stopped") {
+			t.Fatalf("the merge-only review at its own head: %+v", checks)
+		}
 	}
 }

@@ -721,7 +721,20 @@ func (r *Runner) removeReviewWorktree(ctx context.Context, p dispatch.Payload) e
 		r.log().Info("runner: review worktree left: not at the reviewed head", "worktree", wt)
 		return nil
 	}
-	_, err := r.Git(ctx, nil, "git", "-C", checkout, "worktree", "remove", "--force", wt)
+	// The private folders first, by themselves: a test may leave read-only folders there, which
+	// git cannot remove. (A link of that name is removed, never followed.)
+	entries, err := os.ReadDir(wt)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), reviewDirPrefix) {
+			if err := removeTree(filepath.Join(wt, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = r.Git(ctx, nil, "git", "-C", checkout, "worktree", "remove", "--force", wt)
 	return err
 }
 

@@ -82,7 +82,7 @@ func (d *Dispatcher) reviewCandidates(ctx context.Context) ([]reviewCand, error)
 			  from claims c join agents a on a.name = c.agent
 			  left join review_loops l on l.repo = c.repo and l.pull = c.pull_number
 			 where c.closed_at is null and c.state = 'review' and c.pull_number is not null
-			   and not c.changes_requested and c.fix_base_sha is null and c.agent = any($1)
+			   and not `+reviews.HeldForFixSQL+` and c.fix_base_sha is null and c.agent = any($1)
 			   and l.stuck_at is null
 			   -- the owner's /review asked for a fix: its round ends first
 			   and not coalesce(l.review_current and l.requested_at is not null, false)
@@ -189,6 +189,10 @@ func (d *Dispatcher) queueReviews(ctx context.Context) error {
 			}
 		}
 		if c.rounds >= c.maxRounds && !mergeOnly {
+			// No round follows by itself: the owner is told, not left waiting.
+			errs = append(errs, d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return reviews.StopAtLimit(ctx, tx, c.repo, c.pull, c.rounds, c.lastHead, pr.Head.SHA)
+			}))
 			continue
 		}
 		round := c.rounds + 1
@@ -459,7 +463,7 @@ func (d *Dispatcher) startReview(ctx context.Context, provider string, w Worker,
 			       coalesce(r.finding_id::text, ''), coalesce(r.last_head, ''), r.merge_only
 			  from reviews r join claims c on c.id = r.claim_id
 			 where r.state = 'waiting' and r.reviewer_provider = $1 and lower(r.repo) = any($2)
-			   and not (c.closed_at is null and r.kind = 'review' and (c.changes_requested or c.fix_base_sha is not null or c.conflict_seen_at is not null or exists (
+			   and not (c.closed_at is null and r.kind = 'review' and (`+reviews.HeldForFixSQL+` or c.fix_base_sha is not null or c.conflict_seen_at is not null or exists (
 			         select 1 from review_findings f where f.repo = r.repo and f.pull = r.pull and f.severity = 'blocking'
 			            and (f.state = 'spec_unclear' or (f.state = 'open' and f.answer = 'disputed' and f.decision is null)))))
 			 order by r.kind = 'review', r.waiting_since, r.id limit 1`, provider, lower(rooms)).
@@ -482,7 +486,7 @@ func (d *Dispatcher) startReview(ctx context.Context, provider string, w Worker,
 		if err := tx.QueryRow(ctx, `select c.closed_at is null and c.state = 'review',
 			       -- a review waits while the worker fixes, is asked to, or a dispute is open (an
 			       -- arbitration is what settles that one)
-			       r.kind = 'review' and (c.changes_requested or c.fix_base_sha is not null or c.conflict_seen_at is not null or exists (
+			       r.kind = 'review' and (`+reviews.HeldForFixSQL+` or c.fix_base_sha is not null or c.conflict_seen_at is not null or exists (
 			         select 1 from review_findings f where f.repo = r.repo and f.pull = r.pull and f.severity = 'blocking'
 			            and (f.state = 'spec_unclear' or (f.state = 'open' and f.answer = 'disputed' and f.decision is null))))
 			  from reviews r join claims c on c.id = r.claim_id where r.id = $1::uuid and r.state = 'waiting' for update of r`,
