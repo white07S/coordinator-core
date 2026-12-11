@@ -1627,10 +1627,6 @@ watches, ends and cleans up what runs.
   settings carry a SessionEnd hook (`coordinator runner-hook session-end`) and the worker's GitHub
   token as `GH_TOKEN`, with git made to use HTTPS through `gh` and SSH refused, since the
   checkouts' remotes are SSH with the owner's key. No token is ever on a command line.
-  Either tool's session also has its temporary files and build output (`TMPDIR`, `GOCACHE`,
-  `CARGO_TARGET_DIR`; Claude's `CLAUDE_CODE_TMPDIR`) in `.coordinator-worker` in its worktree,
-  ignored by git whole, one per worktree so that a later session of the claim finds the build
-  cache, and removed with the worktree.
   **This is a convention, not a boundary**: the worker runs as the owner
   with permissions skipped, so a worker that set out to (an issue written to lead it there) could
   undo the environment and use the owner's SSH key, `gh` login or the runner's own tokens. A real
@@ -2099,7 +2095,7 @@ clean-up. It is part of the `coordinator` program, not a new service.
   result file. No result file means the host failed, which keeps a broken connection apart from a
   failing command. Files return only when named, `--out <path>` (repeatable): the agent puts those
   that are regular files into `out`, and the client accepts only relative paths inside the tree,
-  never links, `.git` or a session's private folder. The host ran untrusted code, so nothing else is
+  never links, `.git` or a review's private folder. The host ran untrusted code, so nothing else is
   accepted from it. What a later step needs from Cargo's target folder is built locally.
 - **Clean-up:** the runner's `cleanup` action, which removes a worktree, also has the agent
   remove its folders on the host, with a short time limit and no retry; a reproduction removes its
@@ -2190,14 +2186,13 @@ are the host's, in the agent key's line above.
   and each session's last one, `secret` among the reasons. The command's text, the path a scan
   refused and the host's address are not sent.
 
-### With a session's private folder
+### With a review's private folder
 
 [Issue #68](https://github.com/white07S/coordinator-core/issues/68) keeps a reviewer's temporary
 files and build output in a folder of its own inside the review's worktree
-(`.coordinator-review-*`, with `TMPDIR`, `GOCACHE` and `CARGO_TARGET_DIR`), and a worker has the
-same in `.coordinator-worker`. This design and those folders meet in one rule: the variables and
-the folders are local. The folders are left out of the copy by name (a review's is untracked but
-not ignored), and the host sets its own cache paths in the job's `cache`. A command
+(`.coordinator-review-*`, with `TMPDIR`, `GOCACHE` and `CARGO_TARGET_DIR`). The two meet in one
+rule: those variables and that folder are local. The folder is left out of the copy by name (it is
+untracked but not ignored), and the host sets its own cache paths in the job's `cache`. A command
 that falls back runs in the session's environment, so its output lands in the private folder, as
 #68 wants. Removing the worktree removes the local folder and, as above, the host's.
 
