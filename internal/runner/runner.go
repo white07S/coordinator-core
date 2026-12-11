@@ -131,9 +131,9 @@ type Runner struct {
 	Self      string
 	PushCheck PushCheck
 
-	// Sccache is the shared build server, kept the runner's own before a session starts and
-	// before a claim's folders are removed; nil: the machine has no sccache.
-	Sccache *Sccache
+	// Sccache is the sccache command, which stops a worktree's server once the worktree is
+	// removed; "": the machine has none.
+	Sccache string
 
 	// Proposer drafts the splits of size L issues; nil: this runner drafts none (each job
 	// is answered so).
@@ -413,9 +413,6 @@ func (r *Runner) do(ctx context.Context, a dispatch.Action) dispatch.DoneReport 
 		if err != nil {
 			return fail(retry, err)
 		}
-		if err := r.ensureSccache(ctx); err != nil {
-			return fail(true, err)
-		}
 		spec := Spec{SessionID: a.SessionID, Payload: a.Payload, Worktree: wt}
 		if a.Payload.Public != nil && a.Payload.Review == nil {
 			// Without its check a session in a public repository does not start.
@@ -455,28 +452,16 @@ func (r *Runner) do(ctx context.Context, a dispatch.Action) dispatch.DoneReport 
 		if a.Payload.Review != nil {
 			remove = r.removeReviewWorktree
 		}
-		// First, so that no server is left with a folder that is about to go.
-		if err := r.ensureSccache(ctx); err != nil {
-			return fail(true, err)
-		}
 		if err := remove(ctx, a.Payload); err != nil {
 			return fail(true, err)
 		}
+		// After the removal: no build can then start another in the worktree.
+		r.stopSccache(ctx, filepath.Join(r.Worktrees, a.Payload.Worktree))
 		rep.OK = true
 	default:
 		return fail(false, fmt.Errorf("unknown action %q", a.Kind))
 	}
 	return rep
-}
-
-func (r *Runner) ensureSccache(ctx context.Context) error {
-	if r.Sccache == nil {
-		return nil
-	}
-	if err := r.Sccache.Ensure(ctx); err != nil {
-		return fmt.Errorf("the shared sccache server: %w", err)
-	}
-	return nil
 }
 
 // worktree makes (or finds) the issue's worktree on the claim's branch. The branch is created on

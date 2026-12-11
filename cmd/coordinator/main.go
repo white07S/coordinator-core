@@ -481,10 +481,7 @@ func runRunner(path string) error {
 	}
 	r := &runner.Runner{Proposer: proposer, URL: cfg.URL, Token: readFile(cfg.TokenFile), Tools: tools, Worktrees: cfg.Worktrees,
 		Checkouts: cfg.Checkouts, StateDir: cfg.StateDir, Git: runner.Exec, Interval: cfg.Interval.Duration,
-		Self: self, PushCheck: runner.PushCheck(cfg.PushCheck), Log: logger}
-	if command := runner.FindSccache(home); command != "" {
-		r.Sccache = &runner.Sccache{Command: command, TmpDir: filepath.Join(cfg.StateDir, "sccache-tmp"), Run: runner.Exec}
-	}
+		Self: self, PushCheck: runner.PushCheck(cfg.PushCheck), Log: logger, Sccache: runner.FindSccache(home)}
 	if cfg.GitHubTokenFile != "" {
 		gh := &http.Client{Timeout: 30 * time.Second}
 		r.WorkerTokenExpiry = func(ctx context.Context) (time.Time, error) {

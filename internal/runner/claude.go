@@ -419,6 +419,7 @@ func reviewerEnv(worktree, home string) (env map[string]string, priv string, err
 	}
 	env = ReviewEnv()
 	env["PATH"], env["GOFLAGS"] = ToolPath(home), "-mod=readonly"
+	sccacheEnv(env, worktree)
 	if err := outputDirs(priv, env); err != nil {
 		return nil, "", err
 	}
@@ -501,6 +502,7 @@ func sessionEnv(githubToken string, s Spec) (env map[string]string, priv string,
 	if err := outputDirs(priv, env); err != nil {
 		return nil, "", err
 	}
+	sccacheEnv(env, s.Worktree)
 	return env, priv, nil
 }
 

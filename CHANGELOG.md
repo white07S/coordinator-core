@@ -6,10 +6,9 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 ## Unreleased
 
 - runner: a build through the shared sccache server no longer fails after a claim closes because a
-  session had started the server and it kept the session's removed temporary folder. A runner that
-  finds `sccache` keeps the server running with a temporary folder in its state folder and no idle
-  timeout, and replaces any other server at the same address
-  ([the shared sccache server](docs/guides/operations.md#the-shared-sccache-server)).
+  session had started the server and it kept the session's removed temporary folder. The sessions
+  of a worktree now use a server of their own, which the runner stops when it removes the
+  worktree; needs sccache 0.9.0 or newer ([sccache](docs/guides/operations.md#sccache)).
 
 ## v0.2.13
 
