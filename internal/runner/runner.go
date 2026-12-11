@@ -416,6 +416,16 @@ func (r *Runner) do(ctx context.Context, a dispatch.Action) dispatch.DoneReport 
 				return fail(true, fmt.Errorf("the pre-push check: %w", err))
 			}
 		}
+		if a.Payload.Review == nil {
+			// The folder of that name is then the project's, not the session's to use.
+			tracked, err := r.tracksWorkerDir(ctx, wt)
+			if err != nil {
+				return fail(true, err)
+			}
+			if tracked {
+				return fail(false, fmt.Errorf("the repository has files in %s, a worker's private folder", workerDir))
+			}
+		}
 		h, err := tool.Start(ctx, spec)
 		if err != nil {
 			return fail(false, err)
@@ -731,12 +741,27 @@ func (r *Runner) removeWorktree(ctx context.Context, p dispatch.Payload) error {
 		r.log().Info("runner: worktree left: not on the claim's branch", "worktree", wt, "branch", p.Branch)
 		return nil
 	}
-	// First, by itself: a test may leave read-only folders there, which git cannot remove.
-	if err := removeTree(filepath.Join(wt, workerDir)); err != nil {
+	// The private folder first, by itself: a test may leave read-only folders there, which git
+	// cannot remove. A folder the repository has files in is not it, and is left to git.
+	tracked, err := r.tracksWorkerDir(ctx, wt)
+	if err != nil {
 		return err
 	}
-	_, err := r.Git(ctx, nil, "git", "-C", checkout, "worktree", "remove", "--force", wt)
+	if !tracked {
+		if err := removeTree(filepath.Join(wt, workerDir)); err != nil {
+			return err
+		}
+	}
+	_, err = r.Git(ctx, nil, "git", "-C", checkout, "worktree", "remove", "--force", wt)
 	return err
+}
+
+// tracksWorkerDir reports whether git tracks anything at the worker's private folder in the
+// worktree wt.
+func (r *Runner) tracksWorkerDir(ctx context.Context, wt string) (bool, error) {
+	out, err := r.Git(ctx, nil, "git", "-C", wt, "ls-files", "-z", "--", workerDir)
+	// -z ends each name with a NUL, which no warning of git's has.
+	return bytes.IndexByte(out, 0) >= 0, err
 }
 
 func (r *Runner) sync(ctx context.Context, req dispatch.SyncRequest) (dispatch.SyncResponse, error) {

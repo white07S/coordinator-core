@@ -158,7 +158,8 @@ func TestRunnerStarts(t *testing.T) {
 		t.Fatalf("done %+v", done)
 	}
 	want := []string{"git -C /co worktree prune", "git -C /co fetch -q origin 84-x-f1-abc", "git -C /co rev-parse --verify -q refs/heads/84-x-f1-abc",
-		"git -C /co worktree add --track -b 84-x-f1-abc " + f.git.worktree + " origin/84-x-f1-abc"}
+		"git -C /co worktree add --track -b 84-x-f1-abc " + f.git.worktree + " origin/84-x-f1-abc",
+		"git -C " + f.git.worktree + " ls-files -z -- .coordinator-worker"}
 	if strings.Join(f.git.calls, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("git:\n%s", strings.Join(f.git.calls, "\n"))
 	}

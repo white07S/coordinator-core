@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/white07S/coordinator-core/internal/dispatch"
@@ -120,5 +121,71 @@ func TestWorkerPrivateFolderRemoved(t *testing.T) {
 	}
 	if _, err := os.Lstat(wt); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the worktree is kept: %v", err)
+	}
+}
+
+// A folder found again is closed to other users, and a link at its .gitignore is not written
+// through.
+func TestWorkerPrivateFolderFound(t *testing.T) {
+	s := workerSpec(t)
+	priv := filepath.Join(s.Worktree, workerDir)
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.WriteFile(outside, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(priv, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(priv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(priv, ".gitignore")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sessionEnv("token", s); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(priv); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("the folder: %v %v", info, err)
+	}
+	if b, err := os.ReadFile(outside); err != nil || string(b) != "kept" {
+		t.Errorf("written through the link: %q %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(priv, ".gitignore")); err != nil || string(b) != "*\n" {
+		t.Errorf(".gitignore: %q %v", b, err)
+	}
+}
+
+// With real git: no worker starts where the repository has files in the folder, and they are not
+// touched.
+func TestWorkerPrivateFolderTracked(t *testing.T) {
+	wt := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", wt, "-c", "user.name=a", "-c", "user.email=user@example.com"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	file := filepath.Join(wt, workerDir, "theirs")
+	if err := os.Mkdir(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("init", "-q", "-b", "84-x")
+	git("add", "-f", ".")
+	git("commit", "-q", "-m", "start")
+	fake := &tool{alive: map[string]bool{}}
+	r := &Runner{Worktrees: filepath.Dir(wt), Checkouts: map[string]string{"acme/coordinator": wt}, Git: Exec,
+		Tools: map[string]Tool{"claude": fake}}
+	rep := r.do(context.Background(), dispatch.Action{Kind: "start", Payload: dispatch.Payload{Provider: "claude",
+		Repo: "acme/coordinator", Worktree: filepath.Base(wt), Branch: "84-x"}})
+	if rep.OK || rep.Retry || !strings.Contains(rep.Error, workerDir) || len(fake.started) != 0 {
+		t.Fatalf("%+v, started %v", rep, fake.started)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatal(err)
 	}
 }

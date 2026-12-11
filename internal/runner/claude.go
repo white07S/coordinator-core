@@ -474,14 +474,18 @@ func WorkerEnv(githubToken string) map[string]string {
 
 // sessionEnv is a worker session's environment, whatever its provider: WorkerEnv, the public
 // identity, the hooks that check its pushes, and temporary files and build output in the private
-// folder of its worktree, priv, which it makes. git ignores that folder whole, so nothing in it
-// is committed.
+// folder of its worktree, priv, which it makes, or finds and closes to other users. git ignores
+// that folder whole, so nothing in it is committed. The caller has seen that the repository has no
+// files there.
 func sessionEnv(githubToken string, s Spec) (env map[string]string, priv string, err error) {
 	priv = filepath.Join(s.Worktree, workerDir)
 	if err := ownDir(priv); err != nil {
 		return nil, "", err
 	}
-	if err := os.WriteFile(filepath.Join(priv, ".gitignore"), []byte("*\n"), 0o600); err != nil {
+	if err := os.Chmod(priv, 0o700); err != nil {
+		return nil, "", err
+	}
+	if err := writeNew(filepath.Join(priv, ".gitignore"), "*\n"); err != nil {
 		return nil, "", err
 	}
 	env = PublicEnv(WorkerEnv(githubToken), s.Payload.Public)
@@ -494,6 +498,20 @@ func sessionEnv(githubToken string, s Spec) (env map[string]string, priv string,
 		return nil, "", err
 	}
 	return env, priv, nil
+}
+
+// writeNew writes a new file at path in place of what is there, so that a link there is not
+// written through.
+func writeNew(path, content string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(content)
+	return errors.Join(err, f.Close())
 }
 
 // PublicEnv is env with, in a public repository, its commits made as the public identity (author

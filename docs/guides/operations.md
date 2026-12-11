@@ -88,6 +88,8 @@ claim (a fix round) find their build cache in it, and it is removed with the wor
 claim closes. What a session writes elsewhere of its own accord is not covered. A worktree takes
 as much disk as its build output, and each starts with an empty cache: size the disk under the
 runner's worktrees folder for that. Dependencies (Go's module cache, Cargo's home) stay shared.
+The folder's name is reserved: no worker starts in a repository that has files under
+`.coordinator-worker`.
 
 ## The build agent
 
