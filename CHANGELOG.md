@@ -5,6 +5,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.2.14
+
 - runner: a build through the shared sccache server no longer fails after a claim closes because a
   session had started the server and it kept the session's removed temporary folder. The sessions
   of a worktree now use a server of their own, which the runner stops when it removes the
