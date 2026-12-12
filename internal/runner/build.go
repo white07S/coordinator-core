@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/white07S/coordinator-core/config"
@@ -72,13 +74,17 @@ func Build(ctx context.Context, cfg config.Runner, args, out []string, local boo
 	return 0, nil
 }
 
+func buildJobDir(stateDir, name string) string {
+	return filepath.Join(stateDir, "builds", name)
+}
+
 // remoteBuild returns either a confirmed exit code or a reason to run locally.
 func remoteBuild(ctx context.Context, cfg config.Runner, q BuildRequest, stdout, stderr io.Writer) (int, string) {
 	prefix, err := ExecStdout(ctx, nil, "git", "rev-parse", "--show-prefix")
 	if err != nil || string(prefix) != "\n" {
 		return 0, "unsupported command"
 	}
-	job := filepath.Join(cfg.StateDir, "builds", q.Job)
+	job := buildJobDir(cfg.StateDir, q.Job)
 	if os.MkdirAll(job, 0o700) != nil {
 		return 0, "secret: a file name"
 	}
@@ -89,7 +95,12 @@ func remoteBuild(ctx context.Context, cfg config.Runner, q BuildRequest, stdout,
 		return 0, "busy"
 	}
 	defer unlock()
-	dir, err := os.MkdirTemp(job, "attempt-")
+	// With the lock held, any previous attempt belonged to a client that died.
+	const attemptPrefix = "attempt-"
+	if removePrefixedTrees(job, attemptPrefix) != nil {
+		return 0, "secret: a file name"
+	}
+	dir, err := os.MkdirTemp(job, attemptPrefix)
 	if err != nil {
 		return 0, "secret: a file name"
 	}
@@ -102,8 +113,56 @@ func remoteBuild(ctx context.Context, cfg config.Runner, q BuildRequest, stdout,
 	return runOnHost(ctx, cfg.BuildHost, q, dir, cache, stdout, stderr)
 }
 
+func buildAgentCommand(ctx context.Context, host *config.BuildHost) *exec.Cmd {
+	return exec.CommandContext(ctx, "ssh", append(buildSSH(host, host.AgentIdentityFile), host.SSH)...)
+}
+
+// removeBuildJob runs after the worktree is gone. A client may still be
+// returning files. Leave it alone and let the next cleanup try again.
+func (r *Runner) removeBuildJob(ctx context.Context, name string) error {
+	if r.BuildHost == nil || !jobName.MatchString(name) {
+		return nil
+	}
+	job := buildJobDir(r.StateDir, name)
+	unlock, ok, err := TryLock(filepath.Join(job, "lock"))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		// Cleanup may have stopped between the local and remote removals.
+	case err != nil:
+		return err
+	case !ok:
+		return fmt.Errorf("build job %s is still running", name)
+	default:
+		defer unlock()
+		if err := removeTree(job); err != nil {
+			return err
+		}
+	}
+
+	// An unavailable host must not hold up the runner. The host expires
+	// idle jobs, so make just one short attempt.
+	ctx, cancel := context.WithTimeout(ctx, min(10*time.Second, r.BuildHost.ConnectTimeout.Duration))
+	defer cancel()
+	ssh := buildAgentCommand(ctx, r.BuildHost)
+	ssh.WaitDelay = time.Second
+	var request bytes.Buffer
+	if err := json.NewEncoder(&request).Encode(BuildRequest{Op: BuildRemove, Job: name}); err != nil {
+		return err
+	}
+	ssh.Stdin = &request
+	out, err := ssh.Output()
+	var reply BuildMessage
+	if err == nil {
+		err = json.Unmarshal(out, &reply)
+	}
+	if err != nil || reply.Type != "removed" {
+		r.log().Warn("runner: build host did not confirm job removal", "job", name, "reply", reply.Type, "err", err)
+	}
+	return nil
+}
+
 func runOnHost(ctx context.Context, host *config.BuildHost, q BuildRequest, dir, cache string, stdout, stderr io.Writer) (int, string) {
-	ssh := exec.CommandContext(ctx, "ssh", append(buildSSH(host, host.AgentIdentityFile), host.SSH)...)
+	ssh := buildAgentCommand(ctx, host)
 	in, err := ssh.StdinPipe()
 	if err != nil {
 		return 0, "absent"

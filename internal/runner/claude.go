@@ -198,7 +198,7 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Handle, error) {
 		first = filepath.Join(dir, "first.txt")
 		if err := os.WriteFile(first, []byte("Your instructions are too long for one message. They are in the file "+
 			prompt+". Before anything else, read all of it to its end, in parts if need be, and follow it as your "+
-			"first message.\n"), 0o600); err != nil {
+			"first message.\n"+s.buildHint), 0o600); err != nil {
 			return nil, err
 		}
 	}

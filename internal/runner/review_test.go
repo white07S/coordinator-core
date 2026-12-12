@@ -48,7 +48,7 @@ func TestRunnerReviewWorktree(t *testing.T) {
 		t.Fatalf("started %v", f.tool.started)
 	}
 	f.git.calls, f.git.head = nil, reviewHead
-	if err := f.r.removeReviewWorktree(context.Background(), a.Payload); err != nil {
+	if _, err := f.r.removeReviewWorktree(context.Background(), a.Payload); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(f.git.worktree); !os.IsNotExist(err) {
@@ -345,13 +345,7 @@ func TestSandboxedCacheFolders(t *testing.T) {
 // nothing else of the host (its home, its /tmp) keeps a write.
 func TestSandboxedWritesOnlyTheGivenFolders(t *testing.T) {
 	home, wt, goCache, target := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
-	probe, ok := Sandboxed(home, wt, "", "", []string{"true"})
-	if !ok {
-		t.Skip("no bubblewrap")
-	}
-	if err := exec.Command(probe[0], probe[1:]...).Run(); err != nil {
-		t.Skipf("bubblewrap cannot run here: %v", err)
-	}
+	checkSandbox(t, home, wt)
 	script := `touch "$1/a" "$2/b" "$3/c" "$4/d" /tmp/escape && ! touch /usr/escape`
 	args := []string{"sh", "-c", script, "sh", wt, goCache, target, home}
 	w, _ := Sandboxed(home, wt, goCache, target, args)
@@ -399,7 +393,7 @@ func TestReviewOutputGoesWithTheWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.git.head = reviewHead
-	if err := f.r.removeReviewWorktree(context.Background(), p); err != nil {
+	if _, err := f.r.removeReviewWorktree(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
 	for _, key := range []string{"TMPDIR", "GOCACHE", "CARGO_TARGET_DIR"} {
