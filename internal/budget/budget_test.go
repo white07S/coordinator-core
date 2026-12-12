@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/white07S/coordinator-core/internal/notify"
 	"github.com/white07S/coordinator-core/internal/store"
 	"github.com/white07S/coordinator-core/internal/store/storetest"
+	"github.com/white07S/coordinator-core/internal/usage"
 )
 
 var example = Policy{StaleAfter: 20 * time.Minute, Providers: map[string]Limits{
@@ -436,5 +439,67 @@ func TestDecideFailedLogin(t *testing.T) {
 	}
 	if d := run("codex"); !d.Routine || d.PrefersElsewhere != "" {
 		t.Fatalf("codex while claude's login failed: %+v", d)
+	}
+}
+
+func TestBudgetFollowsStatusLineInOnePoll(t *testing.T) {
+	s := db(t)
+	at := time.Now().Add(-time.Minute).Truncate(time.Second)
+	measured := at.Add(-30 * time.Minute)
+	d := usage.Dir{Path: t.TempDir(), Now: func() time.Time { return measured }}
+	rec := usage.Recorder{Store: s, Source: d}
+	redraw := func(used float64) {
+		t.Helper()
+		input := fmt.Sprintf(`{"session_id":"a","rate_limits":{
+			"five_hour":{"used_percentage":%g,"resets_at":%d},
+			"seven_day":{"used_percentage":5,"resets_at":%d}}}`, used, at.Add(time.Hour).Unix(), at.Add(24*time.Hour).Unix())
+		if err := d.WriteStatusLine([]byte(input)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	poll := func() State {
+		t.Helper()
+		if err := rec.Record(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return evaluate(t, s, example, "claude")
+	}
+	redraw(90)
+	if st := poll(); st.Known || len(st.Unknown) != 2 {
+		t.Fatalf("before confirmation, both windows should be stale: %+v", st)
+	}
+	measured = at
+	other := fmt.Sprintf(`{"schema_version":1,"tool":"codex","updated_at":%d,
+		"windows":{"weekly":{"used_percent":30,"window_minutes":10080}}}`, at.Unix())
+	if err := os.WriteFile(filepath.Join(d.Path, "codex.json"), []byte(other), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	redraw(90) // same percentages and reset times, fresh measurement
+	if st := poll(); !st.Known || !example.OverLimit(st, Routine) {
+		t.Fatalf("before reset: %+v", st)
+	}
+	redraw(10.5) // same reset and same second
+	if st := poll(); !st.Known || st.Used != 10.5 || example.OverLimit(st, Routine) {
+		t.Fatalf("after reset: %+v", st)
+	}
+	if err := os.Remove(filepath.Join(d.Path, "claude.json")); err != nil {
+		t.Fatal(err)
+	}
+	redraw(10.5) // idle
+	if st := poll(); st.Known || st.Window != "" || len(st.Unknown) != 2 {
+		t.Fatalf("after clear: %+v", st)
+	}
+	if st := evaluate(t, s, example, "codex"); !st.Known || st.Used != 30 {
+		t.Fatalf("cleared the other provider: %+v", st)
+	}
+	redraw(12)
+	if st := poll(); st.Known || st.Used != 12 || strings.Join(st.Unknown, ",") != "weekly" {
+		t.Fatalf("only the short window changed: %+v", st)
+	}
+	at = at.Add(time.Minute) // both reset times change
+	measured = at
+	redraw(12)
+	if st := poll(); !st.Known || st.Used != 12 {
+		t.Fatalf("after new reading: %+v", st)
 	}
 }

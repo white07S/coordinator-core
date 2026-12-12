@@ -49,10 +49,11 @@ func dir(t *testing.T, files map[string]string) Dir {
 
 func read(t *testing.T, d Dir) []Reading {
 	t.Helper()
-	rs, err := d.Readings(context.Background())
+	batch, err := d.Readings(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
+	rs := batch.Readings
 	sort.Slice(rs, func(i, j int) bool { return rs[i].Provider+rs[i].Window < rs[j].Provider+rs[j].Window })
 	return rs
 }
@@ -157,8 +158,10 @@ func TestDuplicateWindowTakesTheHigher(t *testing.T) {
 
 // No file is no reading; a folder that cannot be read is an error (the gate then has nothing).
 func TestMissingFilesAndFolder(t *testing.T) {
-	if rs := read(t, dir(t, nil)); len(rs) != 0 {
-		t.Fatalf("got %+v", rs)
+	d := dir(t, map[string]string{"claude.json": "{"})
+	batch, err := d.Readings(t.Context())
+	if err != nil || len(batch.Readings) != 0 || len(batch.Missing) != 1 || batch.Missing[0] != "codex" {
+		t.Fatalf("only an absent file should clear readings: %+v, %v", batch, err)
 	}
 	if _, err := (Dir{Path: filepath.Join(t.TempDir(), "absent")}).Readings(context.Background()); err == nil {
 		t.Fatal("a missing folder must be an error")
@@ -167,7 +170,7 @@ func TestMissingFilesAndFolder(t *testing.T) {
 
 type fixed []Reading
 
-func (f fixed) Readings(context.Context) ([]Reading, error) { return f, nil }
+func (f fixed) Readings(context.Context) (Batch, error) { return Batch{Readings: f}, nil }
 
 // The recorder keeps one row per measurement, with its time, and Latest gives each window's
 // last one with its age.

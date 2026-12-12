@@ -1041,7 +1041,7 @@ files before it are read too):
 
 | File | Written by | Holds |
 |---|---|---|
-| `claude.json` | the Claude Code status line, on each redraw that has rate limits | the 5-hour and weekly windows a session last saw; `updated_at` is the redraw's time (Claude Code gives no measurement time) |
+| `claude.json` | the Claude Code status line, when a session changes or confirms a figure | the latest change per window across sessions, including drops, with the time it was last confirmed ([reference writer](guides/budget-and-sessions.md#reference-status-line-writer)) |
 | `codex.json` | a timer of the deployment | `account/rateLimits/read`: some plans report only a weekly window |
 
 **Readings.** `usage.Source` is the boundary (Extension points); `usage.Dir` the one
@@ -1054,17 +1054,22 @@ as unknown, never as spare: a missing file; a file whose `tool` is wrong, whose
 `schema_version` is not 1, or without `updated_at`; a measurement more than five minutes in the
 future; a percentage missing, null or outside 0–100; a window of another length, or whose key
 and length disagree, or also listed as unavailable; a window whose `resets_at` has passed. Two
-keys for one window (an older file) keep the higher figure. The leader's `usage` part
+keys for one window (an older file) keep the higher figure. A window's optional `measured_at_us`
+gives its measurement in Unix microseconds, in or before the file's `updated_at` second.
+Otherwise the measurement is `updated_at`. The leader's `usage` part
 (`usage.dir`, every `usage.poll`; like every part, it starts only once the leader's first poll has
 rebuilt the mirror, so with GitHub unreachable no reading is taken) inserts a row into `usage_readings` only for a measurement
 newer than the last stored for its provider and window (one row per measurement: a unique index,
-migration 0015), and drops rows older than 30 days. `usage.Latest` gives each window's last row with its age, by the database's clock. Without
+migration 0015), and drops rows older than 30 days. A missing provider file clears its stored
+readings (migration 0054). A failed read or a partial report does not clear them.
+`usage.Latest` gives each window's last uncleared row with its age, by the database's clock. Without
 `usage.dir` nothing is recorded and every window is unknown.
 *Tests:* `TestReadsContractV1`, `TestOldFilesAreNamedByLength`, `TestV1KeyAndLengthMustAgree`,
 `TestDoubtfulReadingsAreLeftOut`,
 `TestDuplicateWindowTakesTheHigher`, `TestMissingFilesAndFolder`,
 `TestRecorderStoresNewMeasurementsOnce`, `TestRecorderDropsOldReadings`,
-`TestUsageRecorderFollowsTheConfig`.
+`TestUsageRecorderFollowsTheConfig`, `TestStatusLineRefreshesPublishedFigures`, `TestStatusLineLatestChangePerWindow`,
+`TestStatusLineConcurrentSessions`, `TestBudgetFollowsStatusLineInOnePoll`.
 
 **The gate.** `coordinator.budget` holds each provider's limits: the windows it must
 report (e.g. `weekly` only, for a plan that reports no 5-hour window), routine and urgent limits (e.g. routine 75%, urgent 95%), and for

@@ -122,7 +122,10 @@ as stale or reset:
 ```
 
 - `tool` is the file's provider. `updated_at` is when the figures were measured, in Unix seconds.
-  For Claude, use the redraw's time.
+  For a status line, use the redraw's time. A window can give its own `measured_at_us` in Unix
+  microseconds, in or before that second. This preserves the age of a window the redraw
+  did not confirm and distinguishes two changes in the same second. Without it the reader
+  uses `updated_at`.
 - Each window's key is its name, `5h` or `weekly`, and `window_minutes` must be its length: 300
   or 10080.
 - `used_percent` is 0 to 100. `resets_at` (Unix seconds) is optional.
@@ -139,6 +142,59 @@ A window is left out (unknown) when:
 - its `resets_at` has passed.
 
 A file without `schema_version` is read under the older rules in DESIGN §8.
+
+### Reference status line writer
+
+Build [usagewriter](../../cmd/usagewriter) with `go build -o bin/usagewriter ./cmd/usagewriter`.
+Run it as the runner's user on every [Claude Code status line](https://code.claude.com/docs/en/statusline)
+redraw. For example, with the binary installed in `/usr/local/bin`, use this setting for a
+status line that only records usage:
+
+```json
+{"statusLine":{"type":"command","command":"/usr/local/bin/usagewriter -dir /var/lib/coordinator/usage"}}
+```
+
+If you already display a status line, pass the same JSON on standard input to the writer
+and to your display command. The writer prints nothing. Use one writer for all sessions on
+the same plan. The directory must exist and support file locking. Give it a shared group
+and the setgid bit so the service can read `claude.json` (mode `0640`).
+
+The input has a `session_id` and, after a response, `rate_limits.five_hour` and/or
+`rate_limits.seven_day`. The writer compares each window's `used_percentage` and `resets_at`
+with that **session's** previous pair in `.claude-seen.json` (mode `0600`). The first pair
+or a change to either value wins for that window, in the order writers take the directory
+lock. A repeat refreshes the measurement time only if both values still match the published
+window. This keeps a slowly changing weekly percentage fresh. The status line supplies no
+measurement time, so even an idle redraw can keep a matching figure fresh. A missing or
+expired window confirms nothing.
+
+For example, one session reports 40% and another then reports 90%. Redrawing 40% leaves
+90% and its measurement time alone. If the second session now reports 5% with the same
+reset time, the budget sees 5% on the next poll. Redrawing 5% refreshes that reading.
+A new reset time starts a new window even at the same percentage.
+
+### Clear a provider's reading
+
+Remove its file as the writer's user, for example:
+
+```sh
+unlink /var/lib/coordinator/usage/claude.json
+```
+
+Use `codex.json` for the other provider. Leave `.claude-seen.json` in place so idle redraws
+stay ignored. On the next poll that sees the file missing, all its windows count as unknown
+until each gets a newer measurement. The normal one-session limit applies. The coordinator
+keeps the cleared history for the usual 30 days. An unreadable or malformed file does not
+clear stored readings.
+
+To ensure the poll sees the file missing, pause the writer until the next successful poll.
+If the writer publishes a partial report first, the coordinator keeps the previous readings
+for omitted windows until they go stale or reset.
+
+If the writer rejects the history after a clock change, check the clock and wait until it
+catches up with the last measurement. If the history is corrupt, stop the writers and move
+`.claude-seen.json` aside. Resume with fresh responses in all sessions, since the first redraw
+from each session will count as a new figure.
 
 ### `sessions/<tool>-<session id>.json` (version 1)
 

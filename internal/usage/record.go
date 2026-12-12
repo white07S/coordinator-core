@@ -47,14 +47,20 @@ func (r *Recorder) Run(ctx context.Context) error {
 }
 
 // Record stores each reading whose measurement is newer than the last one stored for its
-// provider and window, and drops readings older than Keep.
+// provider and window, clears missing providers and drops readings older than Keep.
 func (r *Recorder) Record(ctx context.Context) error {
-	readings, err := r.Source.Readings(ctx)
+	batch, err := r.Source.Readings(ctx)
 	if err != nil {
 		return err
 	}
 	return r.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
-		for _, x := range readings {
+		for _, provider := range batch.Missing {
+			if _, err := tx.Exec(ctx, `update usage_readings set cleared = true
+				where provider = $1 and not cleared`, provider); err != nil {
+				return err
+			}
+		}
+		for _, x := range batch.Readings {
 			var resets *time.Time
 			if !x.ResetsAt.IsZero() {
 				resets = &x.ResetsAt
@@ -91,7 +97,7 @@ func Latest(ctx context.Context, q interface {
 	rows, err := q.Query(ctx, `
 		select distinct on (window_name) window_name, window_minutes, used_percent::float8, resets_at, measured_at,
 		       extract(epoch from now() - measured_at)::float8
-		  from usage_readings where provider = $1
+		  from usage_readings where not cleared and provider = $1
 		 order by window_name, measured_at desc`, provider)
 	if err != nil {
 		return nil, err
