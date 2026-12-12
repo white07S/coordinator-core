@@ -1,0 +1,6 @@
+Run builds and tests from the worktree root. Commands started in a subfolder run locally.
+For a workspace in a subfolder, use cargo with --manifest-path, a just recipe defined
+in the root justfile, or go with the package path (for example, go test ./api/...).
+Replace the command after -- in these examples with your own.
+{{build}} -- go test ./...
+{{build}} -- cargo test --manifest-path api/Cargo.toml

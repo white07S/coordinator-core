@@ -134,17 +134,24 @@ started it.
 
 ## Running a build
 
-From the root of a Git worktree, pass the runner's file and the command to run.
-Use `--out` once per file you want back, or `--local` to run here.
+Run `coordinator build` from the root of the Git worktree. If you start it in a subfolder,
+the client reports `build: locally (unsupported command)` even with a build host configured.
+For a workspace in a subfolder, stay at the root and pass `--manifest-path` to `cargo`,
+call a `just` recipe defined in the root `justfile`, or give `go` the package path
+(for example, `go test ./api/...`).
+
+Pass the runner's configuration file and the command to run. Use `--out` once per file
+you want back, or `--local` to run here.
 
 ```sh
 coordinator build -config /srv/coordinator/runner.json -- go test ./...
+coordinator build -config /srv/coordinator/runner.json -- cargo test --manifest-path api/Cargo.toml
 coordinator build -config /srv/coordinator/runner.json --out bin/shop -- go build -o bin/shop ./cmd/shop
 coordinator build -config /srv/coordinator/runner.json --local -- cargo test
 ```
 
 With [`build_host`](../../README.md#configuration) configured, the client tries the host for
-`go`, `cargo` and `just`. The runner includes the first example above with the actual paths in
+`go`, `cargo` and `just`. The runner includes the first two examples above with the actual paths in
 each session's first message. Other commands and commands without a configured host run locally.
 The client needs Git, Gitleaks with the `dir` command, OpenSSH and rsync. The two keys must
 have the [forced commands in the design](../DESIGN.md#transport-and-isolation). Both

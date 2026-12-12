@@ -140,8 +140,12 @@ func TestRunnerBuildPromptAndCleanup(t *testing.T) {
 			f.round(t)
 			want := p.Prompt + `
 
-For builds and tests, run this from the worktree root. Replace go test ./... with your go, cargo or just command.
+Run builds and tests from the worktree root. Commands started in a subfolder run locally.
+For a workspace in a subfolder, use cargo with --manifest-path, a just recipe defined
+in the root justfile, or go with the package path (for example, go test ./api/...).
+Replace the command after -- in these examples with your own.
 '/opt/tools/coordinator' build -config '/srv/shop'\''s files/runner.json' -- go test ./...
+'/opt/tools/coordinator' build -config '/srv/shop'\''s files/runner.json' -- cargo test --manifest-path api/Cargo.toml
 `
 			if f.tool.prompt != want {
 				t.Fatalf("prompt %q, want %q", f.tool.prompt, want)

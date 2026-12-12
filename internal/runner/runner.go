@@ -29,6 +29,7 @@ import (
 	"github.com/white07S/coordinator-core/config"
 	"github.com/white07S/coordinator-core/internal/dispatch"
 	"github.com/white07S/coordinator-core/internal/splits"
+	"github.com/white07S/coordinator-core/prompts"
 )
 
 // Spec is a session to start.
@@ -420,8 +421,8 @@ func (r *Runner) do(ctx context.Context, a dispatch.Action) dispatch.DoneReport 
 		}
 		spec := Spec{SessionID: a.SessionID, Payload: a.Payload, Worktree: wt}
 		if r.BuildHost != nil {
-			spec.buildHint = "\n\nFor builds and tests, run this from the worktree root. Replace go test ./... with your go, cargo or just command.\n" +
-				shellQuote(r.Self) + " build -config " + shellQuote(r.ConfigPath) + " -- go test ./...\n"
+			build := shellQuote(r.Self) + " build -config " + shellQuote(r.ConfigPath)
+			spec.buildHint = "\n\n" + strings.ReplaceAll(prompts.Build, "{{build}}", build)
 			spec.Payload.Prompt += spec.buildHint
 		}
 		if a.Payload.Public != nil && a.Payload.Review == nil {
