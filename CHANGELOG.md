@@ -5,6 +5,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.2.15
+
 Upgrading: apply database migration 0054.
 
 - Budget: the [reference status line writer](docs/guides/budget-and-sessions.md#reference-status-line-writer)
