@@ -18,6 +18,8 @@ func cargoGitFixture(t *testing.T) (config.Runner, string, string) {
 	dep := newPushRepo(t)
 	dep.commit("library", "Cargo.toml", "[package]\nname='library'\nversion='0.1.0'\nedition='2021'\n")
 	dep.commit("value", "src/lib.rs", "pub fn value() -> u8 { 42 }\n")
+	// A hash next to this file name can look like a credential to Gitleaks.
+	dep.commit("token type", "src/token.rs", "pub struct Token;\n")
 	dep.git("tag", "v1")
 	put(t, "api/Cargo.toml", "[workspace]\nmembers=['app']\nresolver='2'\n")
 	put(t, "api/app/Cargo.toml", `[package]
@@ -37,6 +39,35 @@ library = { git = "https://example.com/library", tag = "v1" }
 		t.Fatal(err)
 	}
 	return cfg, dir, dep.git("rev-parse", "HEAD")
+}
+
+func TestBuildCargoGitChecksum(t *testing.T) {
+	_, dir, _ := cargoGitFixture(t)
+	buildTool(t, dir, "gitleaks", `print("[]")`)
+	job := t.TempDir()
+	q := BuildRequest{Args: []string{"cargo", "test", "--manifest-path", "api/Cargo.toml"}}
+	if why := stageBuild(t.Context(), job, "", q); why != "" {
+		t.Fatal(why)
+	}
+	data, err := os.ReadFile(filepath.Join(job, "tree", ".cargo/build-sources/library-0.1.0/.cargo-checksum.json"))
+	if err != nil || string(data) != `{"files":{},"package":null}` {
+		t.Fatalf("staged checksum: %q, %v", data, err)
+	}
+}
+
+func TestBuildCargoGitScan(t *testing.T) {
+	needBuildTools(t, "gitleaks")
+	cargoGitFixture(t)
+	job := t.TempDir()
+	q := BuildRequest{Args: []string{"cargo", "test", "--manifest-path", "api/Cargo.toml"}}
+	if why := stageBuild(t.Context(), job, "", q); why != "" {
+		t.Fatal(why)
+	}
+	for _, name := range []string{"src/token.rs", ".cargo-checksum.json"} {
+		if !exists(filepath.Join(job, "scan/files/.cargo/build-sources/library-0.1.0", name)) {
+			t.Errorf("missing from scan: %s", name)
+		}
+	}
 }
 
 func TestBuildCargoGit(t *testing.T) {

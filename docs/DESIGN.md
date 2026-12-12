@@ -2109,6 +2109,11 @@ clean-up. It is part of the `coordinator` program, not a new service.
     `.cargo/build-sources` in the job's snapshot. Cargo's matching source replacements are added
     to the snapshot's Cargo configuration. Registry packages still use the shared cache. Neither
     the sources nor the replacements are installed in the worktree.
+  - For each staged Git package, the client replaces `.cargo-checksum.json` with
+    `{"files":{},"package":null}`. Git sources have no package checksum, and a file name
+    beside its hash can look like a credential. The empty file map gives up Cargo's per-file
+    check on the host. That check guards against accidental edits to vendored files, and the
+    client has just made this copy for the job. The checksum file stays in the normal scan.
   - A local `cargo fetch --frozen` checks that the snapshot resolves with only the registry
     available in a temporary Cargo home. Missing sources, conflicting configuration or a failed
     check mean a local run before SSH. The normal name and content scan covers the final snapshot,

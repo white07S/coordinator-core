@@ -333,6 +333,12 @@ func vendorCargo(ctx context.Context, tree *os.Root, manifests, out []string, pa
 		if filepath.Base(name) != name || os.Rename(filepath.Join(dir, path), filepath.Join(tree.Name(), path)) != nil {
 			return false
 		}
+		// Git packages have no package checksum. Omit the per-file hashes
+		// that can look like credentials next to their file names.
+		checksum := filepath.Join(path, ".cargo-checksum.json")
+		if tree.Remove(checksum) != nil || tree.WriteFile(checksum, []byte(`{"files":{},"package":null}`), 0o600) != nil {
+			return false
+		}
 	}
 	f, err := tree.OpenFile(config, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
