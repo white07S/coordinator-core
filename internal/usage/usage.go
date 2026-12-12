@@ -36,9 +36,15 @@ type Reading struct {
 	MeasuredAt  time.Time
 }
 
+// Batch distinguishes a missing provider file from a failed read or a partial report.
+type Batch struct {
+	Readings []Reading
+	Missing  []string
+}
+
 // Source gives the latest readings of every provider it has, each with its measurement time.
 type Source interface {
-	Readings(ctx context.Context) ([]Reading, error)
+	Readings(ctx context.Context) (Batch, error)
 }
 
 // Dir reads <Path>/<provider>.json.
@@ -48,41 +54,50 @@ type Dir struct {
 	Now  func() time.Time // tests
 }
 
+func (d Dir) now() time.Time {
+	if d.Now != nil {
+		return d.Now()
+	}
+	return time.Now()
+}
+
 // future is how far ahead of this machine's clock a measurement may claim to be.
 const future = 5 * time.Minute
 
 type file struct {
-	SchemaVersion *int   `json:"schema_version"`
-	Tool          string `json:"tool"`
-	UpdatedAt     int64  `json:"updated_at"`
-	Windows       map[string]struct {
-		UsedPercent   *float64 `json:"used_percent"`
-		ResetsAt      *int64   `json:"resets_at"`
-		WindowMinutes *int     `json:"window_minutes"`
-	} `json:"windows"`
-	Unavailable map[string]string `json:"unavailable_windows"`
+	SchemaVersion *int              `json:"schema_version"`
+	Tool          string            `json:"tool"`
+	UpdatedAt     int64             `json:"updated_at"`
+	Windows       map[string]window `json:"windows"`
+	Unavailable   map[string]string `json:"unavailable_windows"`
+}
+
+type window struct {
+	UsedPercent   *float64 `json:"used_percent"`
+	ResetsAt      *int64   `json:"resets_at"`
+	WindowMinutes *int     `json:"window_minutes"`
+	MeasuredAtUS  int64    `json:"measured_at_us,omitempty"`
 }
 
 // Readings reads each provider's file; a missing file is no reading, a bad one is logged and
 // gives no reading. Only a folder that cannot be read at all is an error.
-func (d Dir) Readings(ctx context.Context) ([]Reading, error) {
+func (d Dir) Readings(ctx context.Context) (Batch, error) {
 	if _, err := os.Stat(d.Path); err != nil {
-		return nil, fmt.Errorf("usage: %w", err)
+		return Batch{}, fmt.Errorf("usage: %w", err)
 	}
-	now := time.Now()
-	if d.Now != nil {
-		now = d.Now()
-	}
-	var out []Reading
+	now := d.now()
+	var out Batch
 	for _, p := range Providers {
 		rs, err := d.read(p, now)
 		if err != nil {
-			if !errors.Is(err, fs.ErrNotExist) {
+			if errors.Is(err, fs.ErrNotExist) {
+				out.Missing = append(out.Missing, p)
+			} else {
 				d.log().Warn("usage: reading ignored", "provider", p, "err", err)
 			}
 			continue
 		}
-		out = append(out, rs...)
+		out.Readings = append(out.Readings, rs...)
 	}
 	return out, nil
 }
@@ -115,11 +130,18 @@ func (d Dir) read(provider string, now time.Time) ([]Reading, error) {
 			d.log().Warn("usage: window ignored: its name and length do not agree", "provider", provider, "key", key)
 			continue
 		}
-		if w.UsedPercent == nil || math.IsNaN(*w.UsedPercent) || *w.UsedPercent < 0 || *w.UsedPercent > 100 {
+		if !validPercent(w.UsedPercent) {
 			d.log().Warn("usage: window without a valid percentage ignored", "provider", provider, "window", name)
 			continue
 		}
 		r := Reading{Provider: provider, Window: name, Minutes: minutes, UsedPercent: *w.UsedPercent, MeasuredAt: measured}
+		if w.MeasuredAtUS != 0 {
+			r.MeasuredAt = time.UnixMicro(w.MeasuredAtUS)
+			if w.MeasuredAtUS < 0 || r.MeasuredAt.Unix() > f.UpdatedAt || r.MeasuredAt.After(now.Add(future)) {
+				d.log().Warn("usage: invalid measurement time", "provider", provider, "window", name)
+				continue
+			}
+		}
 		if w.ResetsAt != nil && *w.ResetsAt > 0 {
 			r.ResetsAt = time.Unix(*w.ResetsAt, 0)
 			if !r.ResetsAt.After(now) {
@@ -136,6 +158,10 @@ func (d Dir) read(provider string, now time.Time) ([]Reading, error) {
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+func validPercent(p *float64) bool {
+	return p != nil && !math.IsNaN(*p) && *p >= 0 && *p <= 100
 }
 
 // windowName names a window by its length (the contract, docs/DESIGN.md §8):

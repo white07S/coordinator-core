@@ -5,6 +5,12 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+Upgrading: apply database migration 0054.
+
+- Budget: the [reference status line writer](docs/guides/budget-and-sessions.md#reference-status-line-writer)
+  reports a usage drop within a window on the next poll. Matching redraws keep the reading
+  fresh. An idle session repeating an older figure cannot undo the drop. The next poll that
+  sees a provider's file missing clears its readings.
 - runner: [`coordinator build`](docs/guides/operations.md#running-a-build) can run Go, Cargo and
   just commands on a configured build host after a credential scan, with local fallback.
 - runner: with a build host configured, sessions receive the build command at startup. Worktree

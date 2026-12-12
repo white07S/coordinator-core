@@ -297,7 +297,7 @@ func readProviders(ctx context.Context, tx pgx.Tx, in Inputs, snap *Snapshot) er
 			}
 		}
 		rows, err := tx.Query(ctx, `select distinct on (window_name) window_name, used_percent::float8, resets_at, measured_at, read_at
-			  from usage_readings where provider = $1 order by window_name, measured_at desc`, name)
+			  from usage_readings where not cleared and provider = $1 order by window_name, measured_at desc`, name)
 		if err != nil {
 			return err
 		}
