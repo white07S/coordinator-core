@@ -2089,13 +2089,17 @@ clean-up. It is part of the `coordinator` program, not a new service.
   use, and divide the memory left for jobs by it, rounding down. Processors are shared, which only
   slows jobs. A hard cap, if wanted, is the host's own (a limit on the account in its service
   manager). A job the host kills counts as a remote failure (see Fallback).
-- **Dependencies.** Download new dependencies locally first (`go mod download` or `cargo fetch`).
+- **Dependencies.** Download new dependencies locally first (`go mod download` or `cargo fetch --locked`).
   The host has no network. Jobs share read-only copies of Go's module cache without `cache/vcs`
   and Cargo's `registry` under `copy/modules/`. These caches are copied without scanning and can
   include private packages. Cargo's home configuration, credentials and `git` folder never travel.
-  - Before connecting, the client reads the staged `Cargo.lock` files, including those in nested
-    workspaces. A Git dependency in an ignored lock beside a manifest keeps Cargo and just
-    commands local. Otherwise `cargo metadata --frozen --all-features` locates the locked Git
+  - Before connecting, the client checks only the lock for the selected Cargo workspace.
+    It uses the root manifest by default and asks `cargo locate-project --workspace` which
+    workspace owns a nested `--manifest-path`. A `just` recipe can use several workspaces,
+    so the client checks all locks and stages every workspace with a locked Git dependency.
+    Go commands skip Cargo staging. A Git dependency in an ignored lock keeps the command local.
+  - Run the local fetch without `--target` because metadata and vendoring need packages for
+    every platform. Then `cargo metadata --frozen --all-features` locates the locked Git
     checkouts. Git reads the local configuration of both the checkout and its database. URL user
     information, unexpected settings (including credential helpers, tokens and `insteadOf`
     rewrites), or a checkout with links or nested repositories keep the command local. Cargo can
@@ -2131,7 +2135,10 @@ possible, and never queued.
 
 - **A possible credential:** the scan above has a hit or fails.
 - **Cargo:** a lock cannot be read or a Git dependency cannot safely be staged and resolved
-  offline. The reason names the source host when known and omits the URL and tool diagnostics.
+  offline. The reason names the failed step, the workspace manifest and the local
+  `cargo fetch --locked --manifest-path <manifest>` command. It identifies unsafe sources
+  by host and omits URLs and tool diagnostics. A shared vendor failure lists all manifests
+  passed to that invocation.
 - **Absent:** SSH does not connect within `connect_timeout`, or a copy stalls (`rsync --timeout`).
 - **Busy:** the agent holds `-slots` file locks and one per job folder, tried without waiting. None
   free: it answers "busy" at once.

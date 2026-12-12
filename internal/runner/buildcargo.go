@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
+	"io"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -46,71 +49,145 @@ func cargoGitHost(raw string) (string, bool) {
 	return host, true
 }
 
-// Read the staged locks even for a just recipe or a nested workspace. Cargo
-// diagnostics can contain the whole URL. Only report the parsed hostname.
-func stageCargo(ctx context.Context, worktree, tree *os.Root, locks map[string]bool, q BuildRequest) string {
-	var manifests []string
-	sources := map[string]string{}
-	var hosts []string
-	for path, staged := range locks {
-		root := tree
-		if !staged {
-			root = worktree
+// Ask Cargo which workspace owns a member. Arguments after -- belong to
+// the program or test harness and cannot select a different workspace.
+func cargoWorkspace(ctx context.Context, tree *os.Root, args []string) (string, string) {
+	manifest := "Cargo.toml"
+	flags := flag.NewFlagSet("cargo", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.StringVar(&manifest, "manifest-path", manifest, "")
+	flags.StringVar(&manifest, "m", manifest, "")
+	for i, arg := range args {
+		if arg == "--" {
+			break
 		}
-		info, err := buildFile(root, path)
-		if !staged && errors.Is(err, fs.ErrNotExist) {
+		end := i + 1
+		switch {
+		case arg == "--manifest-path", arg == "-m":
+			end = min(end+1, len(args))
+		case strings.HasPrefix(arg, "--manifest-path="), strings.HasPrefix(arg, "-m="):
+		default:
 			continue
 		}
-		if err != nil || !info.Mode().IsRegular() {
-			return "cargo: unreadable lock file"
-		}
-		var lock struct {
-			Package []struct{ Source string }
-		}
-		data, err := root.ReadFile(path)
-		if err != nil || toml.Unmarshal(data, &lock) != nil {
-			return "cargo: unreadable lock file"
-		}
-		hasGit := false
-		for _, pkg := range lock.Package {
-			raw, ok := strings.CutPrefix(pkg.Source, "git+")
-			if !ok {
-				continue
-			}
-			host, safe := cargoGitHost(raw)
-			if !safe {
-				return strings.TrimSpace("cargo: unsafe git source " + host)
-			}
-			if !staged {
-				return "cargo: ignored lock for git source " + host
-			}
-			if !slices.Contains(hosts, host) {
-				hosts = append(hosts, host)
-			}
-			sources[pkg.Source] = host
-			hasGit = true
-		}
-		if hasGit {
-			manifests = append(manifests, filepath.Join(filepath.Dir(path), "Cargo.toml"))
+		if flags.NFlag() != 0 || flags.Parse(args[i:end]) != nil {
+			return "", "unsupported command"
 		}
 	}
-	if len(manifests) == 0 || q.Args[0] == "go" {
+	if !filepath.IsLocal(manifest) || strings.ContainsAny(manifest, ":\r\n") || filepath.Base(manifest) != "Cargo.toml" {
+		return "", "unsupported command"
+	}
+	manifest = filepath.Clean(manifest)
+	if manifest == "Cargo.toml" {
+		return manifest, ""
+	}
+	info, err := buildFile(tree, manifest)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", "unsupported command"
+	}
+	cmd := exec.CommandContext(ctx, "cargo", "locate-project", "--workspace", "--frozen", "--manifest-path", manifest)
+	cmd.Dir = tree.Name()
+	data, err := cmd.Output()
+	var result struct{ Root string }
+	if err != nil || json.Unmarshal(data, &result) != nil {
+		return "", cargoReason(manifest, "workspace lookup failed")
+	}
+	root, err := filepath.Rel(tree.Name(), result.Root)
+	if err != nil || !filepath.IsLocal(root) || filepath.Base(root) != "Cargo.toml" {
+		return "", cargoReason(manifest, "workspace lookup failed")
+	}
+	return root, ""
+}
+
+// Never include Cargo diagnostics or source URLs. Quote unusual paths so
+// the suggested command remains a single shell command.
+func cargoReason(manifest, failure string) string {
+	if strings.ContainsAny(manifest, ":\r\n") {
+		return "secret: a file name"
+	}
+	if strings.HasPrefix(manifest, "-") {
+		manifest = "./" + manifest
+	}
+	for _, part := range strings.Split(manifest, "/") {
+		if !jobName.MatchString(part) {
+			manifest = shellQuote(manifest)
+			break
+		}
+	}
+	return "cargo: " + failure + " for " + manifest + ". Run cargo fetch --locked --manifest-path " + manifest
+}
+
+func cargoLockSources(worktree, tree *os.Root, path string, staged bool) (map[string]string, string) {
+	root := tree
+	if !staged {
+		root = worktree
+	}
+	info, err := buildFile(root, path)
+	if !staged && errors.Is(err, fs.ErrNotExist) {
+		return nil, ""
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, "unreadable lock file"
+	}
+	var lock struct {
+		Package []struct{ Source string }
+	}
+	data, err := root.ReadFile(path)
+	if err != nil || toml.Unmarshal(data, &lock) != nil {
+		return nil, "unreadable lock file"
+	}
+	sources := map[string]string{}
+	for _, pkg := range lock.Package {
+		raw, ok := strings.CutPrefix(pkg.Source, "git+")
+		if !ok {
+			continue
+		}
+		host, safe := cargoGitHost(raw)
+		if !safe {
+			return nil, strings.TrimSpace("unsafe git source " + host)
+		}
+		if !staged {
+			return nil, "ignored lock for git source " + host
+		}
+		sources[pkg.Source] = host
+	}
+	return sources, ""
+}
+
+func stageCargo(ctx context.Context, worktree, tree *os.Root, locks map[string]bool, q BuildRequest) string {
+	if q.Args[0] == "go" || len(locks) == 0 {
 		return ""
 	}
-	// Cargo reports resolution failures in free text, which may contain
-	// secrets. Name the candidate hosts without echoing the diagnostic.
-	candidates := strings.Join(hosts, ", ")
-	home, err := cargoHome()
-	if err != nil {
-		return "cargo: unavailable git source " + candidates
+	// A just recipe can enter any workspace. Only a direct Cargo command
+	// tells us which lock to inspect.
+	if q.Args[0] == "cargo" {
+		manifest, why := cargoWorkspace(ctx, tree, q.Args[1:])
+		if why != "" {
+			return why
+		}
+		path := filepath.Join(filepath.Dir(manifest), "Cargo.lock")
+		locks = map[string]bool{path: locks[path]}
 	}
-	// Ask Cargo for the exact checkouts, including optional dependencies.
-	// Never guess its URL hashes or its rules for deduplicating sources.
+	var manifests []string
 	checked := map[string]bool{}
 	packages := map[string]bool{}
-	for _, manifest := range manifests {
-		cmd := exec.CommandContext(ctx, "cargo", "metadata", "--frozen", "--all-features", "--format-version=1", "--manifest-path", filepath.Join("tree", manifest))
-		cmd.Dir = filepath.Dir(tree.Name())
+	home, err := cargoHome()
+	for _, path := range slices.Sorted(maps.Keys(locks)) {
+		manifest := filepath.Join(filepath.Dir(path), "Cargo.toml")
+		sources, why := cargoLockSources(worktree, tree, path, locks[path])
+		if why != "" {
+			return cargoReason(manifest, why)
+		}
+		if len(sources) == 0 {
+			continue
+		}
+		if err != nil {
+			return cargoReason(manifest, "Cargo home lookup failed")
+		}
+		manifests = append(manifests, manifest)
+		// Ask Cargo for the exact checkouts, including optional dependencies.
+		// Never guess its URL hashes or its rules for deduplicating sources.
+		cmd := exec.CommandContext(ctx, "cargo", "metadata", "--frozen", "--all-features", "--format-version=1", "--manifest-path", manifest)
+		cmd.Dir = tree.Name()
 		data, err := cmd.Output()
 		var result struct {
 			Packages []struct {
@@ -119,7 +196,8 @@ func stageCargo(ctx context.Context, worktree, tree *os.Root, locks map[string]b
 			}
 		}
 		if err != nil || json.Unmarshal(data, &result) != nil {
-			return "cargo: unavailable git source " + candidates
+			hosts := slices.Compact(slices.Sorted(maps.Values(sources)))
+			return cargoReason(manifest, "metadata failed with git sources from "+strings.Join(hosts, ", "))
 		}
 		for _, pkg := range result.Packages {
 			if !strings.HasPrefix(pkg.Source, "git+") {
@@ -127,24 +205,33 @@ func stageCargo(ctx context.Context, worktree, tree *os.Root, locks map[string]b
 			}
 			host, ok := sources[pkg.Source]
 			if !ok {
-				return "cargo: unexpected git source"
+				return cargoReason(manifest, "unexpected git source in metadata")
 			}
 			if !checked[pkg.Source] && !safeCargoCheckout(ctx, home, pkg.Manifest) {
-				return "cargo: unsafe git source " + host
+				return cargoReason(manifest, "unsafe git source "+host)
 			}
 			checked[pkg.Source] = true
 			packages[pkg.Name+"-"+pkg.Version] = true
 		}
-	}
-	for source, host := range sources {
-		if !checked[source] {
-			return "cargo: unavailable git source " + host
+		for source, host := range sources {
+			if !checked[source] {
+				return cargoReason(manifest, "metadata missing git source "+host)
+			}
 		}
 	}
-	if !vendorCargo(ctx, tree, manifests, q.Out, packages) || !verifyCargo(ctx, tree, manifests, home) {
-		return "cargo: cannot stage git source " + candidates
+	if len(manifests) == 0 {
+		return ""
 	}
-	return ""
+	if !vendorCargo(ctx, tree, manifests, q.Out, packages) {
+		// A single vendor invocation covers every --sync manifest. Cargo
+		// identifies the failing one only in its unredacted diagnostics.
+		var reasons []string
+		for _, manifest := range manifests {
+			reasons = append(reasons, cargoReason(manifest, "vendor failed"))
+		}
+		return strings.Join(reasons, ". ")
+	}
+	return verifyCargo(ctx, tree, manifests, home)
 }
 
 // Only accept the local settings Cargo creates. Git reads the files, with
@@ -222,19 +309,21 @@ func vendorCargo(ctx context.Context, tree *os.Root, manifests, out []string, pa
 	// Vendor outside the tree. Registry crates already travel in the
 	// shared cache, so move only the Git packages into the job.
 	dir := filepath.Dir(tree.Name())
-	args := []string{"vendor", "--frozen", "--versioned-dirs", "--manifest-path", filepath.Join("tree", manifests[0])}
+	args := []string{"vendor", "--frozen", "--versioned-dirs", "--manifest-path", manifests[0]}
 	for _, manifest := range manifests[1:] {
-		args = append(args, "--sync", filepath.Join("tree", manifest))
+		args = append(args, "--sync", manifest)
 	}
-	cmd := exec.CommandContext(ctx, "cargo", append(args, sources)...)
-	cmd.Dir = dir
+	destination := filepath.Join("..", sources)
+	cmd := exec.CommandContext(ctx, "cargo", append(args, destination)...)
+	cmd.Dir = tree.Name()
 	data, err := cmd.Output()
 	var replacement struct {
 		Source map[string]map[string]string `toml:"source"`
 	}
-	if err != nil || toml.Unmarshal(data, &replacement) != nil || replacement.Source["vendored-sources"]["directory"] != sources {
+	if err != nil || toml.Unmarshal(data, &replacement) != nil || replacement.Source["vendored-sources"]["directory"] != destination {
 		return false
 	}
+	replacement.Source["vendored-sources"]["directory"] = sources
 	delete(replacement.Source, "crates-io")
 	if tree.Mkdir(sources, 0o700) != nil {
 		return false
@@ -256,18 +345,18 @@ func vendorCargo(ctx context.Context, tree *os.Root, manifests, out []string, pa
 }
 
 // Prove the snapshot resolves with only the registry before SSH.
-func verifyCargo(ctx context.Context, tree *os.Root, manifests []string, home string) bool {
+func verifyCargo(ctx context.Context, tree *os.Root, manifests []string, home string) string {
 	clean := filepath.Join(filepath.Dir(tree.Name()), "cargo-home")
 	if os.Mkdir(clean, 0o700) != nil || os.Symlink(filepath.Join(home, "registry"), filepath.Join(clean, "registry")) != nil {
-		return false
+		return cargoReason(manifests[0], "offline check setup failed")
 	}
 	for _, manifest := range manifests {
 		cmd := exec.CommandContext(ctx, "cargo", "fetch", "--frozen", "--manifest-path", manifest)
 		cmd.Dir = tree.Name()
 		cmd.Env = append(os.Environ(), "CARGO_HOME="+clean)
 		if cmd.Run() != nil {
-			return false
+			return cargoReason(manifest, "offline check failed")
 		}
 	}
-	return true
+	return ""
 }

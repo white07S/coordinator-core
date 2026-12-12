@@ -58,6 +58,7 @@ func stageBuild(ctx context.Context, dir, cache string, q BuildRequest) string {
 		return unknown
 	}
 	defer dst.Close()
+	var refused []string
 	locks := map[string]bool{}
 	for _, path := range strings.Split(string(files), "\x00") {
 		if path == "" || privateBuildPath(path) {
@@ -72,6 +73,10 @@ func stageBuild(ctx context.Context, dir, cache string, q BuildRequest) string {
 		}
 		if err != nil {
 			return unknown
+		}
+		if credentialName(path) {
+			refused = append(refused, path)
+			continue
 		}
 		switch filepath.Base(path) {
 		case "Cargo.lock":
@@ -98,15 +103,16 @@ func stageBuild(ctx context.Context, dir, cache string, q BuildRequest) string {
 			return unknown
 		}
 	}
-	if why := stageCargo(ctx, src, dst, locks, q); why != "" {
-		return why
+	if len(refused) == 0 {
+		if why := stageCargo(ctx, src, dst, locks, q); why != "" {
+			return why
+		}
 	}
-
-	return scanBuildTree(ctx, dir, cache, dst, q)
+	return scanBuildTree(ctx, dir, cache, dst, q, refused)
 }
 
 // Check the final snapshot, including Cargo's generated files.
-func scanBuildTree(ctx context.Context, dir, cache string, dst *os.Root, q BuildRequest) string {
+func scanBuildTree(ctx context.Context, dir, cache string, dst *os.Root, q BuildRequest, refused []string) string {
 	const unknown = "secret: a file name"
 	var last map[string]string
 	if data, err := os.ReadFile(cache); err == nil {
@@ -120,7 +126,9 @@ func scanBuildTree(ctx context.Context, dir, cache string, dst *os.Root, q Build
 		names.WriteString(p + "\n")
 	}
 	hashes := map[string]string{}
-	var refused string
+	for _, path := range refused {
+		names.WriteString(path + "\n")
+	}
 	err := fs.WalkDir(dst.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || ctx.Err() != nil || !fs.ValidPath(path) || privateBuildPath(path) {
 			return fs.ErrInvalid
@@ -130,7 +138,7 @@ func scanBuildTree(ctx context.Context, dir, cache string, dst *os.Root, q Build
 		}
 		names.WriteString(path + "\n")
 		if credentialName(path) {
-			refused = path
+			refused = append(refused, path)
 			return nil
 		}
 		if entry.Type()&fs.ModeSymlink != 0 {
@@ -180,8 +188,8 @@ func scanBuildTree(ctx context.Context, dir, cache string, dst *os.Root, q Build
 	if hit := scanBuild(ctx, dir); hit != "" {
 		return "secret: " + hit
 	}
-	if refused != "" {
-		return "secret: " + refused
+	if len(refused) != 0 {
+		return "secret: " + refused[0]
 	}
 	return ""
 }
