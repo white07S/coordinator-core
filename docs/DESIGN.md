@@ -1041,7 +1041,7 @@ files before it are read too):
 
 | File | Written by | Holds |
 |---|---|---|
-| `claude.json` | the Claude Code status line, when a session's rate limits change | the latest change per window across sessions, including drops ([reference writer](guides/budget-and-sessions.md#reference-status-line-writer)) |
+| `claude.json` | the Claude Code status line, when a session changes or confirms a figure | the latest change per window across sessions, including drops, with the time it was last confirmed ([reference writer](guides/budget-and-sessions.md#reference-status-line-writer)) |
 | `codex.json` | a timer of the deployment | `account/rateLimits/read`: some plans report only a weekly window |
 
 **Readings.** `usage.Source` is the boundary (Extension points); `usage.Dir` the one
@@ -1068,7 +1068,7 @@ readings (migration 0054). A failed read or a partial report does not clear them
 `TestDoubtfulReadingsAreLeftOut`,
 `TestDuplicateWindowTakesTheHigher`, `TestMissingFilesAndFolder`,
 `TestRecorderStoresNewMeasurementsOnce`, `TestRecorderDropsOldReadings`,
-`TestUsageRecorderFollowsTheConfig`, `TestStatusLineLatestChangePerWindow`,
+`TestUsageRecorderFollowsTheConfig`, `TestStatusLineRefreshesPublishedFigures`, `TestStatusLineLatestChangePerWindow`,
 `TestStatusLineConcurrentSessions`, `TestBudgetFollowsStatusLineInOnePoll`.
 
 **The gate.** `coordinator.budget` holds each provider's limits: the windows it must

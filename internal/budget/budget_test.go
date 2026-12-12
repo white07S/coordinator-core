@@ -445,12 +445,8 @@ func TestDecideFailedLogin(t *testing.T) {
 func TestBudgetFollowsStatusLineInOnePoll(t *testing.T) {
 	s := db(t)
 	at := time.Now().Add(-time.Minute).Truncate(time.Second)
-	d := usage.Dir{Path: t.TempDir(), Now: func() time.Time { return at }}
-	other := fmt.Sprintf(`{"schema_version":1,"tool":"codex","updated_at":%d,
-		"windows":{"weekly":{"used_percent":30,"window_minutes":10080}}}`, at.Unix())
-	if err := os.WriteFile(filepath.Join(d.Path, "codex.json"), []byte(other), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	measured := at.Add(-30 * time.Minute)
+	d := usage.Dir{Path: t.TempDir(), Now: func() time.Time { return measured }}
 	rec := usage.Recorder{Store: s, Source: d}
 	redraw := func(used float64) {
 		t.Helper()
@@ -469,6 +465,16 @@ func TestBudgetFollowsStatusLineInOnePoll(t *testing.T) {
 		return evaluate(t, s, example, "claude")
 	}
 	redraw(90)
+	if st := poll(); st.Known || len(st.Unknown) != 2 {
+		t.Fatalf("before confirmation, both windows should be stale: %+v", st)
+	}
+	measured = at
+	other := fmt.Sprintf(`{"schema_version":1,"tool":"codex","updated_at":%d,
+		"windows":{"weekly":{"used_percent":30,"window_minutes":10080}}}`, at.Unix())
+	if err := os.WriteFile(filepath.Join(d.Path, "codex.json"), []byte(other), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	redraw(90) // same percentages and reset times, fresh measurement
 	if st := poll(); !st.Known || !example.OverLimit(st, Routine) {
 		t.Fatalf("before reset: %+v", st)
 	}
@@ -491,6 +497,7 @@ func TestBudgetFollowsStatusLineInOnePoll(t *testing.T) {
 		t.Fatalf("only the short window changed: %+v", st)
 	}
 	at = at.Add(time.Minute) // both reset times change
+	measured = at
 	redraw(12)
 	if st := poll(); !st.Known || st.Used != 12 {
 		t.Fatalf("after new reading: %+v", st)
