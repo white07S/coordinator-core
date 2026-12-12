@@ -5,6 +5,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+## v0.2.16
+
 - runner: [builds on the offline host](docs/guides/operations.md#running-a-build) now use
   scanned, vendored copies of locked Cargo Git dependencies for the selected workspace.
   A `just` recipe checks all workspaces. Local fallback reports the failed step, manifest
