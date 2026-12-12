@@ -106,8 +106,8 @@ func remoteBuild(ctx context.Context, cfg config.Runner, q BuildRequest, stdout,
 	}
 	defer removeTree(dir)
 	cache := filepath.Join(job, "hashes")
-	if hit := stageBuild(ctx, dir, cache, q); hit != "" {
-		return 0, "secret: " + hit
+	if why := stageBuild(ctx, dir, cache, q); why != "" {
+		return 0, why
 	}
 
 	return runOnHost(ctx, cfg.BuildHost, q, dir, cache, stdout, stderr)

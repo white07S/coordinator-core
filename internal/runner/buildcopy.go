@@ -64,15 +64,8 @@ func sendBuild(ctx context.Context, h *config.BuildHost, dir string, q BuildRequ
 		}
 	}
 	if q.Args[0] != "go" {
-		home := os.Getenv("CARGO_HOME")
-		if home == "" {
-			user, err := os.UserHomeDir()
-			if err != nil {
-				return false
-			}
-			home = filepath.Join(user, ".cargo")
-		}
-		if !syncCache(filepath.Join(home, "registry"), "cargo") {
+		home, err := cargoHome()
+		if err != nil || !syncCache(filepath.Join(home, "registry"), "cargo") {
 			return false
 		}
 	}

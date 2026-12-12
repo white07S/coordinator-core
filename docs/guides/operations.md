@@ -166,8 +166,24 @@ its default rules skip. Use `--local` for sensitive trees.
 
 Download dependencies locally first (`go mod download` or `cargo fetch`). The Go module cache
 except `cache/vcs` and Cargo's registry are copied as needed, including private packages,
-without scanning. The host gets no Git history, network or session environment. It streams
-output and returns the command's exit code. Only requested regular files inside the tree
+without scanning. The host gets no Git history, network or session environment.
+
+For a workspace with Git dependencies, make sure its `Cargo.lock` is included in the staged
+files. An ignored lock with Git sources keeps the command local. For a nested workspace,
+run `cargo fetch --locked --manifest-path api/Cargo.toml` locally.
+The client vendors the locked Git packages into the temporary copy, adds a Cargo source
+replacement there, checks offline resolution and scans the result. The worktree stays unchanged.
+Cargo's home configuration, credentials, Git databases and checkouts stay local.
+
+If a source is missing, the command runs locally before any connection. For example,
+`build: locally (cargo: unavailable git source example.com)` means you can fetch locally
+and retry. URL user information, credential helpers, tokens, URL rewrites or other unexpected
+Git settings in the cached repositories give `cargo: unsafe git source example.com`. This
+also covers checkouts containing links or nested repositories. The reason omits the URL.
+A conflict with `.cargo/build-sources` or a failed offline check gives `cargo: cannot stage
+git source example.com`.
+
+The host streams output and returns the command's exit code. Only requested regular files inside the tree
 can come back. Links, `.git` and private folders are excluded. Build locally if you need
 Cargo's target folder.
 

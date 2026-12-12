@@ -2089,13 +2089,26 @@ clean-up. It is part of the `coordinator` program, not a new service.
   use, and divide the memory left for jobs by it, rounding down. Processors are shared, which only
   slows jobs. A hard cap, if wanted, is the host's own (a limit on the account in its service
   manager). A job the host kills counts as a remote failure (see Fallback).
-- **Dependencies** are copied beforehand into `copy/modules/`, read-only to jobs: Go's module
-  cache without `cache/vcs`, and the `registry` folder of Cargo's home. Never Cargo's credentials,
-  its configuration or its `git` folder, nor Go's `cache/vcs` (a stored remote URL can hold a
-  token). They are not scanned: they are public packages or the deployment's own modules, as the
-  package tools downloaded them, not places for credentials. The host therefore downloads nothing.
-  The source of a private module does reach it. A new dependency is first downloaded locally (`go mod download`,
-  `cargo fetch`).
+- **Dependencies.** Download new dependencies locally first (`go mod download` or `cargo fetch`).
+  The host has no network. Jobs share read-only copies of Go's module cache without `cache/vcs`
+  and Cargo's `registry` under `copy/modules/`. These caches are copied without scanning and can
+  include private packages. Cargo's home configuration, credentials and `git` folder never travel.
+  - Before connecting, the client reads the staged `Cargo.lock` files, including those in nested
+    workspaces. A Git dependency in an ignored lock beside a manifest keeps Cargo and just
+    commands local. Otherwise `cargo metadata --frozen --all-features` locates the locked Git
+    checkouts. Git reads the local configuration of both the checkout and its database. URL user
+    information, unexpected settings (including credential helpers, tokens and `insteadOf`
+    rewrites), or a checkout with links or nested repositories keep the command local. Cargo can
+    follow links while vendoring.
+  - The client uses `cargo vendor --frozen --versioned-dirs` so Cargo selects the package files
+    without sending repository history or stored remote URLs. Only the Git packages go into
+    `.cargo/build-sources` in the job's snapshot. Cargo's matching source replacements are added
+    to the snapshot's Cargo configuration. Registry packages still use the shared cache. Neither
+    the sources nor the replacements are installed in the worktree.
+  - A local `cargo fetch --frozen` checks that the snapshot resolves with only the registry
+    available in a temporary Cargo home. Missing sources, conflicting configuration or a failed
+    check mean a local run before SSH. The normal name and content scan covers the final snapshot,
+    including vendored code and generated configuration.
 - **What comes back:** output as it is written, and the exit code, which the agent also writes to a
   result file. No result file means the host failed, which keeps a broken connection apart from a
   failing command. Files return only when named, `--out <path>` (repeatable): the agent puts those
@@ -2117,6 +2130,8 @@ answer, or when something may not be sent. It is decided before the command star
 possible, and never queued.
 
 - **A possible credential:** the scan above has a hit or fails.
+- **Cargo:** a lock cannot be read or a Git dependency cannot safely be staged and resolved
+  offline. The reason names the source host when known and omits the URL and tool diagnostics.
 - **Absent:** SSH does not connect within `connect_timeout`, or a copy stalls (`rsync --timeout`).
 - **Busy:** the agent holds `-slots` file locks and one per job folder, tried without waiting. None
   free: it answers "busy" at once.
@@ -2183,7 +2198,7 @@ are the host's, in the agent key's line above.
 
 - **In the session's and the runner's log:** each command starts with one line, `build: on the build
   host` or `build: locally (busy)`; the reasons are `off`, `unsupported command`, `asked`, `absent`,
-  `secret`, `busy`, `full`, `toolchain`, `lost` and, for a reproducer, `confirming`. For `secret`
+  `secret`, `cargo`, `busy`, `full`, `toolchain`, `lost` and, for a reproducer, `confirming`. For `secret`
   the log line also says where: `build: locally (secret: config/app.pem)`.
 - **On the dashboard:** `coordinator build` appends each run (session, where, reason, duration, exit
   code) to a file in the runner's `state_dir`; the runner sends the new lines with its sync, as it

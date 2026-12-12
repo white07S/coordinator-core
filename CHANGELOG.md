@@ -5,6 +5,10 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- runner: [builds on the offline host](docs/guides/operations.md#running-a-build) now use
+  scanned, vendored copies of locked Cargo Git dependencies. Unsafe or missing sources keep
+  the command local with a reason that omits the URL.
+
 ## v0.2.15
 
 Upgrading: apply database migration 0054.

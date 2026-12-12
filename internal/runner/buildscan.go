@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -34,13 +35,7 @@ func credentialName(path string) bool {
 // Changed regular files have a second name under scan/files so gitleaks
 // sees their original paths without reading unchanged content again.
 func stageBuild(ctx context.Context, dir, cache string, q BuildRequest) string {
-	const unknown = "a file name"
-	var last map[string]string
-	if data, err := os.ReadFile(cache); err == nil {
-		if json.Unmarshal(data, &last) != nil {
-			last = nil
-		}
-	}
+	const unknown = "secret: a file name"
 	ls := exec.CommandContext(ctx, "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate",
 		"--", ".", ":(exclude)"+workerDir, ":(exclude)"+reviewDirPrefix+"*")
 	// Git can omit an unreadable directory with a warning and exit zero.
@@ -63,13 +58,7 @@ func stageBuild(ctx context.Context, dir, cache string, q BuildRequest) string {
 		return unknown
 	}
 	defer dst.Close()
-	var names strings.Builder
-	names.WriteString(q.Job + "\n")
-	for _, p := range q.Out {
-		names.WriteString(p + "\n")
-	}
-	hashes := map[string]string{}
-	var refused string
+	locks := map[string]bool{}
 	for _, path := range strings.Split(string(files), "\x00") {
 		if path == "" || privateBuildPath(path) {
 			continue
@@ -84,10 +73,15 @@ func stageBuild(ctx context.Context, dir, cache string, q BuildRequest) string {
 		if err != nil {
 			return unknown
 		}
-		names.WriteString(path + "\n")
-		if credentialName(path) {
-			refused = path
-			continue
+		switch filepath.Base(path) {
+		case "Cargo.lock":
+			locks[path] = true
+		case "Cargo.toml":
+			// A lock ignored by Git cannot travel with the workspace.
+			lock := filepath.Join(filepath.Dir(path), "Cargo.lock")
+			if !locks[lock] && q.Args[0] != "go" {
+				locks[lock] = false
+			}
 		}
 		switch {
 		case info.Mode()&fs.ModeSymlink != 0:
@@ -95,23 +89,82 @@ func stageBuild(ctx context.Context, dir, cache string, q BuildRequest) string {
 			if err != nil || !utf8.ValidString(target) || dst.MkdirAll(filepath.Dir(path), 0o700) != nil || dst.Symlink(target, path) != nil {
 				return unknown
 			}
-			names.WriteString(target + "\n")
 		case info.Mode().IsRegular():
-			h := sha256.New()
-			if info.Mode().Perm()&0o444 == 0 || copyFile(src, dst, path, info.Mode().Perm(), h) != nil ||
+			if info.Mode().Perm()&0o444 == 0 || copyFile(src, dst, path, info.Mode().Perm(), io.Discard) != nil ||
 				dst.Chtimes(path, info.ModTime(), info.ModTime()) != nil {
 				return unknown
-			}
-			hashes[path] = hex.EncodeToString(h.Sum(nil))
-			if last[path] != hashes[path] {
-				link := filepath.Join(dir, "scan", "files", path)
-				if os.MkdirAll(filepath.Dir(link), 0o700) != nil || os.Link(filepath.Join(dst.Name(), path), link) != nil {
-					return unknown
-				}
 			}
 		default:
 			return unknown
 		}
+	}
+	if why := stageCargo(ctx, src, dst, locks, q); why != "" {
+		return why
+	}
+
+	return scanBuildTree(ctx, dir, cache, dst, q)
+}
+
+// Check the final snapshot, including Cargo's generated files.
+func scanBuildTree(ctx context.Context, dir, cache string, dst *os.Root, q BuildRequest) string {
+	const unknown = "secret: a file name"
+	var last map[string]string
+	if data, err := os.ReadFile(cache); err == nil {
+		if json.Unmarshal(data, &last) != nil {
+			last = nil
+		}
+	}
+	var names strings.Builder
+	names.WriteString(q.Job + "\n")
+	for _, p := range q.Out {
+		names.WriteString(p + "\n")
+	}
+	hashes := map[string]string{}
+	var refused string
+	err := fs.WalkDir(dst.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || ctx.Err() != nil || !fs.ValidPath(path) || privateBuildPath(path) {
+			return fs.ErrInvalid
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		names.WriteString(path + "\n")
+		if credentialName(path) {
+			refused = path
+			return nil
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			target, err := dst.Readlink(path)
+			if err != nil || !utf8.ValidString(target) {
+				return fs.ErrInvalid
+			}
+			names.WriteString(target + "\n")
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return fs.ErrInvalid
+		}
+		file, err := dst.Open(path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		h := sha256.New()
+		if _, err := io.Copy(h, file); err != nil {
+			return err
+		}
+		hashes[path] = hex.EncodeToString(h.Sum(nil))
+		if last[path] != hashes[path] {
+			link := filepath.Join(dir, "scan", "files", path)
+			if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+				return err
+			}
+			return os.Link(filepath.Join(dst.Name(), path), link)
+		}
+		return nil
+	})
+	if err != nil {
+		return unknown
 	}
 	// Names and arguments are always scanned, including a name we refused
 	// by extension: it might itself contain a secret we must not print.
@@ -125,9 +178,12 @@ func stageBuild(ctx context.Context, dir, cache string, q BuildRequest) string {
 		return unknown
 	}
 	if hit := scanBuild(ctx, dir); hit != "" {
-		return hit
+		return "secret: " + hit
 	}
-	return refused
+	if refused != "" {
+		return "secret: " + refused
+	}
+	return ""
 }
 
 // Run outside the repository. Neither the working directory nor the scan
