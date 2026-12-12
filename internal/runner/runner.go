@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/white07S/coordinator-core/config"
 	"github.com/white07S/coordinator-core/internal/dispatch"
 	"github.com/white07S/coordinator-core/internal/splits"
 )
@@ -37,6 +38,8 @@ type Spec struct {
 	Worktree  string // absolute path
 	// Hooks is the git hooks folder of a session in a public repository (its pushes are checked).
 	Hooks string
+	// Keep the build command in the first message even when the prompt goes in a file.
+	buildHint string
 }
 
 // Handle is what a tool keeps to find its session again (a tmux name, a thread id).
@@ -128,8 +131,10 @@ type Runner struct {
 
 	// Self is this program, for the pre-push hook of sessions in public repositories, which
 	// checks their pushes for what PushCheck says.
-	Self      string
-	PushCheck PushCheck
+	Self       string
+	PushCheck  PushCheck
+	BuildHost  *config.BuildHost
+	ConfigPath string // absolute path of the runner's file for the build command
 
 	// Sccache is the sccache command, which stops a worktree's server once the worktree is
 	// removed; "": the machine has none.
@@ -414,6 +419,11 @@ func (r *Runner) do(ctx context.Context, a dispatch.Action) dispatch.DoneReport 
 			return fail(retry, err)
 		}
 		spec := Spec{SessionID: a.SessionID, Payload: a.Payload, Worktree: wt}
+		if r.BuildHost != nil {
+			spec.buildHint = "\n\nFor builds and tests, run this from the worktree root. Replace go test ./... with your go, cargo or just command.\n" +
+				shellQuote(r.Self) + " build -config " + shellQuote(r.ConfigPath) + " -- go test ./...\n"
+			spec.Payload.Prompt += spec.buildHint
+		}
 		if a.Payload.Public != nil && a.Payload.Review == nil {
 			// Without its check a session in a public repository does not start.
 			if spec.Hooks, err = installPushHooks(r.StateDir, r.Self, r.PushCheck); err != nil {
@@ -452,11 +462,17 @@ func (r *Runner) do(ctx context.Context, a dispatch.Action) dispatch.DoneReport 
 		if a.Payload.Review != nil {
 			remove = r.removeReviewWorktree
 		}
-		if err := remove(ctx, a.Payload); err != nil {
+		gone, err := remove(ctx, a.Payload)
+		if err != nil {
 			return fail(true, err)
 		}
 		// After the removal: no build can then start another in the worktree.
 		r.stopSccache(ctx, filepath.Join(r.Worktrees, a.Payload.Worktree))
+		if gone {
+			if err := r.removeBuildJob(ctx, a.Payload.Worktree); err != nil {
+				return fail(true, err)
+			}
+		}
 		rep.OK = true
 	default:
 		return fail(false, fmt.Errorf("unknown action %q", a.Kind))
@@ -558,7 +574,7 @@ func (r *Runner) reproduce(x dispatch.Reproduction) {
 			if err != nil {
 				res.Error = err.Error()
 			}
-			if err := r.removeReviewWorktree(ctx, p); err != nil {
+			if _, err := r.removeReviewWorktree(ctx, p); err != nil {
 				r.log().Warn("runner: reproduction worktree left", "worktree", wt, "err", err)
 			}
 		}
@@ -708,34 +724,41 @@ func (r *Runner) reviewWorktree(ctx context.Context, p dispatch.Payload) (string
 }
 
 // removeReviewWorktree removes a review's worktree, if it is still at the head it reviewed.
-func (r *Runner) removeReviewWorktree(ctx context.Context, p dispatch.Payload) error {
+func (r *Runner) removeReviewWorktree(ctx context.Context, p dispatch.Payload) (gone bool, err error) {
 	checkout, ok := r.Checkouts[p.Repo]
 	if !ok || !safeName(p.Worktree) || !(strings.HasPrefix(p.Worktree, "review-") || strings.HasPrefix(p.Worktree, "repro-")) {
-		return nil
+		return false, nil
 	}
 	wt := filepath.Join(r.Worktrees, p.Worktree)
 	if _, err := os.Stat(wt); errors.Is(err, os.ErrNotExist) {
-		return nil
+		return true, nil
 	}
 	if head, err := r.Git(ctx, nil, "git", "-C", wt, "rev-parse", "HEAD"); err != nil || strings.TrimSpace(string(head)) != p.Review.Head {
 		r.log().Info("runner: review worktree left: not at the reviewed head", "worktree", wt)
-		return nil
+		return false, nil
 	}
 	// The private folders first, by themselves: a test may leave read-only folders there, which
 	// git cannot remove. (A link of that name is removed, never followed.)
-	entries, err := os.ReadDir(wt)
+	if err := removePrefixedTrees(wt, reviewDirPrefix); err != nil {
+		return false, err
+	}
+	_, err = r.Git(ctx, nil, "git", "-C", checkout, "worktree", "remove", "--force", wt)
+	return err == nil, err
+}
+
+func removePrefixedTrees(dir, prefix string) error {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), reviewDirPrefix) {
-			if err := removeTree(filepath.Join(wt, e.Name())); err != nil {
+		if strings.HasPrefix(e.Name(), prefix) {
+			if err := removeTree(filepath.Join(dir, e.Name())); err != nil {
 				return err
 			}
 		}
 	}
-	_, err = r.Git(ctx, nil, "git", "-C", checkout, "worktree", "remove", "--force", wt)
-	return err
+	return nil
 }
 
 var (
@@ -748,36 +771,36 @@ func safeName(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\")
 }
 
-func (r *Runner) removeWorktree(ctx context.Context, p dispatch.Payload) error {
+func (r *Runner) removeWorktree(ctx context.Context, p dispatch.Payload) (gone bool, err error) {
 	checkout, ok := r.Checkouts[p.Repo]
-	if !ok || p.Worktree == "" || strings.ContainsAny(p.Worktree, "/\\") || p.Worktree == "." || p.Worktree == ".." {
-		return nil // nothing of ours to remove
+	if !ok || !safeName(p.Worktree) {
+		return false, nil // nothing of ours to remove
 	}
 	wt := filepath.Join(r.Worktrees, p.Worktree)
 	if _, err := os.Stat(wt); errors.Is(err, os.ErrNotExist) {
-		return r.forgetWorkerDir(p)
+		return true, r.forgetWorkerDir(p)
 	}
 	// Only the claim's own worktree: a later claim of the issue (or the owner) may use the path.
 	if head, err := r.Git(ctx, nil, "git", "-C", wt, "rev-parse", "--abbrev-ref", "HEAD"); err != nil ||
 		p.Branch == "" || strings.TrimSpace(string(head)) != p.Branch {
 		r.log().Info("runner: worktree left: not on the claim's branch", "worktree", wt, "branch", p.Branch)
-		return nil
+		return false, nil
 	}
 	// The private folder first, by itself, if the runner made it: a test may leave read-only
 	// folders there, which git cannot remove.
 	made, err := r.madeWorkerDir(p)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if made != nil {
 		if err := removeTree(filepath.Join(wt, workerDir)); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if _, err := r.Git(ctx, nil, "git", "-C", checkout, "worktree", "remove", "--force", wt); err != nil {
-		return err
+		return false, err
 	}
-	return r.forgetWorkerDir(p)
+	return true, r.forgetWorkerDir(p)
 }
 
 // tracksWorkerDir reports whether git tracks anything at the worker's private folder in the

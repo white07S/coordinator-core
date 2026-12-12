@@ -60,6 +60,7 @@ func (c *coordinator) reports() (sessions []dispatch.SessionReport, done []dispa
 // tool is a fake Tool.
 type tool struct {
 	started, stopped []string
+	prompt           string
 	alive            map[string]bool
 	failStart        error
 	failStop         bool
@@ -70,6 +71,7 @@ func (t *tool) Start(_ context.Context, s Spec) (Handle, error) {
 		return nil, t.failStart
 	}
 	t.started = append(t.started, s.SessionID+"@"+s.Worktree)
+	t.prompt = s.Payload.Prompt
 	t.alive[s.SessionID] = true
 	return Handle{"tmux": "coord-" + s.Payload.Worktree}, nil
 }
@@ -165,6 +167,9 @@ func TestRunnerStarts(t *testing.T) {
 	}
 	if len(f.tool.started) != 1 || f.tool.started[0] != f.action.SessionID+"@"+f.git.worktree {
 		t.Fatalf("started %v", f.tool.started)
+	}
+	if f.tool.prompt != f.action.Payload.Prompt {
+		t.Fatalf("changed prompt without a build host: %q", f.tool.prompt)
 	}
 	again := &Runner{URL: f.srv.URL, Token: f.r.Token, Tools: f.r.Tools, Worktrees: f.trees, Checkouts: f.r.Checkouts, StateDir: f.r.StateDir, Git: f.git.run}
 	f.co.queue = []dispatch.Action{f.action} // handed out again (the report was lost)

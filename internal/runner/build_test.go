@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/white07S/coordinator-core/config"
+	"github.com/white07S/coordinator-core/internal/dispatch"
 )
 
 func buildFixture(t *testing.T) (config.Runner, string) {
@@ -55,25 +56,14 @@ func TestBuildHostProcess(t *testing.T) {
 	os.Exit(0)
 }
 
-func TestBuildCargo(t *testing.T) {
-	needSandbox(t)
-	for _, tool := range []string{"cargo", "rustc", "rrsync"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skip(tool + " is not installed")
-		}
-	}
-	cfg, dir := buildFixture(t)
+func useBuildHost(t *testing.T, dir string) {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("BUILD_TEST_EXE", exe)
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
-	buildTool(t, dir, "gitleaks", `
-with (root/'scans').open('a') as f:
-    print(pathlib.Path("scan/files/src/main.rs").exists(), file=f)
-print("[]")
-`)
 	buildTool(t, dir, "ssh", `
 args = sys.argv[1:]
 assert args[args.index("-p")+1] == "2222"
@@ -87,6 +77,18 @@ if key == "/agent":
 assert key == "/copy key"
 os.environ["SSH_ORIGINAL_COMMAND"] = " ".join(args[args.index("rsync"):])
 os.execlp("rrsync","rrsync","-munge","-no-lock",str(host/"copy"))
+`)
+}
+
+func TestBuildCargo(t *testing.T) {
+	needSandbox(t)
+	needBuildTools(t, "cargo", "rustc", "rrsync")
+	cfg, dir := buildFixture(t)
+	useBuildHost(t, dir)
+	buildTool(t, dir, "gitleaks", `
+with (root/'scans').open('a') as f:
+    print(pathlib.Path("scan/files/src/main.rs").exists(), file=f)
+print("[]")
 `)
 	put(t, "Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
 	put(t, "src/main.rs", "fn main() {}\n")
@@ -120,10 +122,83 @@ os.execlp("rrsync","rrsync","-munge","-no-lock",str(host/"copy"))
 	}
 }
 
-func TestBuildScan(t *testing.T) {
-	if _, err := exec.LookPath("gitleaks"); err != nil {
-		t.Skip("gitleaks is not installed")
+func TestRunnerBuildPromptAndCleanup(t *testing.T) {
+	for _, kind := range []string{"claim", "review"} {
+		t.Run(kind, func(t *testing.T) {
+			cfg, dir := buildFixture(t)
+			useBuildHost(t, dir)
+			f := newFixture(t)
+			f.r.BuildHost, f.r.StateDir = cfg.BuildHost, cfg.StateDir
+			f.r.Self, f.r.ConfigPath = "/opt/tools/coordinator", "/srv/shop's files/runner.json"
+			if kind == "review" {
+				f.action.Payload = reviewPayload()
+				f.git.worktree = filepath.Join(f.trees, f.action.Payload.Worktree)
+				f.git.head = reviewHead
+			}
+			p := f.action.Payload
+			f.co.queue = []dispatch.Action{f.action}
+			f.round(t)
+			want := p.Prompt + `
+
+For builds and tests, run this from the worktree root. Replace go test ./... with your go, cargo or just command.
+'/opt/tools/coordinator' build -config '/srv/shop'\''s files/runner.json' -- go test ./...
+`
+			if f.tool.prompt != want {
+				t.Fatalf("prompt %q, want %q", f.tool.prompt, want)
+			}
+			host := BuildAgent{Root: filepath.Join(dir, "host")}
+			job := host.job(p.Worktree)
+			local := filepath.Join(dir, "builds", p.Worktree)
+			put(t, filepath.Join(local, "attempt-old", "tree", "source"), "x")
+			put(t, filepath.Join(local, "hashes"), "{}")
+			put(t, filepath.Join(job.cache, "data"), "x")
+			put(t, filepath.Join(job.in, "source"), "x")
+			other := host.job("other")
+			put(t, filepath.Join(other.cache, "data"), "x")
+			cleanup := dispatch.Action{Kind: "cleanup", Payload: p}
+			head := f.git.head
+			f.git.head = "another"
+			if rep := f.r.do(t.Context(), cleanup); !rep.OK || !exists(local) || !exists(job.cache) || !exists(job.in) {
+				t.Fatalf("cleanup of a different worktree: %+v", rep)
+			}
+			f.git.head = head
+			if rep := f.r.do(t.Context(), cleanup); !rep.OK || exists(local) || exists(job.own) || exists(job.copied) || !exists(other.cache) {
+				t.Fatalf("cleanup did not remove just this job: %+v", rep)
+			}
+		})
 	}
+}
+
+func TestRunnerBuildCleanupWhenHostIsDown(t *testing.T) {
+	cfg, dir := buildFixture(t)
+	buildTool(t, dir, "ssh", `
+with (root/"requests").open("a") as f:
+    print(json.loads(input())["op"], file=f)
+sys.exit(1)`)
+	f := newFixture(t)
+	f.r.BuildHost, f.r.StateDir = cfg.BuildHost, cfg.StateDir
+	local := filepath.Join(dir, "builds", f.action.Payload.Worktree)
+	put(t, filepath.Join(local, "hashes"), "{}")
+	cleanup := dispatch.Action{Kind: "cleanup", Payload: f.action.Payload}
+	unlock, ok, err := TryLock(filepath.Join(local, "lock"))
+	if err != nil || !ok {
+		t.Fatalf("lock: %v", err)
+	}
+	rep := f.r.do(t.Context(), cleanup)
+	unlock()
+	if !rep.Retry || !exists(local) {
+		t.Fatalf("active build: %+v", rep)
+	}
+	if rep := f.r.do(t.Context(), cleanup); !rep.OK || rep.Retry || exists(local) {
+		t.Fatalf("host failure should not prevent local cleanup: %+v", rep)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "requests")); err != nil || string(b) != "remove\n" {
+		t.Fatalf("want one removal request, got %q (%v)", b, err)
+	}
+}
+
+func TestBuildScan(t *testing.T) {
+	needBuildTools(t, "gitleaks")
 	cfg, dir := buildFixture(t)
 	buildTool(t, dir, "go", `
 print(os.environ["GOMODCACHE"] if sys.argv[1] == "env" else "ran locally")`)
@@ -227,6 +302,42 @@ sys.exit(2)`)
 		t.Fatal(err)
 	}
 	check()
+}
+
+func TestBuildClearsOnlyIdleAttempts(t *testing.T) {
+	cfg, dir := buildFixture(t)
+	buildTool(t, dir, "go", "pass")
+	buildTool(t, dir, "gitleaks", `print("[]")`)
+	put(t, ".env", "local") // refuse the copy before contacting a host
+	job := filepath.Join(dir, "builds", "work")
+	stale := filepath.Join(job, "attempt-old")
+	other := filepath.Join(dir, "builds", "other", "attempt-old")
+	cache := filepath.Join(job, "hashes")
+	for _, path := range []string{stale, other, filepath.Join(job, "attempt-second")} {
+		put(t, filepath.Join(path, "tree", "source"), "x")
+	}
+	put(t, cache, "{}")
+	run := func(want string) {
+		t.Helper()
+		var log bytes.Buffer
+		code, err := Build(t.Context(), cfg, []string{"go", "test"}, nil, false, &log, &log)
+		if err != nil || code != 0 || !strings.Contains(log.String(), want) {
+			t.Fatalf("want %q, got %d %v %s", want, code, err, log.String())
+		}
+	}
+	unlock, ok, err := TryLock(filepath.Join(job, "lock"))
+	if err != nil || !ok {
+		t.Fatalf("lock: %v", err)
+	}
+	run("busy")
+	unlock()
+	if !exists(stale) {
+		t.Fatal("removed an active attempt")
+	}
+	run("secret: .env")
+	if exists(stale) || exists(filepath.Join(job, "attempt-second")) || !exists(other) || !exists(cache) {
+		t.Fatal("expected only this job's attempts to be removed")
+	}
 }
 
 func TestBuildFallbacks(t *testing.T) {

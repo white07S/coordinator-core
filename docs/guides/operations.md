@@ -144,7 +144,8 @@ coordinator build -config /srv/coordinator/runner.json --local -- cargo test
 ```
 
 With [`build_host`](../../README.md#configuration) configured, the client tries the host for
-`go`, `cargo` and `just`. Other commands and commands without a configured host run locally.
+`go`, `cargo` and `just`. The runner includes the first example above with the actual paths in
+each session's first message. Other commands and commands without a configured host run locally.
 The client needs Git, Gitleaks with the `dir` command, OpenSSH and rsync. The two keys must
 have the [forced commands in the design](../DESIGN.md#transport-and-isolation). Both
 connections use the configured port and known-hosts file.
@@ -168,6 +169,11 @@ copy or different toolchains mean a local run with the same arguments and enviro
 A lost connection or missing result can restart the command locally. A confirmed command
 failure stands. To check it locally, repeat with `--local`. If the remote attempt exceeds
 `max_duration` (copies included), the client exits 124 without retrying.
+
+The next build for a worktree clears any staged copies left by an interrupted client.
+When the runner removes a claim or review worktree, it removes the job's folder under
+`state_dir/builds` and asks the host once to remove its copies and cache. If the host
+is unavailable, its normal expiry policy handles the leftover folders.
 
 ## The build agent
 

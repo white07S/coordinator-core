@@ -491,6 +491,13 @@ func runRunner(path string) error {
 	r := &runner.Runner{Proposer: proposer, URL: cfg.URL, Token: readFile(cfg.TokenFile), Tools: tools, Worktrees: cfg.Worktrees,
 		Checkouts: cfg.Checkouts, StateDir: cfg.StateDir, Git: runner.Exec, Interval: cfg.Interval.Duration,
 		Self: self, PushCheck: runner.PushCheck(cfg.PushCheck), Log: logger, Sccache: runner.FindSccache(home)}
+	if cfg.BuildHost != nil {
+		r.BuildHost = cfg.BuildHost
+		r.ConfigPath, err = filepath.Abs(path) // sessions start in their own worktrees
+		if err != nil {
+			return err
+		}
+	}
 	if cfg.GitHubTokenFile != "" {
 		gh := &http.Client{Timeout: 30 * time.Second}
 		r.WorkerTokenExpiry = func(ctx context.Context) (time.Time, error) {

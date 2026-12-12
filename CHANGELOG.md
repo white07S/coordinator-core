@@ -7,6 +7,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 - runner: [`coordinator build`](docs/guides/operations.md#running-a-build) can run Go, Cargo and
   just commands on a configured build host after a credential scan, with local fallback.
+- runner: with a build host configured, sessions receive the build command at startup. Worktree
+  cleanup removes local and remote build folders, and the next build clears interrupted copies.
 
 - review stage: `/review` is always answered, also on a loop at its round limit; one with open
   findings that never said it stopped gets one more round.

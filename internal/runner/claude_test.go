@@ -295,7 +295,8 @@ func startLongPrompt(t *testing.T, lines int) {
 	if err := os.Mkdir(filepath.Join(dir, workerDir), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	long.Payload.Prompt = strings.Repeat("- `x` $(id) 'q' \"d\" é\n", lines) + "end"
+	long.buildHint = "\n\nUse the build command."
+	long.Payload.Prompt = strings.Repeat("- `x` $(id) 'q' \"d\" é\n", lines) + "end" + long.buildHint
 	if len(long.Payload.Prompt) < 48<<10 {
 		t.Fatalf("only %d bytes", len(long.Payload.Prompt))
 	}
@@ -308,7 +309,7 @@ func startLongPrompt(t *testing.T, lines int) {
 			if len(long.Payload.Prompt) > dispatch.MaxPrompt {
 				file := filepath.Join(c.StateDir, "sessions", long.SessionID, "prompt.txt")
 				whole, err := os.ReadFile(file)
-				if err != nil || string(whole) != long.Payload.Prompt || len(b) > 1000 || !strings.Contains(string(b), file) {
+				if err != nil || string(whole) != long.Payload.Prompt || len(b) > 1000 || !strings.Contains(string(b), file) || !strings.Contains(string(b), long.buildHint) {
 					t.Fatalf("the tool got %d bytes, the file holds %d (%v)", len(b), len(whole), err)
 				}
 				return

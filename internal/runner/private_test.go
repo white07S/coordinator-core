@@ -152,7 +152,7 @@ func TestWorkerPrivateFolderRemoved(t *testing.T) {
 	if out := git("-C", wt, "status", "--porcelain", "--untracked-files=all"); out != "" {
 		t.Fatalf("the private folder shows as changes:\n%s", out)
 	}
-	if err := r.removeWorktree(context.Background(), p); err != nil {
+	if _, err := r.removeWorktree(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(wt); !errors.Is(err, fs.ErrNotExist) {

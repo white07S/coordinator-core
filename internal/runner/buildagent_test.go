@@ -28,17 +28,30 @@ func testAgent(t *testing.T) BuildAgent {
 	return a
 }
 
+func needBuildTools(t *testing.T, tools ...string) {
+	t.Helper()
+	for _, tool := range tools {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("skipping %s because %s is not installed", t.Name(), tool)
+		}
+	}
+}
+
 // needSandbox skips a test where no job can run.
 func needSandbox(t *testing.T) {
 	t.Helper()
-	for _, tool := range []string{"rsync", "go"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skip(tool + " is not installed")
-		}
+	needBuildTools(t, "rsync", "go")
+	checkSandbox(t, t.TempDir(), t.TempDir())
+}
+
+func checkSandbox(t *testing.T, home, wt string) {
+	t.Helper()
+	probe, ok := Sandboxed(home, wt, "", "", []string{"true"})
+	if !ok {
+		t.Skipf("skipping %s because bubblewrap is not installed", t.Name())
 	}
-	w, ok := Sandboxed(t.TempDir(), t.TempDir(), "", "", []string{"true"})
-	if !ok || exec.Command(w[0], w[1:]...).Run() != nil {
-		t.Skip("no sandbox here")
+	if err := exec.Command(probe[0], probe[1:]...).Run(); err != nil {
+		t.Skipf("skipping %s because bubblewrap cannot run here (%v)", t.Name(), err)
 	}
 }
 
@@ -260,9 +273,7 @@ func TestBuildAgentEndsTheSandboxWhenTheClientGoes(t *testing.T) {
 }
 
 func TestBuildAgentFollowsNoLinkLeftInTheCache(t *testing.T) {
-	if _, err := exec.LookPath("bwrap"); err != nil {
-		t.Skip("no bubblewrap")
-	}
+	needBuildTools(t, "bwrap")
 	a := testAgent(t)
 	j, outside := a.job("j"), t.TempDir()
 	put(t, filepath.Join(outside, "keep"), "x")
