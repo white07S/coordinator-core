@@ -66,7 +66,7 @@ func (w *Watch) Round(ctx context.Context) error {
 			}
 			var age *float64
 			if err := tx.QueryRow(ctx, `select extract(epoch from now() - max(measured_at))::float8 from usage_readings
-				 where provider = $1`, p).Scan(&age); err != nil {
+				 where not cleared and provider = $1`, p).Scan(&age); err != nil {
 				return err
 			}
 			newest = -1

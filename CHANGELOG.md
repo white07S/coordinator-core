@@ -5,6 +5,11 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+Upgrading: apply database migration 0054.
+
+- Budget: the [reference status line writer](docs/guides/budget-and-sessions.md#reference-status-line-writer)
+  reports a usage drop within a window on the next poll and ignores idle redraws. Removing a
+  provider's file clears its readings on the next poll.
 - review stage: `/review` is always answered, also on a loop at its round limit; one with open
   findings that never said it stopped gets one more round.
 - review stage: a loop at its round limit whose head changed since the last review now stops for

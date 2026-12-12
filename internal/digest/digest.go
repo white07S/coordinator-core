@@ -197,7 +197,7 @@ func Read(ctx context.Context, tx pgx.Tx, board string, period time.Duration) (S
 	// Plan usage: the latest reading of each window measured in the last six hours (an older one
 	// is no figure to report).
 	rows, err = tx.Query(ctx, `select distinct on (provider, window_name) provider, window_name, used_percent::float8
-		  from usage_readings where measured_at > now() - interval '6 hours'
+		  from usage_readings where not cleared and measured_at > now() - interval '6 hours'
 		 order by provider, window_name, measured_at desc`)
 	if err != nil {
 		return s, err
