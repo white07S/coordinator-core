@@ -1,0 +1,191 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/white07S/coordinator-core/config"
+)
+
+// Build runs a session's command in the current worktree. Only the remote
+// attempt has a deadline. An ordinary remote test failure is a result.
+func Build(ctx context.Context, cfg config.Runner, args, out []string, local bool, stdout, stderr io.Writer) (int, error) {
+	if len(args) == 0 {
+		return 1, errors.New("build: a command is required")
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return 1, err
+	}
+	q := BuildRequest{Op: BuildRun, Job: filepath.Base(cwd), Args: args, Out: out}
+	reason := ""
+	switch {
+	case local:
+		reason = "asked"
+	case cfg.BuildHost == nil:
+		reason = "off"
+	case toolchainCommands[args[0]] == nil || !jobName.MatchString(q.Job):
+		reason = "unsupported command"
+	default:
+		if err := q.check(); err != nil {
+			return 1, errors.New("build: --out requires a relative file inside the worktree outside private folders")
+		}
+		if !utf8.ValidString(strings.Join(args, "\n")) || !utf8.ValidString(strings.Join(out, "\n")) {
+			reason = "unsupported command"
+			break
+		}
+		remote, cancel := context.WithTimeout(ctx, cfg.BuildHost.MaxDuration.Duration)
+		code, why := remoteBuild(remote, cfg, q, stdout, stderr)
+		cancel()
+		if errors.Is(remote.Err(), context.DeadlineExceeded) {
+			fmt.Fprintln(stderr, "build: remote attempt exceeded max_duration")
+			return 124, nil
+		}
+		if why == "" {
+			return code, nil
+		}
+		reason = why
+	}
+	if ctx.Err() != nil {
+		return 1, ctx.Err()
+	}
+	fmt.Fprintf(stderr, "build: locally (%s)\n", reason)
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, stderr
+	err = cmd.Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitCode(), nil
+	}
+	if err != nil {
+		return 1, err
+	}
+	return 0, nil
+}
+
+// remoteBuild returns either a confirmed exit code or a reason to run locally.
+func remoteBuild(ctx context.Context, cfg config.Runner, q BuildRequest, stdout, stderr io.Writer) (int, string) {
+	prefix, err := ExecStdout(ctx, nil, "git", "rev-parse", "--show-prefix")
+	if err != nil || string(prefix) != "\n" {
+		return 0, "unsupported command"
+	}
+	job := filepath.Join(cfg.StateDir, "builds", q.Job)
+	if os.MkdirAll(job, 0o700) != nil {
+		return 0, "secret: a file name"
+	}
+	// Keep the job reserved through the return copy. The agent releases
+	// its lock as soon as it reports the exit code.
+	unlock, ok, err := TryLock(filepath.Join(job, "lock"))
+	if err != nil || !ok {
+		return 0, "busy"
+	}
+	defer unlock()
+	dir, err := os.MkdirTemp(job, "attempt-")
+	if err != nil {
+		return 0, "secret: a file name"
+	}
+	defer removeTree(dir)
+	cache := filepath.Join(job, "hashes")
+	if hit := stageBuild(ctx, dir, cache, q); hit != "" {
+		return 0, "secret: " + hit
+	}
+
+	return runOnHost(ctx, cfg.BuildHost, q, dir, cache, stdout, stderr)
+}
+
+func runOnHost(ctx context.Context, host *config.BuildHost, q BuildRequest, dir, cache string, stdout, stderr io.Writer) (int, string) {
+	ssh := exec.CommandContext(ctx, "ssh", append(buildSSH(host, host.AgentIdentityFile), host.SSH)...)
+	in, err := ssh.StdinPipe()
+	if err != nil {
+		return 0, "absent"
+	}
+	output, err := ssh.StdoutPipe()
+	if err != nil || ssh.Start() != nil {
+		in.Close()
+		return 0, "absent"
+	}
+	defer func() {
+		in.Close()
+		ssh.Wait()
+	}()
+	send, recv := json.NewEncoder(in), json.NewDecoder(output)
+	recv.DisallowUnknownFields()
+	var reply BuildMessage
+	if send.Encode(q) != nil || recv.Decode(&reply) != nil {
+		return 0, "absent"
+	}
+	switch reply.Type {
+	case "busy", "full":
+		return 0, reply.Type
+	case "ready":
+	default:
+		return 0, "absent"
+	}
+	if !sendBuild(ctx, host, dir, q) {
+		return 0, "absent"
+	}
+	// The next command may skip only bytes actually copied. A lost
+	// cache update simply costs another scan.
+	_ = os.Rename(filepath.Join(dir, "hashes"), cache)
+	if send.Encode(BuildStep{Step: "toolchain"}) != nil {
+		return 0, "lost"
+	}
+	var report BuildMessage
+	if recv.Decode(&report) != nil {
+		return 0, "lost"
+	}
+	local, err := Toolchain(q.Args[0], func(args []string) (string, error) {
+		b, err := ExecStdout(ctx, nil, args[0], args[1:]...)
+		return string(b), err
+	})
+	if err != nil || report.Type != "toolchain" || !maps.Equal(local, report.Toolchain) {
+		fmt.Fprintf(stderr, "build: toolchain local %q (%v), host %q (%s)\n", local, err, report.Toolchain, report.Error)
+		return 0, "toolchain"
+	}
+	if send.Encode(BuildStep{Step: "run"}) != nil {
+		return 0, "lost"
+	}
+	fmt.Fprintln(stderr, "build: on the build host")
+	exit, ok := buildExit(recv, stdout, stderr)
+	if !ok || !receiveBuild(ctx, host, dir, q, exit) {
+		return 0, "lost"
+	}
+	return exit, ""
+}
+
+// buildExit forwards output as it arrives. EOF without an exit is a lost job.
+func buildExit(recv *json.Decoder, stdout, stderr io.Writer) (int, bool) {
+	for {
+		var m BuildMessage
+		if recv.Decode(&m) != nil {
+			return 0, false
+		}
+		switch m.Type {
+		case "output":
+			switch m.Stream {
+			case "stdout":
+				stdout.Write(m.Data)
+			case "stderr":
+				stderr.Write(m.Data)
+			default:
+				return 0, false
+			}
+		case "exit":
+			if m.Exit == nil || *m.Exit < 0 || *m.Exit > 255 {
+				return 0, false
+			}
+			return *m.Exit, true
+		default:
+			return 0, false
+		}
+	}
+}
