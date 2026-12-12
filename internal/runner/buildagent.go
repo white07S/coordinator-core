@@ -16,6 +16,7 @@ package runner
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,14 +95,17 @@ func (q BuildRequest) check() error {
 		return errors.New("unsupported command: its first word is go, cargo or just")
 	}
 	for _, p := range q.Out {
-		private := func(part string) bool {
-			return part == ".git" || part == workerDir || strings.HasPrefix(part, reviewDirPrefix)
-		}
-		if !filepath.IsLocal(p) || slices.ContainsFunc(strings.Split(filepath.ToSlash(filepath.Clean(p)), "/"), private) {
+		if !filepath.IsLocal(p) || privateBuildPath(p) || filepath.Clean(p) == "." {
 			return fmt.Errorf("%q cannot be returned: a relative path inside the tree, not in .git or a session's private folder", p)
 		}
 	}
 	return nil
+}
+
+func privateBuildPath(p string) bool {
+	return slices.ContainsFunc(strings.Split(filepath.ToSlash(p), "/"), func(part string) bool {
+		return part == ".git" || part == workerDir || strings.HasPrefix(part, reviewDirPrefix)
+	})
 }
 
 // jobDirs are one job's folders.
@@ -325,7 +329,7 @@ func (a BuildAgent) run(ctx context.Context, q BuildRequest, steps <-chan string
 	case err != nil:
 		return err
 	}
-	if err := returnFiles(j, q.Out); err != nil {
+	if err := returnFiles(j.tree, j.out, q.Out); err != nil {
 		return fmt.Errorf("the files to return: %w", err)
 	}
 	if err := writeResult(j.result, BuildResult{Exit: code}); err != nil {
@@ -375,53 +379,77 @@ func (a BuildAgent) command(ctx context.Context, j jobDirs, args []string) (*exe
 	return cmd, nil
 }
 
-// returnFiles puts the asked files that are regular files, reached through no link, into out.
-// The tree was written by untrusted code.
-func returnFiles(j jobDirs, paths []string) error {
+// buildFile checks every parent. Even a link within the tree could lead into
+// a private folder. The last component may itself be a link in a source tree.
+func buildFile(tree *os.Root, name string) (fs.FileInfo, error) {
+	parts := strings.Split(name, string(filepath.Separator))
+	for i := 1; i < len(parts); i++ {
+		info, err := tree.Lstat(filepath.Join(parts[:i]...))
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, fs.ErrInvalid
+		}
+	}
+	return tree.Lstat(name)
+}
+
+// returnFiles copies only requested regular files. Both the agent collecting
+// outputs and the client installing them refuse links on either side.
+func returnFiles(from, to string, paths []string) error {
 	if len(paths) == 0 {
 		return nil
 	}
-	tree, err := os.OpenRoot(j.tree)
+	src, err := os.OpenRoot(from)
 	if err != nil {
 		return err
 	}
-	defer tree.Close()
-next:
+	defer src.Close()
+	dst, err := os.OpenRoot(to)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
 	for _, p := range paths {
 		p = filepath.Clean(p)
-		parts := strings.Split(p, string(filepath.Separator))
-		var info fs.FileInfo
-		for i := range parts {
-			info, err = tree.Lstat(filepath.Join(parts[:i+1]...))
-			if err != nil || (i < len(parts)-1 && !info.IsDir()) {
-				continue next // not there, or behind a link
-			}
-		}
-		if !info.Mode().IsRegular() {
+		info, err := buildFile(src, p)
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		if err := copyFile(tree, p, filepath.Join(j.out, p), info.Mode().Perm()); err != nil {
+		old, err := buildFile(dst, p)
+		if !errors.Is(err, fs.ErrNotExist) && (err != nil || !old.Mode().IsRegular()) {
+			continue
+		}
+		if err := copyFile(src, dst, p, info.Mode().Perm(), io.Discard); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func copyFile(tree *os.Root, name, to string, mode fs.FileMode) error {
-	src, err := tree.Open(name)
+// Replace instead of truncating: a file in the destination may have other links.
+func copyFile(src, dst *os.Root, name string, mode fs.FileMode, digest io.Writer) error {
+	in, err := src.Open(name)
 	if err != nil {
 		return err
 	}
-	defer src.Close()
-	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+	defer in.Close()
+	dir := filepath.Dir(name)
+	if err := dst.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	dst, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode|0o600)
+	tmp := filepath.Join(dir, ".build-"+rand.Text())
+	out, err := dst.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode|0o600)
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(dst, src)
-	return errors.Join(err, dst.Close())
+	defer dst.Remove(tmp)
+	_, err = io.Copy(io.MultiWriter(out, digest), in)
+	if err = errors.Join(err, out.Close()); err != nil {
+		return err
+	}
+	return dst.Rename(tmp, name)
 }
 
 // writeResult writes the result file whole or not at all.

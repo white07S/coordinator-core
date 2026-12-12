@@ -5,6 +5,9 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- runner: [`coordinator build`](docs/guides/operations.md#running-a-build) can run Go, Cargo and
+  just commands on a configured build host after a credential scan, with local fallback.
+
 - review stage: `/review` is always answered, also on a loop at its round limit; one with open
   findings that never said it stopped gets one more round.
 - review stage: a loop at its round limit whose head changed since the last review now stops for

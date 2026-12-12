@@ -83,6 +83,15 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "build" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		code, err := buildCommand(ctx, os.Args[2:], os.Stdout, os.Stderr)
+		stop()
+		if err != nil {
+			log.Fatal(err)
+		}
+		os.Exit(code)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "build-agent" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 		err := buildAgent(ctx, os.Args[2:], os.Stdin, os.Stdout)
@@ -151,7 +160,7 @@ var commands = map[string][2]int{"": {0, 0}, "migrate": {0, 0}, "would-write": {
 	"runner": {0, 0}, "runner-hook": {2, 2}, "review-gate": {2, 2}, "review-again": {2, 3},
 	"handoff-push": {2, 2}, "refactor-sweep": {0, 1}}
 
-const usageText = "usage: coordinator [-config file] [migrate | would-write [repo] | runner | runner-hook session-end <state dir> | review-gate <repo> <pull> | review-again <repo> <pull> [all] | handoff-push <repo> <issue> | refactor-sweep [dry-run] | build-agent [flags]]"
+const usageText = "usage: coordinator [-config file] [migrate | would-write [repo] | runner | runner-hook session-end <state dir> | review-gate <repo> <pull> | review-again <repo> <pull> [all] | handoff-push <repo> <issue> | refactor-sweep [dry-run] | build [flags] -- command [args...] | build-agent [flags]]"
 
 func parseArgs(argv []string, env func(string) (string, bool)) (args, error) {
 	fs := flag.NewFlagSet("coordinator", flag.ContinueOnError)

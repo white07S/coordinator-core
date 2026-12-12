@@ -132,11 +132,47 @@ shared server, and with `SCCACHE_SERVER_UDS` set to the address shown it stops a
 After upgrading from a version without this, stop the shared server once if a session may have
 started it.
 
+## Running a build
+
+From the root of a Git worktree, pass the runner's file and the command to run.
+Use `--out` once per file you want back, or `--local` to run here.
+
+```sh
+coordinator build -config /srv/coordinator/runner.json -- go test ./...
+coordinator build -config /srv/coordinator/runner.json --out bin/shop -- go build -o bin/shop ./cmd/shop
+coordinator build -config /srv/coordinator/runner.json --local -- cargo test
+```
+
+With [`build_host`](../../README.md#configuration) configured, the client tries the host for
+`go`, `cargo` and `just`. Other commands and commands without a configured host run locally.
+The client needs Git, Gitleaks with the `dir` command, OpenSSH and rsync. The two keys must
+have the [forced commands in the design](../DESIGN.md#transport-and-isolation). Both
+connections use the configured port and known-hosts file.
+
+Before connecting, the client stages tracked and non-ignored untracked files under
+`state_dir`. Deleted files and the sessions' private folders stay out. It checks credential
+file names and runs Gitleaks with its default rules on changed files, file names, link targets
+and arguments. A match, warning or scan failure keeps the command local. The log gives a
+location for `secret`. The scanner can miss secrets, including inside archives and in paths
+its default rules skip. Use `--local` for sensitive trees.
+
+Download dependencies locally first (`go mod download` or `cargo fetch`). The Go module cache
+except `cache/vcs` and Cargo's registry are copied as needed, including private packages,
+without scanning. The host gets no Git history, network or session environment. It streams
+output and returns the command's exit code. Only requested regular files inside the tree
+can come back. Links, `.git` and private folders are excluded. Build locally if you need
+Cargo's target folder.
+
+The first line says where the command runs. A busy, full or unreachable host, a failed
+copy or different toolchains mean a local run with the same arguments and environment.
+A lost connection or missing result can restart the command locally. A confirmed command
+failure stands. To check it locally, repeat with `--local`. If the remote attempt exceeds
+`max_duration` (copies included), the client exits 124 without retrying.
+
 ## The build agent
 
-`coordinator build-agent` is the build host's side of the optional build host
-([DESIGN, "Build host"](../DESIGN.md#build-host-design-not-built)). **Nothing calls it yet**: the
-client and the runner's part are later work, so there is nothing to set up for now.
+`coordinator build-agent` runs on the optional build host
+([DESIGN, "Build host"](../DESIGN.md#build-host-design-not-built)).
 
 It is not a service. It is made to be the forced command of an SSH key on the host, runs once per
 job, talks JSON on its input and output, and ends when the job does or its input closes. It reads
