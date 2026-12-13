@@ -258,13 +258,15 @@ the [repositories file](../../examples/github.json). For example, with `"land": 
 to you. The default is `false` because the coordinator cannot tell how you land changes outside
 it. Conflict rounds and requests from the built-in fast-forward landing gate work either way.
 
-At the conflict check, the dispatcher compares the base with the last cleanly reviewed head
-if the pull request still has that head and targets the same branch. This works even when
-branch protection reports `blocked`. If the two have diverged and GitHub confirms there is no
-conflict, the dispatcher requests the same merge-of-base round as the landing gate; a head the
-base already contains gets no request. Requested changes go first. The round waits for the
-claim's session and any pending review to finish, and runs at most once per head. Before starting, the dispatcher
-checks again that the reviewed head and target branch still match and that the review is clean.
+At the conflict check, the dispatcher compares the base with the last cleanly reviewed head if
+the pull request still has that head and targets the same branch. This works even when branch
+protection reports `blocked`. If the two have diverged and GitHub confirms there is no conflict,
+the dispatcher requests the same merge-of-base round as the landing gate; a head the base
+already contains gets no request. The request comment says that the round starts when the
+dispatcher next runs and that the merge is reviewed as a merge only. Requested changes go first.
+The round waits for the claim's session and any pending review to finish, and runs at most once
+per head. Before starting, the dispatcher checks again that the reviewed head and target branch
+still match and that the review is clean.
 
 After checks pass, a single merge of the base onto that reviewed head gets a merge-only
 review. It spends no review round, even at the round limit.
