@@ -997,6 +997,85 @@ func TestFixRoundClearsChangesRequested(t *testing.T) {
 	}
 }
 
+// A fix round whose session stays alive after its turn (a background command that never ends) is
+// judged once the turn has been over for EndAfter and the push answers the request; its new head
+// is then reviewed. Otherwise the round stays under way, nothing is abandoned, and the idle notice
+// names the session.
+func TestFixRoundOfASessionStillAlive(t *testing.T) {
+	for _, tc := range []struct {
+		name, activity   string
+		quiet            int // minutes since the turn ended
+		pushed, answered bool
+		judged           bool
+		notice           string // part of the idle notice's title; empty: none
+	}{
+		{"waiting on background work", "waiting", 6, true, true, true, ""},
+		{"idle", "idle", 6, true, true, true, ""},
+		{"turn just ended", "waiting", 1, true, true, false, ""},
+		{"still busy", "busy", 60, true, true, false, ""},
+		{"finding unanswered", "waiting", 31, true, false, false, "still waits on background work"},
+		{"nothing pushed", "waiting", 31, false, true, false, "still waits on background work"},
+		{"idle with nothing pushed", "idle", 31, false, true, false, "idle 31 minutes in a fix round"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, claim := reviewWorld(t)
+			var branch string
+			w.one(`select branch from claims where id = $1::uuid`, []any{&branch}, claim)
+			w.pulls.heads[branch] = sha("1")
+			var rid, fid string
+			w.one(`insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, verdict)
+				values ($1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 'posted', 'changes') returning id::text`, []any{&rid}, w.repo, claim, sha("1"))
+			w.one(`insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, fingerprint)
+				values ($1, 31, 1, $2::uuid, 1, 'blocking', 'b.go', 'x', 'rule', 'r', 'fp') returning id::text`, []any{&fid}, w.repo, rid)
+			w.exec(`insert into review_loops (repo, pull, rounds, last_head, requested_at, requested_seen)
+				values ($1, 31, 1, $2, now(), true)`, w.repo, sha("1"))
+			w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
+			w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
+			deliver, labelled := w.github(30, "changes-requested")
+			w.round()
+			starts := w.workStarts(w.sync(SyncRequest{}))
+			if len(starts) != 1 {
+				t.Fatalf("starts %+v", starts)
+			}
+			sid := starts[0].SessionID
+			w.sync(SyncRequest{Done: []DoneReport{{ID: starts[0].ID, OK: true}}})
+			if tc.pushed {
+				w.pulls.heads[branch], w.pulls.pr.Head.SHA = sha("2"), sha("2")
+			}
+			if tc.answered {
+				w.exec(`update review_findings set answer = 'fixed', answer_commit = $2, answered_at = now() where id = $1::uuid`, fid, sha("2"))
+			}
+			w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: sid, Alive: true, Activity: tc.activity}}})
+			w.exec(`update sessions set activity_at = now() - make_interval(mins => $2) where id = $1::uuid`, sid, tc.quiet)
+			w.rec.sent = nil
+			w.round()
+			deliver()
+			w.d.reviewChecked = nil
+			w.round()
+
+			var requested, underWay, abandoned bool
+			w.one(`select changes_requested, fix_base_sha is not null, fix_abandoned_at is not null from claims where id = $1::uuid`,
+				[]any{&requested, &underWay, &abandoned}, claim)
+			var reviews int
+			w.one(`select count(*) from reviews where repo = $1 and round = 2 and kind = 'review' and state <> 'superseded' and head_sha = $2`,
+				[]any{&reviews}, w.repo, sha("2"))
+			if underWay == tc.judged || requested == tc.judged || labelled() == tc.judged || (reviews == 1) != tc.judged || abandoned {
+				t.Fatalf("under way %v, requested %v, labelled %v, reviews of the new head %d, abandoned %v",
+					underWay, requested, labelled(), reviews, abandoned)
+			}
+			var titles []string
+			for _, n := range w.mine() {
+				if strings.HasPrefix(n.Incident, "worker-idle-") {
+					titles = append(titles, n.Title)
+				}
+			}
+			if tc.notice == "" && len(titles) != 0 || tc.notice != "" && (len(titles) == 0 || !strings.Contains(titles[0], tc.notice)) {
+				t.Fatalf("idle notices %q, want %q", titles, tc.notice)
+			}
+		})
+	}
+}
+
 // github gives the world's issue n a copy on a fake GitHub carrying the label. deliver sends the
 // issue's pending label writes there; labelled reads the label. Issue n+1 represents its pull
 // request so review labels can be delivered too.

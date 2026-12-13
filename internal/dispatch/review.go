@@ -22,7 +22,9 @@ import (
 // agent again in the same worktree (kept while the claim is in review), with the owner's review
 // in its prompt, and remembers the branch's head. The round is judged when that session ends: if
 // a commit made after it started is the head (the fix is pushed) and, if the label is the review
-// stage's, no blocking finding waits for an answer, the coordinator removes the label. Otherwise (also when the session failed to start
+// stage's, no blocking finding waits for an answer, the coordinator removes the label. A session that
+// stays alive after its turn (a background command that never ends) does not hold this success back
+// (see fixesPushed). Otherwise (also when the session failed to start
 // or reached the ceiling) the round is abandoned: the label stays, the claim records why, and
 // another round starts only when the owner puts the label back after that.
 
@@ -285,10 +287,12 @@ const unanswered = `exists (select 1 from review_findings u where u.repo = claim
 	and ` + reviews.UnansweredSQL + `)`
 
 // fixesPushed ends fix rounds. A conflict or checks round ends once its session has pushed: the
-// branch's head is a commit made after that session started. A changes round is judged only when
-// its session is gone, as until then a push can be undone and a dispute overruled; it succeeds,
+// branch's head is a commit made after that session started. A changes round is judged when its
+// session is gone, as until then a push can be undone and a dispute overruled, or once its turn
+// has ended for EndAfter (idle, or waiting on background work that may never end). It succeeds,
 // and `changes-requested` is removed, with such a head and, for the review stage's request, every
-// blocking finding answered. A
+// blocking finding answered. A session still alive abandons nothing: the round stays under way (the
+// idle notice names the session). A
 // round whose session is gone without success is abandoned (after the owner's /review its request
 // is dropped too, and the head is reviewed as it is). Runs with the dispatcher off too.
 func (d *Dispatcher) fixesPushed(ctx context.Context) error {
@@ -296,19 +300,23 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 		claim, session, repo, branch, base, reason string
 		since                                      *time.Time // when the fix session started (its start done)
 		gone                                       bool
+		quiet                                      bool // its turn ended EndAfter ago or more
 	}
 	var fixes []fix
 	if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select c.id::text, coalesce(c.session_id::text, ''), c.repo, c.branch, c.fix_base_sha, coalesce(c.fix_reason, 'changes'),
 			       (select x.done_at from dispatches x where x.session_id = c.session_id and x.kind = 'start' and x.state = 'done'),
-			       coalesce((select s.gone_at is not null from sessions s where s.id = c.session_id), true)
-			  from claims c where c.closed_at is null and c.state = 'review' and c.fix_base_sha is not null`)
+			       coalesce((select s.gone_at is not null from sessions s where s.id = c.session_id), true),
+			       coalesce((select s.activity in ('idle', 'waiting') and s.activity_at < now() - make_interval(secs => $1)
+			                   from sessions s where s.id = c.session_id), false)
+			  from claims c where c.closed_at is null and c.state = 'review' and c.fix_base_sha is not null`,
+			d.endAfter().Seconds())
 		if err != nil {
 			return err
 		}
 		fixes, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (fix, error) {
 			var f fix
-			return f, r.Scan(&f.claim, &f.session, &f.repo, &f.branch, &f.base, &f.reason, &f.since, &f.gone)
+			return f, r.Scan(&f.claim, &f.session, &f.repo, &f.branch, &f.base, &f.reason, &f.since, &f.gone, &f.quiet)
 		})
 		return err
 	}); err != nil {
@@ -360,7 +368,7 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 			}
 			continue
 		}
-		if f.reason == "changes" && !f.gone {
+		if f.reason == "changes" && !f.gone && !f.quiet {
 			continue
 		}
 		head, err := d.GitHub.BranchHead(ctx, github.Repo(f.repo), f.branch)
@@ -399,7 +407,7 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 			return err
 		})
 		errs = append(errs, err)
-		if err == nil && !answered {
+		if err == nil && !answered && f.gone {
 			errs = append(errs, abandon(f, "unanswered"))
 		}
 	}

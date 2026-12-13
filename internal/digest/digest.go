@@ -172,7 +172,7 @@ func Read(ctx context.Context, tx pgx.Tx, board string, period time.Duration) (S
 		  left join sessions s on s.id = c.session_id
 		 where c.closed_at is null
 		   and (c.last_activity_at < now() - interval '24 hours'
-		        or (s.started_by = 'dispatcher' and s.gone_at is null and s.activity = 'idle'
+		        or (s.started_by = 'dispatcher' and s.gone_at is null and s.activity in ('idle', 'waiting')
 		            and s.activity_at < now() - interval '1 hour'))
 		 order by 1, 2`); err != nil {
 		return s, err

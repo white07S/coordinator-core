@@ -205,6 +205,71 @@ func TestClaudeStatusAndStop(t *testing.T) {
 	}
 }
 
+// A worker's turn that ends with background work left is reported waiting, though `claude agents`
+// says busy, until the session takes a turn up again.
+func TestClaudeWaitingOnBackgroundWork(t *testing.T) {
+	spec := workerSpec(t)
+	f := &fakeRun{agents: `[]`}
+	c := claude(t, f)
+	h, err := c.Start(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings struct {
+		Hooks map[string][]struct {
+			Hooks []struct{ Command string }
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(c.StateDir, "sessions", spec.SessionID, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &settings); err != nil {
+		t.Fatal(err)
+	}
+	command := func(event string) string {
+		if len(settings.Hooks[event]) != 1 {
+			t.Fatalf("no %s hook: %s", event, b)
+		}
+		return settings.Hooks[event][0].Hooks[0].Command
+	}
+	if !strings.HasSuffix(command("Stop"), ` runner-hook stop '`+c.StateDir+`'`) {
+		t.Fatalf("stop hook %q", command("Stop"))
+	}
+
+	f.alive = true
+	activity := func(agents, want string) {
+		t.Helper()
+		f.agents = `[{"sessionId":"` + spec.SessionID + `","status":"` + agents + `"}]`
+		if st, err := c.Status(context.Background(), spec.SessionID, h); err != nil || st.Activity != want {
+			t.Fatalf("agents %s: %+v %v, want %s", agents, st, err, want)
+		}
+	}
+	stop := func(tasks string) {
+		t.Helper()
+		if err := StopHook(c.StateDir, []byte(`{"session_id":"`+spec.SessionID+`","background_tasks":`+tasks+`}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	activity("busy", "busy")
+	stop(`[{"type":"shell"}]`)
+	activity("busy", "waiting")
+	activity("idle", "idle")
+	for _, event := range []string{"UserPromptSubmit", "PreToolUse"} {
+		stop(`[{"type":"shell"}]`)
+		if out, err := exec.Command("/bin/sh", "-c", command(event)).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v %s", event, err, out)
+		}
+		activity("busy", "busy")
+	}
+	stop(`[{"type":"shell"}]`)
+	stop(`[]`)
+	activity("busy", "busy")
+	if err := StopHook(c.StateDir, []byte(`{"session_id":"../../etc/passwd","background_tasks":[1]}`)); err == nil {
+		t.Fatal("a session id that is no uuid was accepted")
+	}
+}
+
 // With a socket, every tmux call goes to the workers' own server, never the owner's.
 func TestClaudeTmuxSocket(t *testing.T) {
 	spec := workerSpec(t)

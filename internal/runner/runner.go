@@ -49,7 +49,7 @@ type Handle map[string]string
 // State is a session as its tool sees it.
 type State struct {
 	Alive    bool
-	Activity string // busy, idle or ""
+	Activity string // busy, idle, waiting (turn ended, background work left) or ""
 	Reason   string // why it ended, when known
 	Dialog   string // the title of a dialog its pane is held at (Claude), or ""
 	// DialogUnknown: its pane could not be read this round (the coordinator keeps what it knew).

@@ -97,7 +97,7 @@ export type Session = {
   repo: string | null;
   issue: number | null;
   state: "starting" | "running" | "ended" | "failed" | "dead";
-  activity: "busy" | "idle" | null;
+  activity: "busy" | "idle" | "waiting" | null;
   activity_at: string | null;
   started_at: string;
   last_seen_at: string | null;

@@ -512,20 +512,23 @@ func runRunner(path string) error {
 	return err
 }
 
-// runnerHook is a worker's hook: Claude Code's SessionEnd records why the session ended; git's
-// pre-push checks what a push to a public repository would publish.
+// runnerHook is a worker's hook: Claude Code's SessionEnd records why the session ended and its
+// Stop whether background work is left; git's pre-push checks what a push to a public repository
+// would publish.
 func runnerHook(event, stateDir string) error {
 	if event == "pre-push" {
 		return runner.PrePushHook(context.Background(), stateDir, ".", os.Getenv("PUSH_REMOTE"), os.Stdin)
 	}
-	if event != "session-end" {
+	hooks := map[string]func(string, []byte) error{"session-end": runner.Hook, "stop": runner.StopHook}
+	hook, ok := hooks[event]
+	if !ok {
 		return fmt.Errorf("runner-hook: unknown event %q", event)
 	}
 	in, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
 	if err != nil {
 		return err
 	}
-	return runner.Hook(stateDir, in)
+	return hook(stateDir, in)
 }
 
 // resolveVersion returns linked when it was set at build time. Otherwise it returns the main

@@ -27,7 +27,9 @@ budget, like any other work. The mechanism, with its tests, is in
 
 ## How a round for requested changes ends
 
-It is judged when its session ends.
+It is judged when its session ends, or, with the session still alive, once its turn has been over
+for `coordinator.dispatcher.end_after` (5 minutes) and the branch has a new head
+([a session that stays after its turn](#a-session-that-stays-after-its-turn)).
 
 | What happened | `changes-requested` | Then |
 |---|---|---|
@@ -38,6 +40,23 @@ It is judged when its session ends.
 
 A new request is not the same label: a review that asks for changes, or your decision on a
 finding, still starts a round.
+
+### A session that stays after its turn
+
+A Claude Code session whose turn has ended stays alive while a background command or agent it
+started is still running, and a command that can never end keeps it alive for good (a
+`pgrep -f <text>` wait in a shell whose own command line contains that text finds itself;
+workers are told not to write one). `claude agents` calls such a session busy, so the worker's
+`Stop` hook marks it, and the coordinator records it as `waiting` until it takes a turn up again.
+
+A round for requested changes whose session has been `idle` or `waiting` for `end_after` is
+judged as done as soon as it has pushed and every finding it owes is answered: the label is
+removed and the new head reviewed, while the session stays as it is. A session that is still
+alive never has its round abandoned. With nothing pushed, or a finding unanswered, the round
+stays under way, and after `idle_notice` (30 minutes) `worker-idle-<repo>-<issue>` names the
+session. Open it and tell it to stop the background work, or end it; the round is then judged
+like any other. The same notice fires for a session `waiting` that long outside a round, for
+example one that left a command running after opening its pull request.
 
 ## A round whose cause is gone
 
@@ -171,7 +190,7 @@ stage's numbered findings with the MCP tool `answer_findings`.
 
 **How a round ends.**
 
-- **Done:** when the session has ended, a commit made after it started is the branch's head and
+- **Done:** when the session has ended (or [has stayed after its turn](#a-session-that-stays-after-its-turn) for `end_after`), a commit made after it started is the branch's head and
   every open blocking finding is answered (fixed, or disputed and not overruled), the coordinator removes
   `changes-requested`, and the new head can be reviewed. This happens with the dispatcher off too.
 - **Abandoned:** the session ended without both (or its start failed). The label stays, the claim

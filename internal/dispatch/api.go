@@ -70,7 +70,7 @@ type WorkerTokenReport struct {
 type SessionReport struct {
 	SessionID string `json:"session_id"`
 	Alive     bool   `json:"alive"`
-	Activity  string `json:"activity,omitempty"` // busy or idle
+	Activity  string `json:"activity,omitempty"` // busy, idle or waiting (turn ended, background work left)
 	Reason    string `json:"reason,omitempty"`
 	Dialog    string `json:"dialog,omitempty"` // a Claude Code dialog its pane is held at
 	// DialogUnknown: the pane could not be read this round; the dialog last seen stands.
@@ -442,7 +442,7 @@ func (a *API) seen(ctx context.Context, tx pgx.Tx, s SessionReport) (bool, error
 		return true, nil
 	}
 	activity := s.Activity
-	if activity != "busy" && activity != "idle" {
+	if activity != "busy" && activity != "idle" && activity != "waiting" {
 		activity = ""
 	}
 	if _, err := tx.Exec(ctx, `update claims set lease_until = greatest(lease_until, now() + make_interval(secs => $2))

@@ -30,7 +30,9 @@ import (
 // the session's own files, never on a command line, which other users of the machine can read.
 //
 // Alive while its tmux session is; the session's SessionEnd hook (a settings file of the
-// runner's own) records why it ended. Busy or idle from `claude agents --json`. Stop sends
+// runner's own) records why it ended. Busy or idle from `claude agents --json`, which also says
+// busy for a session whose turn ended while a background command still runs: a worker's Stop
+// hook marks that, and it is reported waiting. Stop sends
 // /exit, and kills the tmux session after EndGrace.
 type Claude struct {
 	Command string // claude
@@ -39,7 +41,7 @@ type Claude struct {
 	// the owner's (whose `kill-server` would end them, and whose environment they would get).
 	// Empty: tmux's default server.
 	Socket      string
-	Self        string // this program, for the SessionEnd hook: <Self> runner-hook session-end <StateDir>
+	Self        string // this program, for the session's hooks: <Self> runner-hook <event> <StateDir>
 	StateDir    string
 	MCPURL      string                 // the coordinator's MCP endpoint
 	MCPToken    func() (string, error) // the worker agent's MCP token
@@ -114,17 +116,18 @@ func tmuxGone(err error) bool {
 		strings.Contains(msg, "session not found") || strings.Contains(msg, "error connecting to")
 }
 
-// Start writes the session's settings (the hook) and MCP configuration, and starts it.
+// Start writes the session's settings (the hooks) and MCP configuration, and starts it.
 func (c *Claude) Start(ctx context.Context, s Spec) (Handle, error) {
 	dir := filepath.Join(c.StateDir, "sessions", s.SessionID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	var secrets []string // redacted from errors
-	hook := strings.Join([]string{shellQuote(c.Self), "runner-hook", "session-end", shellQuote(c.StateDir)}, " ")
-	settings := map[string]any{
-		"hooks": map[string]any{"SessionEnd": []any{map[string]any{
-			"hooks": []any{map[string]any{"type": "command", "command": hook}}}}}}
+	hook := func(event string) string {
+		return strings.Join([]string{shellQuote(c.Self), "runner-hook", event, shellQuote(c.StateDir)}, " ")
+	}
+	hooks := map[string]any{"SessionEnd": commandHook(hook("session-end"))}
+	settings := map[string]any{"hooks": hooks}
 	var mcp map[string]any
 	if rv := s.Payload.Review; rv != nil {
 		// A reviewer: no GitHub token, no memory of other work, and the review endpoint as
@@ -164,6 +167,9 @@ func (c *Claude) Start(ctx context.Context, s Spec) (Handle, error) {
 			return nil, err
 		}
 		settings["env"] = env
+		// A turn ends (Stop); one the session takes up again, by a prompt or a tool call, unmarks it.
+		resumed := commandHook("rm -f " + shellQuote(c.waitingMark(s.SessionID)))
+		hooks["Stop"], hooks["UserPromptSubmit"], hooks["PreToolUse"] = commandHook(hook("stop")), resumed, resumed
 		if s.Payload.Public != nil {
 			// Nothing of the tool in a public repository's commits and pull requests: no
 			// co-author line, no generated-with line, no session link.
@@ -299,6 +305,11 @@ func (c *Claude) Status(ctx context.Context, sessionID string, h Handle) (State,
 			}
 		}
 	}
+	if st.Activity == "busy" {
+		if _, err := os.Stat(c.waitingMark(sessionID)); err == nil {
+			st.Activity = "waiting"
+		}
+	}
 	return st, nil
 }
 
@@ -337,6 +348,43 @@ func (c *Claude) endGrace() time.Duration {
 		return c.EndGrace
 	}
 	return time.Minute
+}
+
+// commandHook is one command run at a hook event, in the settings file's form.
+func commandHook(command string) []any {
+	return []any{map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command}}}}
+}
+
+// waitingMark is the file that says the session's last turn ended with background work left.
+func (c *Claude) waitingMark(sessionID string) string {
+	return filepath.Join(c.StateDir, "waiting", sessionID)
+}
+
+// StopHook is a worker's Stop hook: Claude Code gives it a JSON object on stdin whose
+// background_tasks lists what will wake the session again. The session is marked waiting while
+// that list is not empty.
+func StopHook(stateDir string, stdin []byte) error {
+	var in struct {
+		SessionID       string            `json:"session_id"`
+		BackgroundTasks []json.RawMessage `json:"background_tasks"`
+	}
+	if err := json.Unmarshal(stdin, &in); err != nil {
+		return err
+	}
+	if !uuidLike.MatchString(in.SessionID) {
+		return errors.New("runner-hook: no session id")
+	}
+	mark := (&Claude{StateDir: stateDir}).waitingMark(in.SessionID)
+	if len(in.BackgroundTasks) == 0 {
+		if err := os.Remove(mark); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(mark), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(mark, nil, 0o600)
 }
 
 // Hook is the SessionEnd hook: it records why the session ended (Claude Code gives the hook a

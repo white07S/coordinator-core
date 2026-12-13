@@ -1629,7 +1629,8 @@ watches, ends and cleans up what runs.
   budget is not passed itself, the argument tells the session to read the file), on the workers' own tmux server (runner.json
   `claude.tmux_socket`, `tmux -L <socket>`: apart from the owner's, whose
   `kill-server` would end them). The MCP configuration names the coordinator as the worker agent; the
-  settings carry a SessionEnd hook (`coordinator runner-hook session-end`) and the worker's GitHub
+  settings carry a SessionEnd hook (`coordinator runner-hook session-end`), a worker's also the
+  hooks that mark a turn ended with background work left (below), and the worker's GitHub
   token as `GH_TOKEN`, with git made to use HTTPS through `gh` and SSH refused, since the
   checkouts' remotes are SSH with the owner's key. No token is ever on a command line.
   **This is a convention, not a boundary**: the worker runs as the owner
@@ -1661,7 +1662,10 @@ watches, ends and cleans up what runs.
   pauses Codex with a notice.
 - **Watching**: a session is alive while its tmux session is (the positive end signal is that it
   is gone; the hook says why; a tmux that cannot be asked says nothing), busy or idle by `claude
-  agents --json`. Each report of a live
+  agents --json`. That also says busy for a session whose turn has ended while a background
+  command still runs, which may never end: a worker's `Stop` hook marks it when its
+  `background_tasks` are not empty (`UserPromptSubmit` and `PreToolUse` unmark it), and a marked,
+  busy session is reported `waiting` (migration 0055). Each report of a live
   session renews its working claim's lease (an outage longer than a lease costs no live work,
   §6) and records its activity. A session reported gone is ended; if its claim is still working,
   the dispatcher asks GitHub for an open pull request from its branch that closes the issue (the
@@ -1723,25 +1727,30 @@ watches, ends and cleans up what runs.
   anyone who can comment could otherwise write a worker's instructions; the reviews' summaries,
   the comments on lines and in the conversation, the newest whole within 12 kB; and where to
   read the rest). The dispatcher remembers the branch's head (`claims.fix_base_sha`, migration
-  0021); when a commit made after the fix session started is the head, the fix is pushed and the
-  coordinator removes `changes-requested` (`fix_pushed_at`), with the dispatcher off too. A round
+  0021). The round is judged when its session is gone, or once its turn has ended for
+  `end_after` (`idle` or `waiting`): when a commit made after the fix session started is the head
+  and no blocking finding it owes is unanswered, the fix is pushed and the coordinator removes
+  `changes-requested` (`fix_pushed_at`), with the dispatcher off too. A session still alive never
+  has its round abandoned. A round
   that ends without that (the session gone, its start failed) is abandoned (`fix_abandoned_at`,
   0022): the label stays. Another round starts only when GitHub's label events say the owner put
   the label back after the last round ended (a mirror snapshot older than the label's removal
   shows it too), and never while a removal is still owed. A fix round has the size's token
   ceiling of its own, counted from the claim's tokens when it began (`fix_tokens_from`): at it,
   the fix session is ended with a comment and the claim stays in review.
-- **Idle**: a working session idle `idle_notice` (30 minutes) without a pull request is a
-  `warning` to the owner, naming its remote-control session to answer from the phone. A runner
+- **Idle**: a working session idle `idle_notice` (30 minutes) without a pull request, a fix
+  round's session idle that long, or any session `waiting` that long, is a `warning` to the
+  owner, naming its remote-control session to answer from the phone. A runner
   silent for 5 minutes while the dispatcher is on is a `warning` too (`runner-down`). Notices go
   by the route `dispatch`.
 *Tests:* `TestStartsWithinConcurrency`, `TestPlacesPerRepository`, `TestMachineCap`, `TestTouchesOverlap`, `TestTouchesHeldInReview`,
 `TestBudgetOverPlaces`, `TestUrgentOverlapPauses`, `TestUrgentBlockedByOthersPausesNothing`, `TestTouches`, `TestOverlap`, `TestTouchesSection`, `TestRepoWorkersAndMachineCap`, `TestIssueModelAndNoWork`, `TestGoneWithoutPullIsReleased`,
 `TestGoneWithPullStays`, `TestEnds`, `TestStartFailures`, `TestRetakeAndRepeat`, `TestOrphans`, `TestHandoffNotice`, `TestHandoff`, `TestHandoffRefused`, `TestPushHandoff`, `TestPushHandoffRefused`,
 `TestIdleNotice`, `TestAPIRefuses`, `TestSyncGuardedByTheLease`, `TestEndedButRunning`,
-`TestStaleStartCancelled`, `TestPauseLeftoversOffAndRunnerDown`, `TestQuickDeathPauses`, `TestResumeReview`, and for the
+`TestStaleStartCancelled`, `TestPauseLeftoversOffAndRunnerDown`, `TestQuickDeathPauses`, `TestResumeReview`,
+`TestFixRoundOfASessionStillAlive`, and for the
 runner `TestRunnerStarts`, `TestRunnerStartRetries`, `TestRunnerReportsAndStops`, `TestRunnerAdopts`,
-`TestClaudeStart`, `TestClaudeStatusAndStop`, `TestClaudeTmuxErrorsAndDiscover`, `TestDialog` (captured
+`TestClaudeStart`, `TestClaudeStatusAndStop`, `TestClaudeWaitingOnBackgroundWork`, `TestClaudeTmuxErrorsAndDiscover`, `TestDialog` (captured
 panes: trust, autocompact, idle, busy), `TestClaudeStartMeetsDialog`, `TestClaudeStartWatchesUntilTheTranscript`,
 `TestClaudeStopAtDialog`, `TestClaudeStartDialogNotEnded`, `TestDialogNotice`, `TestDialogAtStartNotice`, `TestClaudeStartMeetsRealDialog`
 (`COORDINATOR_LIVE_DIALOG=1`: a real Claude Code at its trust dialog), `TestCodexStart`,

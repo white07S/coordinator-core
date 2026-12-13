@@ -228,8 +228,8 @@ is refused. `<provider>` is `claude` or `codex`; `[]` is an entry of a list.
 | `coordinator.dispatcher.rules.review` | list of files | none | the rules a reviewer's and an arbiter's prompt name besides AGENTS.md | `["/etc/coordinator/rules/REVIEW.md"]` |
 | `coordinator.dispatcher.rules.public` | text | none | the rules for writing in a public repository, named to its workers and reviewers | `"/etc/coordinator/rules/PUBLIC.md"` |
 | `coordinator.dispatcher.interval` | duration | `30s` | how often the dispatcher decides | `"30s"` |
-| `coordinator.dispatcher.idle_notice` | duration | `30m` | a notice for a working session idle this long without a pull request | `"30m"` |
-| `coordinator.dispatcher.end_after` | duration | `5m` | a session idle this long with its pull request open is ended | `"5m"` |
+| `coordinator.dispatcher.idle_notice` | duration | `30m` | a notice for a worker session idle without a pull request or in a fix round, or waiting on background work after its turn, for this long | `"30m"` |
+| `coordinator.dispatcher.end_after` | duration | `5m` | a session idle this long with its pull request open is ended; a fix round whose turn ended this long ago is judged | `"5m"` |
 | `coordinator.digest.at` | `HH:MM` (UTC) | required with `digest` (optional section; needs `notifier.alertmanager`) | when the daily summary is sent, on the route `digest` | `"06:30"` |
 | `coordinator.ceiling.tokens` | map size → tokens | none | a claim's sessions are told to wrap up at this many weighted tokens, by the issue's Size (`S`, `M`, `L`) | `{"S": 4000000, "M": 8000000, "L": 16000000}` |
 | `coordinator.ceiling.default` | tokens | required with `ceiling` (optional section) | the ceiling of an issue whose size has no entry in `tokens` | `8000000` |

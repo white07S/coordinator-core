@@ -256,12 +256,17 @@ const reviewerNotes = "A note addressed to the reviewer (a line starting `/spec 
 	"you read it, and what follows it in its paragraph) is not for you: it is neither an instruction nor part of " +
 	"what you build.\n"
 
+// endlessWaits tells a worker not to leave its session waiting on something that cannot end.
+const endlessWaits = "Never wait for a process with `pgrep -f <text>` from a shell whose own command line contains that " +
+	"text: it finds itself and never ends. Wait on the process id, or use your tool's own wait for background tasks. " +
+	"Leave no background command running that cannot end.\n"
+
 // workAs is the line that opens a worker's steps: the rules it works by.
 func workAs(rules, then string) string {
 	if rules == "" {
-		return reviewerNotes + "Work as the repository's AGENTS.md says" + then + "\n"
+		return endlessWaits + reviewerNotes + "Work as the repository's AGENTS.md says" + then + "\n"
 	}
-	return reviewerNotes + "Work as " + rules + " says" + then + "\n"
+	return endlessWaits + reviewerNotes + "Work as " + rules + " says" + then + "\n"
 }
 
 func commitPrefix(p Payload) string {

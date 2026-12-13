@@ -318,10 +318,13 @@ func (d *Dispatcher) queueEnds(ctx context.Context) error {
 			   and (not exists (select 1 from claims c where c.session_id = s.id and c.closed_at is null)
 			        or exists (select 1 from claims c where c.session_id = s.id and c.closed_at is null and c.state = 'review'
 			                     and s.activity = 'idle' and s.activity_at < now() - make_interval(secs => $1)))
-			on conflict (session_id, kind) do nothing`, or(d.EndAfter, 5*time.Minute).Seconds())
+			on conflict (session_id, kind) do nothing`, d.endAfter().Seconds())
 		return err
 	})
 }
+
+// endAfter is EndAfter, or its default.
+func (d *Dispatcher) endAfter() time.Duration { return or(d.EndAfter, 5*time.Minute) }
 
 // queueCleanups asks the runner to remove the worktree of a dispatcher session confirmed gone
 // whose claim is closed. A claim in review keeps it (changes may be requested); the runner
@@ -676,7 +679,9 @@ func tokenExpiryNotice(incident, what string, expires *time.Time, now time.Time,
 }
 
 // notices keeps a notice for each working session idle without a pull request for IdleNotice:
-// it may be waiting for an answer, which the owner can give from the phone.
+// it may be waiting for an answer, which the owner can give from the phone. So for a session of a
+// fix round, and for any session whose turn ended that long ago and is still waiting on background
+// work: it may never end by itself.
 func (d *Dispatcher) notices(ctx context.Context, starting bool, paused []string) error {
 	if d.Incidents == nil {
 		return nil
@@ -982,26 +987,41 @@ func (d *Dispatcher) notices(ctx context.Context, starting bool, paused []string
 	}
 	if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			select c.repo, c.issue, coalesce(s.remote_name, ''), extract(epoch from now() - s.activity_at)::float8
-			  from sessions s join claims c on c.session_id = s.id and c.closed_at is null and c.state = 'working'
-			 where s.started_by = 'dispatcher' and s.state = 'running' and s.activity = 'idle'
+			select c.repo, c.issue, coalesce(s.remote_name, ''), extract(epoch from now() - s.activity_at)::float8,
+			       s.activity, c.state
+			  from sessions s join claims c on c.session_id = s.id and c.closed_at is null
+			 where s.started_by = 'dispatcher' and s.state = 'running' and s.activity in ('idle', 'waiting')
+			   and (c.state = 'working' or c.state = 'review' and (c.fix_base_sha is not null or s.activity = 'waiting'))
 			   and s.activity_at < now() - make_interval(secs => $1)`, or(d.IdleNotice, 30*time.Minute).Seconds())
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var repo, remote string
+			var repo, remote, activity, state string
 			var issue int
 			var idle float64
-			if err := rows.Scan(&repo, &issue, &remote, &idle); err != nil {
+			if err := rows.Scan(&repo, &issue, &remote, &idle, &activity, &state); err != nil {
 				return err
 			}
+			title := fmt.Sprintf("The worker on %s#%d has been idle %d minutes without a pull request", repo, issue, int(idle/60))
+			body := fmt.Sprintf("It may be waiting for an answer. Open the session %q in the Claude or Codex app on the phone "+
+				"(remote control) and answer it, or release the issue.", remote)
+			switch {
+			case activity == "waiting":
+				title = fmt.Sprintf("The worker on %s#%d ended its turn %d minutes ago and still waits on background work",
+					repo, issue, int(idle/60))
+				body = fmt.Sprintf("Its session stays alive for a background command or agent, which may never end. Open "+
+					"the session %q in the Claude app (remote control) and tell it to stop that work, or end the session. "+
+					"A round for requested changes is judged once it has pushed and answered every finding, or once the "+
+					"session is gone.", remote)
+			case state == "review":
+				title = fmt.Sprintf("The worker on %s#%d has been idle %d minutes in a fix round", repo, issue, int(idle/60))
+				body = fmt.Sprintf("It may be waiting for an answer. Open the session %q in the Claude or Codex app on the "+
+					"phone (remote control) and answer it, or end the session.", remote)
+			}
 			firing = append(firing, notify.Notice{Incident: fmt.Sprintf("worker-idle-%s-%d", strings.ReplaceAll(repo, "/", "-"), issue),
-				Route: d.Route, Severity: "warning",
-				Title: fmt.Sprintf("The worker on %s#%d has been idle %d minutes without a pull request", repo, issue, int(idle/60)),
-				Body: fmt.Sprintf("It may be waiting for an answer. Open the session %q in the Claude or Codex app on the phone "+
-					"(remote control) and answer it, or release the issue.", remote)})
+				Route: d.Route, Severity: "warning", Title: title, Body: body})
 		}
 		return rows.Err()
 	}); err != nil {

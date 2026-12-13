@@ -24,6 +24,24 @@ func TestPrompt(t *testing.T) {
 	}
 }
 
+// Every round's prompt warns against a wait that cannot end.
+func TestPromptsWarnAgainstEndlessWaits(t *testing.T) {
+	const want = "Never wait for a process with `pgrep -f <text>` from a shell whose own command line contains that " +
+		"text: it finds itself and never ends. Wait on the process id, or use your tool's own wait for background tasks."
+	p := Payload{Agent: "w", Repo: "acme/shop", Issue: 7, Branch: "7-x"}
+	for round, prompt := range map[string]string{
+		"first":    Prompt(p, Rules{}, "s1"),
+		"resumed":  ResumePrompt(p, Rules{}, "s1"),
+		"fix":      FixPrompt(p, Rules{}, 9, nil, ""),
+		"conflict": ConflictPrompt(p, Rules{}, 9),
+		"checks":   ChecksPrompt(p, Rules{}, 9, nil),
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("the %s prompt lacks the line:\n%s", round, prompt)
+		}
+	}
+}
+
 // Without rules besides AGENTS.md, a worker works by the repository's AGENTS.md alone.
 func TestPromptWithoutRules(t *testing.T) {
 	p := Prompt(Payload{Agent: "claude-worker", Repo: "acme/coordinator", Issue: 85, Branch: "85-x"}, Rules{}, "s1")

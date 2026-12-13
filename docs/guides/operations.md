@@ -520,7 +520,7 @@ and its session is ended. The work converges without you
 | a start fails, or a session dies within 2 minutes | pauses that provider's new sessions for 30 minutes | `worker-paused-<provider>` |
 | a started session shows no activity for 5 minutes | — | `worker-silent-<repo>-<n>` |
 | Claude Code waits at a dialog | never answers it; at start, fails the start | `worker-dialog-<repo>-<n>` (`reviewer-dialog-…` for a reviewer) |
-| a working session is idle with no pull request for `idle_notice` (30 minutes) | — (it may be waiting for an answer) | `worker-idle-<repo>-<n>` |
+| a working session is idle with no pull request, or a fix round's session is idle, or any session waits on background work after its turn, for `idle_notice` (30 minutes) | — (it may be waiting for an answer, or for something that never ends) | `worker-idle-<repo>-<n>` |
 | no progress for `release.stall_after` (24 hours) | releases the claim | — |
 | no heartbeat for `claims.lease` | the release sweep returns the issue | — |
 | a pull request has conflicted with its base for 30 minutes | (resumes the worker first) | `worker-conflict-<repo>-<n>` |
