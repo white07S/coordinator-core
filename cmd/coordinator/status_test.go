@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -10,6 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/white07S/coordinator-core/config"
 	"github.com/white07S/coordinator-core/internal/status"
@@ -161,5 +165,41 @@ func TestStatusLanesFromConfig(t *testing.T) {
 	if len(got.Lanes) != 2 || got.Lanes[0].Repo != "acme/api" || got.Lanes[1].Repo != "acme/web" ||
 		len(got.Lanes[0].Places) != 2 || got.Lanes[0].Places[0].WorkersMax == 0 || got.Machine.Max != 4 {
 		t.Errorf("lanes %+v, machine %+v", got.Lanes, got.Machine)
+	}
+}
+
+// /api/status says a fix round is held once its session's turn has been over for the configured
+// end_after, as the dispatcher counts it, not for the default.
+func TestStatusHeldFixFollowsEndAfter(t *testing.T) {
+	cfg, err := config.Load("../../config/testdata/coordinator.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := storetest.OpenSchema(t, "test_status_held")
+	if err := s.InTx(t.Context(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into agents (name, provider, token_hash) values ('worker', 'claude', 'x')`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `with s as (
+				insert into sessions (agent, provider, started_by, state, activity, activity_at)
+				values ('worker', 'claude', 'dispatcher', 'running', 'waiting', now() - interval '2 minutes') returning id)
+			insert into claims (repo, issue, agent, session_id, fence, state, pull_number, changes_requested, fix_base_sha)
+			select 'acme/api', 1, 'worker', id, 1, 'review', 2, true, 'base' from s`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for endAfter, want := range map[time.Duration]bool{time.Minute: true, 15 * time.Minute: false} {
+		cfg.Coordinator.Dispatcher.EndAfter.Duration = endAfter
+		rec := httptest.NewRecorder()
+		statusHandler(cfg, s, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil))).
+			ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+		var got status.Snapshot
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Claims) != 1 {
+			t.Fatalf("%d %v %s", rec.Code, err, rec.Body)
+		}
+		if held := got.Claims[0].Held != nil; held != want {
+			t.Errorf("end_after %s: held %v, want %v", endAfter, held, want)
+		}
 	}
 }

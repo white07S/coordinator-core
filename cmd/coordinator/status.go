@@ -55,7 +55,8 @@ func statusHandler(cfg config.Config, s *store.Store, page fs.FS, theme *status.
 	claimSvc := newClaims(cfg, s)
 	in.Budget = claimSvc.Budget
 	// Only what the dispatcher's answers need: it runs nothing here.
-	in.Dispatch = &dispatch.Dispatcher{Claims: claimSvc, Workers: dispatchWorkers(cfg), Places: dispatchPlaces(cfg)}
+	in.Dispatch = &dispatch.Dispatcher{Claims: claimSvc, Workers: dispatchWorkers(cfg), Places: dispatchPlaces(cfg),
+		EndAfter: co.Dispatcher.EndAfter.Duration}
 	return status.Handler(func(r *http.Request) (status.Snapshot, error) {
 		return status.Read(r.Context(), s, in)
 	}, page, theme, log)
