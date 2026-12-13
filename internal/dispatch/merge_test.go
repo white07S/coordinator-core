@@ -13,7 +13,6 @@ import (
 	"github.com/white07S/coordinator-core/internal/outbox"
 	"github.com/white07S/coordinator-core/internal/prflow"
 	"github.com/white07S/coordinator-core/internal/reviews"
-	"github.com/white07S/coordinator-core/internal/switches"
 )
 
 func TestLandBehindBase(t *testing.T) {
@@ -265,43 +264,20 @@ func TestDispatchBaseMergeEligibility(t *testing.T) {
 	}
 }
 
-// With landing off, the comment names no landing, and promises no round at once
-// while the dispatcher starts no worker sessions.
+// The comment names no landing: a repository may have landing off.
 func TestBaseMergeCommentWithLandingOff(t *testing.T) {
-	const later = "The round starts when the dispatcher next runs."
-	for _, name := range []string{"running", "disabled", "switched off", "deploy hold"} {
-		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
-			w, _, _ := reviewed(t, 1, "dropped")
-			w.d.MergeBase = map[string]bool{w.repo: true}
-			w.pulls.comparisons = map[string]github.Comparison{"main..." + sha("1"): {Status: "diverged"}}
-			set := func(sw string, on bool) {
-				if err := switches.Set(ctx, w.s, sw, on, "test", ""); err != nil {
-					t.Fatal(err)
-				}
-			}
-			switch name {
-			case "disabled":
-				w.d.Enabled = false
-			case "switched off":
-				set(switches.Dispatcher, false)
-			case "deploy hold":
-				t.Cleanup(func() { set(switches.DeployHold, false) })
-				set(switches.DeployHold, true)
-			}
-			if err := w.d.checkConflicts(ctx); err != nil {
-				t.Fatal(err)
-			}
-			var body string
-			w.one(`select payload->'args'->>'body' from outbox where idem_key = $1`, []any{&body},
-				fmt.Sprintf("merge-base:%s#31:%s", w.repo, sha("1")))
-			if !strings.Contains(body, "the merge is reviewed as a merge only") || strings.Contains(body, "landing") {
-				t.Fatal(body)
-			}
-			if strings.Contains(body, later) != (name != "running") {
-				t.Fatal(body)
-			}
-		})
+	w, _, _ := reviewed(t, 1, "dropped")
+	w.d.MergeBase = map[string]bool{w.repo: true}
+	w.pulls.comparisons = map[string]github.Comparison{"main..." + sha("1"): {Status: "diverged"}}
+	if err := w.d.checkConflicts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	w.one(`select payload->'args'->>'body' from outbox where idem_key = $1`, []any{&body},
+		fmt.Sprintf("merge-base:%s#31:%s", w.repo, sha("1")))
+	if !strings.Contains(body, "The round starts when the dispatcher next runs.") ||
+		!strings.Contains(body, "the merge is reviewed as a merge only") || strings.Contains(body, "landing") {
+		t.Fatal(body)
 	}
 }
 

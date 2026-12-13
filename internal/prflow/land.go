@@ -17,7 +17,6 @@ import (
 	"github.com/white07S/coordinator-core/internal/outbox"
 	"github.com/white07S/coordinator-core/internal/reviews"
 	"github.com/white07S/coordinator-core/internal/store"
-	"github.com/white07S/coordinator-core/internal/switches"
 )
 
 // A repository's landing policies.
@@ -44,7 +43,6 @@ type Lander struct {
 	Rules       map[string]Rule // by lower-case owner/name; a repository not here is off
 	WorkerLogin string          // only this user's pull requests are landed
 	Public      func(repo string) bool
-	Dispatcher  bool              // coordinator.dispatcher.enabled: said in a merge-of-base request
 	Incidents   *notify.Incidents // nil: no notices
 	Route       string
 	Interval    time.Duration // default 1 minute
@@ -212,7 +210,7 @@ func (l *Lander) consider(ctx context.Context, c candidate) (unlanded, error) {
 			return err
 		}
 		if needsMerge {
-			attempted, err := RequestBaseMerge(ctx, tx, l.Dispatcher, c.repo, c.pull, head, pr.Base.Ref)
+			attempted, err := RequestBaseMerge(ctx, tx, c.repo, c.pull, head, pr.Base.Ref)
 			if err != nil {
 				return err
 			}
@@ -264,9 +262,7 @@ func NeedsBaseMerge(c github.Comparison) bool { return c.Status == "diverged" }
 
 // RequestBaseMerge records one request per reviewed head, whether detected by
 // the dispatcher or the landing gate. It reports whether a round already ran.
-// enabled is coordinator.dispatcher.enabled: with the run-time switches it says
-// whether the round can start now, which the comment tells.
-func RequestBaseMerge(ctx context.Context, tx pgx.Tx, enabled bool, repo string, pull int, head, base string) (bool, error) {
+func RequestBaseMerge(ctx context.Context, tx pgx.Tx, repo string, pull int, head, base string) (bool, error) {
 	var attempted bool
 	err := tx.QueryRow(ctx, `update claims set merge_requested_head = $3
 		where repo = $1 and pull_number = $2 and closed_at is null and state = 'review'
@@ -274,30 +270,9 @@ func RequestBaseMerge(ctx context.Context, tx pgx.Tx, enabled bool, repo string,
 	if err != nil {
 		return false, err
 	}
-	running, err := dispatcherRuns(ctx, tx, enabled)
-	if err != nil {
-		return false, err
-	}
-	starts := ""
-	if !running {
-		starts = " The round starts when the dispatcher next runs."
-	}
 	return attempted, outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: pull,
 		Key:     fmt.Sprintf("merge-base:%s#%d:%s", repo, pull, head),
-		Payload: outbox.Comment{Body: fmt.Sprintf("The reviewed head `%s` is behind `%s`. A merge-of-base round is requested: merge the base into the branch without rebasing or force-pushing.%s Once CI passes, the merge is reviewed as a merge only.", head, base, starts)}})
-}
-
-// dispatcherRuns says whether the dispatcher starts worker sessions now.
-func dispatcherRuns(ctx context.Context, tx pgx.Tx, enabled bool) (bool, error) {
-	if !enabled {
-		return false, nil
-	}
-	hold, err := switches.Read(ctx, tx, switches.DeployHold)
-	if err != nil || hold.On {
-		return false, err
-	}
-	st, err := switches.Read(ctx, tx, switches.Dispatcher)
-	return st.On, err
+		Payload: outbox.Comment{Body: fmt.Sprintf("The reviewed head `%s` is behind `%s`. A merge-of-base round is requested: merge the base into the branch without rebasing or force-pushing. The round starts when the dispatcher next runs. Once CI passes, the merge is reviewed as a merge only.", head, base)}})
 }
 
 // retargeted is why a pull request that passes the gate is still not the coordinator's to land:

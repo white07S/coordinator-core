@@ -127,7 +127,7 @@ func (d *Dispatcher) checkBase(ctx context.Context, repo string, pull int, head,
 		if err != nil || !clean {
 			return err
 		}
-		_, err = prflow.RequestBaseMerge(ctx, tx, d.Enabled, repo, pull, head, base)
+		_, err = prflow.RequestBaseMerge(ctx, tx, repo, pull, head, base)
 		return err
 	})
 }
