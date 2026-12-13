@@ -135,8 +135,7 @@ func (a BuildAgent) Serve(ctx context.Context, in io.Reader, out io.Writer) erro
 	w := &buildWriter{enc: json.NewEncoder(out), broken: cancel}
 	dec := json.NewDecoder(in)
 	dec.DisallowUnknownFields()
-	var q BuildRequest
-	err := dec.Decode(&q)
+	q, err := decodeRequest(dec)
 	if err != nil {
 		err = fmt.Errorf("the request: %w", err)
 	} else {
@@ -162,6 +161,31 @@ func (a BuildAgent) Serve(ctx context.Context, in io.Reader, out io.Writer) erro
 		w.send(BuildMessage{Type: "error", Error: err.Error()})
 	}
 	return err
+}
+
+// decodeRequest reads the client's request. Its dir, when given, is one string: null or a
+// second value would leave unclear where the command is meant to run.
+func decodeRequest(dec *json.Decoder) (BuildRequest, error) {
+	var q struct {
+		BuildRequest
+		Dir onceString `json:"dir"` // hides BuildRequest.Dir while decoding
+	}
+	err := dec.Decode(&q)
+	q.BuildRequest.Dir = q.Dir.value
+	return q.BuildRequest, err
+}
+
+type onceString struct {
+	value string
+	given bool
+}
+
+func (s *onceString) UnmarshalJSON(data []byte) error {
+	if s.given || string(data) == "null" {
+		return errors.New("dir must be a string, given once")
+	}
+	s.given = true
+	return json.Unmarshal(data, &s.value)
 }
 
 func (a BuildAgent) serve(ctx context.Context, q BuildRequest, steps <-chan string, w *buildWriter) error {

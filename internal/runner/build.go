@@ -27,10 +27,18 @@ func Build(ctx context.Context, cfg config.Runner, args, out []string, local boo
 	q := BuildRequest{Op: BuildRun, Args: args, Out: out}
 	root, reason := "", ""
 	var err error
-	// Job stays empty, which is unsupported, unless the host can take the command.
+	// remote is the whole remote attempt, with its time limit. Job stays empty, which is
+	// unsupported, unless the host can take the command.
+	remote := ctx
 	if !local && cfg.BuildHost != nil && toolchainCommands[args[0]] != nil {
-		if root, q.Dir, err = worktreeFolder(ctx); err == nil {
+		var cancel context.CancelFunc
+		remote, cancel = context.WithTimeout(ctx, cfg.BuildHost.MaxDuration.Duration)
+		defer cancel()
+		if root, q.Dir, err = worktreeFolder(remote); err == nil {
 			q.Job = filepath.Base(root)
+		}
+		if errors.Is(remote.Err(), context.DeadlineExceeded) {
+			return buildTimedOut(stderr)
 		}
 	}
 	switch {
@@ -48,12 +56,9 @@ func Build(ctx context.Context, cfg config.Runner, args, out []string, local boo
 			reason = "unsupported command"
 			break
 		}
-		remote, cancel := context.WithTimeout(ctx, cfg.BuildHost.MaxDuration.Duration)
 		code, why := remoteBuild(remote, cfg, root, q, stdout, stderr)
-		cancel()
 		if errors.Is(remote.Err(), context.DeadlineExceeded) {
-			fmt.Fprintln(stderr, "build: remote attempt exceeded max_duration")
-			return 124, nil
+			return buildTimedOut(stderr)
 		}
 		if why == "" {
 			return code, nil
@@ -75,6 +80,11 @@ func Build(ctx context.Context, cfg config.Runner, args, out []string, local boo
 		return 1, err
 	}
 	return 0, nil
+}
+
+func buildTimedOut(stderr io.Writer) (int, error) {
+	fmt.Fprintln(stderr, "build: remote attempt exceeded max_duration")
+	return 124, nil
 }
 
 func buildJobDir(stateDir, name string) string {

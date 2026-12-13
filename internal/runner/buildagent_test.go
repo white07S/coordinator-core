@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -276,11 +277,27 @@ func TestBuildAgentRunsInTheFolder(t *testing.T) {
 	c.done <- nil
 	for _, dir := range []string{"link", "out", "link/..", "..", "../j", outside, "api/", "./api", "api/main.go", "missing"} {
 		c := begin(dir)
+		// Any other answer leaves the agent waiting for the next step: stop here.
 		if m := c.read(); m.Type != "folder" {
-			t.Errorf("%q: got %q %s", dir, m.Type, m.Error)
+			t.Fatalf("%q: got %q %s", dir, m.Type, m.Error)
 		}
+		c.in.Close()
 		<-c.done
 		c.done <- nil
+	}
+}
+
+func TestBuildAgentRefusesAnUnclearFolder(t *testing.T) {
+	for _, dir := range []string{`"dir":null`, `"dir":"api","dir":"web"`, `"dir":"","Dir":"api"`, `"dir":null,"dir":"api"`} {
+		a := testAgent(t)
+		var out bytes.Buffer
+		err := a.Serve(t.Context(), strings.NewReader(`{"op":"run","job":"j","args":["go","build"],`+dir+`}`), &out)
+		if err == nil || !strings.Contains(out.String(), "dir must be a string, given once") {
+			t.Errorf("%s: got %v %s", dir, err, out.String())
+		}
+		if taken, _ := filepath.Glob(filepath.Join(a.Root, "*", "*.lock")); len(taken) != 0 || exists(a.job("j").own) {
+			t.Errorf("%s: the request was taken up", dir)
+		}
 	}
 }
 

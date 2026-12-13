@@ -2014,7 +2014,8 @@ clean-up. It is part of the `coordinator` program, not a new service.
   toolchain check runs in that folder too. It must be a clean relative path to a real folder of the
   tree, reached through no link; otherwise the agent answers "folder" and the command runs locally.
   An agent from before the field refuses the request, which the client reports as `version`.
-  `--out` paths stay relative to the worktree's root.
+  `--out` paths stay relative to the worktree's root. A request whose folder is null or given
+  twice is refused before anything is locked or copied.
 
 ### Transport and isolation
 

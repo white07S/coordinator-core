@@ -191,6 +191,18 @@ print('{"type":"folder"}', flush=True)
 	check(filepath.Join(root, "ignored"), "folder")
 }
 
+func TestBuildTimeLimitCoversFindingTheWorktree(t *testing.T) {
+	cfg, dir := buildFixture(t)
+	useBuildHost(t, dir)
+	buildTool(t, dir, "git", "import time; time.sleep(60)")
+	cfg.BuildHost.MaxDuration.Duration = 100 * time.Millisecond
+	var log bytes.Buffer
+	code, err := Build(t.Context(), cfg, []string{"go", "test"}, nil, false, &log, &log)
+	if err != nil || code != 124 || log.String() != "build: remote attempt exceeded max_duration\n" {
+		t.Fatalf("got %d %v %q", code, err, log.String())
+	}
+}
+
 func TestRunnerBuildPromptAndCleanup(t *testing.T) {
 	for _, kind := range []string{"claim", "review"} {
 		t.Run(kind, func(t *testing.T) {
