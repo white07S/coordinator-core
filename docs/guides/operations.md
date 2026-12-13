@@ -134,11 +134,15 @@ started it.
 
 ## Running a build
 
-Run `coordinator build` from the root of the Git worktree. If you start it in a subfolder,
-the client reports `build: locally (unsupported command)` even with a build host configured.
-For a workspace in a subfolder, stay at the root and pass `--manifest-path` to `cargo`,
-call a `just` recipe defined in the root `justfile`, or give `go` the package path
-(for example, `go test ./api/...`).
+Run `coordinator build` anywhere in a Git worktree. The whole worktree is copied and scanned,
+and the command runs on the host in the folder you started it in, so it behaves as it would
+locally. Paths given to `--out` are always relative to the worktree's root: after
+`cd api`, ask for `--out api/bin/shop`.
+
+The client runs the command locally with the reason `folder` if the folder has no tracked or
+non-ignored file, so it is not part of the copy, or is not a plain folder there. With the reason
+`version`, the build host's `coordinator` is older than the client and does not know subfolders:
+update it, or run from the root.
 
 Pass the runner's configuration file and the command to run. Use `--out` once per file
 you want back, or `--local` to run here.
@@ -174,9 +178,9 @@ The host gets the Go module cache except `cache/vcs` and Cargo's registry, inclu
 packages, without scanning. It has no network or session environment. Cargo's home
 configuration, credentials, Git databases and checkouts stay local.
 
-A Cargo command uses the workspace selected by `--manifest-path`, or the root manifest
-when the option is absent. A `just` recipe can enter any workspace, so fetch dependencies
-for every workspace with locked Git sources before running it. Include each required
+A Cargo command uses the workspace selected by `--manifest-path`, or the manifest Cargo
+finds from the folder you started in. A `just` recipe can enter any workspace, so fetch
+dependencies for every workspace with locked Git sources before running it. Include each required
 `Cargo.lock` in the staged files. An ignored lock with Git sources keeps the command local.
 The client vendors the selected Git packages into the temporary copy, adds a Cargo source
 replacement there, checks offline resolution and scans the result. The worktree stays unchanged.

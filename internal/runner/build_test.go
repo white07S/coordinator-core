@@ -122,6 +122,75 @@ print("[]")
 	}
 }
 
+func TestBuildCargoSubfolder(t *testing.T) {
+	needSandbox(t)
+	needBuildTools(t, "cargo", "rustc", "rrsync")
+	cfg, dir := buildFixture(t)
+	useBuildHost(t, dir)
+	buildTool(t, dir, "gitleaks", `print("[]")`)
+	put(t, "api/Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
+	put(t, "api/src/main.rs", "fn main() {}\n")
+	t.Chdir("api/src")
+	// --out is relative to the root, wherever the command starts.
+	for _, want := range []string{"Compiling demo", "Fresh demo"} {
+		var log bytes.Buffer
+		code, err := Build(t.Context(), cfg, []string{"cargo", "build", "--offline", "--verbose"}, []string{"api/Cargo.lock"}, false, &log, &log)
+		if err != nil || code != 0 || !strings.Contains(log.String(), "build: on the build host") || !strings.Contains(log.String(), want) || !exists("../Cargo.lock") {
+			t.Fatalf("want %s, got %d %v: %s", want, code, err, log.String())
+		}
+		if err := os.Remove("../Cargo.lock"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !exists(filepath.Join(dir, "host", "copy", "jobs", "work", "in", "api", "src", "main.rs")) {
+		t.Fatal("the whole worktree was not copied under its own name")
+	}
+}
+
+func TestBuildSubfolderFallbacks(t *testing.T) {
+	cfg, dir := buildFixture(t)
+	buildTool(t, dir, "gitleaks", `print("[]")`)
+	buildTool(t, dir, "go", `
+print(os.environ["GOMODCACHE"] if sys.argv[1] == "env" else "ran in " + os.path.basename(os.getcwd()))`)
+	// An agent of the earlier protocol refuses the request's new field. A
+	// current one can refuse the folder.
+	buildTool(t, dir, "ssh", `
+q = json.loads(input())
+assert q["dir"] == "api" and q["job"] == "work"
+if os.environ["MODE"] == "version":
+    print(json.dumps({"type":"error","error":'the request: json: unknown field "dir"'}))
+    sys.exit(1)
+print('{"type":"ready"}', flush=True)
+input()
+print('{"type":"folder"}', flush=True)
+`)
+	buildTool(t, dir, "rsync", "pass")
+	put(t, "api/main.go", "package main\n")
+	put(t, ".gitignore", "ignored/\n")
+	put(t, "ignored/file", "x")
+	check := func(folder, reason string) {
+		t.Helper()
+		t.Chdir(folder)
+		var log bytes.Buffer
+		code, err := Build(t.Context(), cfg, []string{"go", "test"}, nil, false, &log, &log)
+		want := "build: locally (" + reason + ")\nran in " + filepath.Base(folder) + "\n"
+		if err != nil || code != 0 || !strings.HasSuffix(log.String(), want) {
+			t.Fatalf("want %q, got %d %v %q", want, code, err, log.String())
+		}
+	}
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"version", "folder"} {
+		t.Setenv("MODE", mode)
+		check(filepath.Join(root, "api"), mode)
+	}
+	// Nothing of it is copied, so there is no connection to make.
+	buildTool(t, dir, "ssh", `sys.exit("connected")`)
+	check(filepath.Join(root, "ignored"), "folder")
+}
+
 func TestRunnerBuildPromptAndCleanup(t *testing.T) {
 	for _, kind := range []string{"claim", "review"} {
 		t.Run(kind, func(t *testing.T) {
@@ -140,9 +209,8 @@ func TestRunnerBuildPromptAndCleanup(t *testing.T) {
 			f.round(t)
 			want := p.Prompt + `
 
-Run builds and tests from the worktree root. Commands started in a subfolder run locally.
-For a workspace in a subfolder, use cargo with --manifest-path, a just recipe defined
-in the root justfile, or go with the package path (for example, go test ./api/...).
+Run builds and tests with the command below. Started in a subfolder of the worktree, it runs
+in that folder on the build host too; --out paths stay relative to the worktree root.
 Replace the command after -- in these examples with your own.
 '/opt/tools/coordinator' build -config '/srv/shop'\''s files/runner.json' -- go test ./...
 '/opt/tools/coordinator' build -config '/srv/shop'\''s files/runner.json' -- cargo test --manifest-path api/Cargo.toml

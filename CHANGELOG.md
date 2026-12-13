@@ -5,6 +5,11 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- runner: [`coordinator build`](docs/guides/operations.md#running-a-build) started in a subfolder
+  of the worktree now runs in that folder on the build host instead of locally. `--out` paths
+  stay relative to the worktree's root. Update the build host's `coordinator` with the client:
+  an older one leaves commands from a subfolder local, with the reason `version`.
+
 ## v0.2.16
 
 - runner: [builds on the offline host](docs/guides/operations.md#running-a-build) now use

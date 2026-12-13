@@ -632,6 +632,7 @@ func Sandboxed(home, worktree, goCache, cargoTarget string, args []string) (wrap
 type sandboxExtra struct {
 	hide     string      // a folder replaced by an empty one, but for what is bound inside it
 	writable string      // a further writable folder, holding goCache and cargoTarget
+	dir      string      // the folder of the worktree the command starts in
 	readOnly [][2]string // source and destination, mounted after the writable folders
 	env      [][2]string // set last, so they win
 }
@@ -654,7 +655,7 @@ func sandboxed(home, worktree, goCache, cargoTarget string, args []string, extra
 	if extra.hide != "" {
 		wrapped = append(wrapped, "--tmpfs", extra.hide)
 	}
-	wrapped = append(wrapped, "--bind", worktree, worktree, "--chdir", worktree)
+	wrapped = append(wrapped, "--bind", worktree, worktree, "--chdir", filepath.Join(worktree, extra.dir))
 	if extra.writable != "" {
 		wrapped = append(wrapped, "--bind", extra.writable, extra.writable)
 	}

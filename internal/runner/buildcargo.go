@@ -49,10 +49,11 @@ func cargoGitHost(raw string) (string, bool) {
 	return host, true
 }
 
-// Ask Cargo which workspace owns a member. Arguments after -- belong to
-// the program or test harness and cannot select a different workspace.
-func cargoWorkspace(ctx context.Context, tree *os.Root, args []string) (string, string) {
-	manifest := "Cargo.toml"
+// Ask Cargo which workspace owns the package of the command, which starts in
+// the tree's folder. Arguments after -- belong to the program or test harness
+// and cannot select a different workspace.
+func cargoWorkspace(ctx context.Context, tree *os.Root, folder string, args []string) (string, string) {
+	manifest := ""
 	flags := flag.NewFlagSet("cargo", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&manifest, "manifest-path", manifest, "")
@@ -73,27 +74,39 @@ func cargoWorkspace(ctx context.Context, tree *os.Root, args []string) (string, 
 			return "", "unsupported command"
 		}
 	}
-	if !filepath.IsLocal(manifest) || strings.ContainsAny(manifest, ":\r\n") || filepath.Base(manifest) != "Cargo.toml" {
+	// from is the manifest named, or the nearest one to look for, from the root.
+	given := flags.NFlag() != 0
+	from := filepath.Join(folder, "Cargo.toml")
+	locate := []string{"locate-project", "--workspace", "--frozen"}
+	if given {
+		if filepath.IsAbs(manifest) || strings.ContainsAny(manifest, ":\r\n") || filepath.Base(manifest) != "Cargo.toml" {
+			return "", "unsupported command"
+		}
+		from = filepath.Join(folder, manifest)
+		locate = append(locate, "--manifest-path", filepath.Clean(manifest))
+	}
+	if !filepath.IsLocal(from) {
 		return "", "unsupported command"
 	}
-	manifest = filepath.Clean(manifest)
-	if manifest == "Cargo.toml" {
-		return manifest, ""
+	if from == "Cargo.toml" {
+		return from, ""
 	}
-	info, err := buildFile(tree, manifest)
-	if err != nil || !info.Mode().IsRegular() {
-		return "", "unsupported command"
+	if given {
+		info, err := buildFile(tree, from)
+		if err != nil || !info.Mode().IsRegular() {
+			return "", "unsupported command"
+		}
 	}
-	cmd := exec.CommandContext(ctx, "cargo", "locate-project", "--workspace", "--frozen", "--manifest-path", manifest)
-	cmd.Dir = tree.Name()
+	cmd := exec.CommandContext(ctx, "cargo", locate...)
+	cmd.Dir = filepath.Join(tree.Name(), folder)
 	data, err := cmd.Output()
 	var result struct{ Root string }
 	if err != nil || json.Unmarshal(data, &result) != nil {
-		return "", cargoReason(manifest, "workspace lookup failed")
+		return "", cargoReason(from, "workspace lookup failed")
 	}
 	root, err := filepath.Rel(tree.Name(), result.Root)
 	if err != nil || !filepath.IsLocal(root) || filepath.Base(root) != "Cargo.toml" {
-		return "", cargoReason(manifest, "workspace lookup failed")
+		return "", cargoReason(from, "workspace lookup failed")
 	}
 	return root, ""
 }
@@ -160,7 +173,7 @@ func stageCargo(ctx context.Context, worktree, tree *os.Root, locks map[string]b
 	// A just recipe can enter any workspace. Only a direct Cargo command
 	// tells us which lock to inspect.
 	if q.Args[0] == "cargo" {
-		manifest, why := cargoWorkspace(ctx, tree, q.Args[1:])
+		manifest, why := cargoWorkspace(ctx, tree, q.Dir, q.Args[1:])
 		if why != "" {
 			return why
 		}
@@ -231,7 +244,7 @@ func stageCargo(ctx context.Context, worktree, tree *os.Root, locks map[string]b
 		}
 		return strings.Join(reasons, ". ")
 	}
-	return verifyCargo(ctx, tree, manifests, home)
+	return verifyCargo(ctx, tree, q.Dir, manifests, home)
 }
 
 // Only accept the local settings Cargo creates. Git reads the files, with
@@ -350,15 +363,16 @@ func vendorCargo(ctx context.Context, tree *os.Root, manifests, out []string, pa
 	return f.Close() == nil && err == nil
 }
 
-// Prove the snapshot resolves with only the registry before SSH.
-func verifyCargo(ctx context.Context, tree *os.Root, manifests []string, home string) string {
+// Prove the snapshot resolves with only the registry before SSH. Cargo reads
+// its configuration from the folder it starts in, so start where the command will.
+func verifyCargo(ctx context.Context, tree *os.Root, folder string, manifests []string, home string) string {
 	clean := filepath.Join(filepath.Dir(tree.Name()), "cargo-home")
 	if os.Mkdir(clean, 0o700) != nil || os.Symlink(filepath.Join(home, "registry"), filepath.Join(clean, "registry")) != nil {
 		return cargoReason(manifests[0], "offline check setup failed")
 	}
 	for _, manifest := range manifests {
-		cmd := exec.CommandContext(ctx, "cargo", "fetch", "--frozen", "--manifest-path", manifest)
-		cmd.Dir = tree.Name()
+		cmd := exec.CommandContext(ctx, "cargo", "fetch", "--frozen", "--manifest-path", filepath.Join(tree.Name(), manifest))
+		cmd.Dir = filepath.Join(tree.Name(), folder)
 		cmd.Env = append(os.Environ(), "CARGO_HOME="+clean)
 		if cmd.Run() != nil {
 			return cargoReason(manifest, "offline check failed")

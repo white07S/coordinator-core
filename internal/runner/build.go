@@ -24,29 +24,32 @@ func Build(ctx context.Context, cfg config.Runner, args, out []string, local boo
 	if len(args) == 0 {
 		return 1, errors.New("build: a command is required")
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return 1, err
+	q := BuildRequest{Op: BuildRun, Args: args, Out: out}
+	root, reason := "", ""
+	var err error
+	// Job stays empty, which is unsupported, unless the host can take the command.
+	if !local && cfg.BuildHost != nil && toolchainCommands[args[0]] != nil {
+		if root, q.Dir, err = worktreeFolder(ctx); err == nil {
+			q.Job = filepath.Base(root)
+		}
 	}
-	q := BuildRequest{Op: BuildRun, Job: filepath.Base(cwd), Args: args, Out: out}
-	reason := ""
 	switch {
 	case local:
 		reason = "asked"
 	case cfg.BuildHost == nil:
 		reason = "off"
-	case toolchainCommands[args[0]] == nil || !jobName.MatchString(q.Job):
+	case !jobName.MatchString(q.Job):
 		reason = "unsupported command"
 	default:
 		if err := q.check(); err != nil {
 			return 1, errors.New("build: --out requires a relative file inside the worktree outside private folders")
 		}
-		if !utf8.ValidString(strings.Join(args, "\n")) || !utf8.ValidString(strings.Join(out, "\n")) {
+		if !utf8.ValidString(strings.Join(args, "\n")) || !utf8.ValidString(strings.Join(out, "\n")) || !utf8.ValidString(q.Dir) {
 			reason = "unsupported command"
 			break
 		}
 		remote, cancel := context.WithTimeout(ctx, cfg.BuildHost.MaxDuration.Duration)
-		code, why := remoteBuild(remote, cfg, q, stdout, stderr)
+		code, why := remoteBuild(remote, cfg, root, q, stdout, stderr)
 		cancel()
 		if errors.Is(remote.Err(), context.DeadlineExceeded) {
 			fmt.Fprintln(stderr, "build: remote attempt exceeded max_duration")
@@ -78,13 +81,25 @@ func buildJobDir(stateDir, name string) string {
 	return filepath.Join(stateDir, "builds", name)
 }
 
-// remoteBuild returns either a confirmed exit code or a reason to run locally.
-func remoteBuild(ctx context.Context, cfg config.Runner, q BuildRequest, stdout, stderr io.Writer) (int, string) {
-	prefix, err := ExecStdout(ctx, nil, "git", "rev-parse", "--show-prefix")
-	if err != nil || string(prefix) != "\n" {
-		return 0, "unsupported command"
+// worktreeFolder returns the root of the Git worktree around the working directory, and the
+// working directory relative to it: "" at the root.
+func worktreeFolder(ctx context.Context) (root, dir string, err error) {
+	ask := func(what string) string {
+		out, e := ExecStdout(ctx, nil, "git", "rev-parse", what)
+		err = errors.Join(err, e)
+		return strings.TrimSuffix(string(out), "\n")
 	}
-	job := buildJobDir(cfg.StateDir, q.Job)
+	root, dir = ask("--show-toplevel"), strings.TrimSuffix(ask("--show-prefix"), "/")
+	return root, dir, err
+}
+
+// remoteBuild returns either a confirmed exit code or a reason to run locally.
+func remoteBuild(ctx context.Context, cfg config.Runner, root string, q BuildRequest, stdout, stderr io.Writer) (int, string) {
+	state := cfg.StateDir
+	if !filepath.IsAbs(state) {
+		state = filepath.Join(root, state)
+	}
+	job := buildJobDir(state, q.Job)
 	if os.MkdirAll(job, 0o700) != nil {
 		return 0, "secret: a file name"
 	}
@@ -106,11 +121,11 @@ func remoteBuild(ctx context.Context, cfg config.Runner, q BuildRequest, stdout,
 	}
 	defer removeTree(dir)
 	cache := filepath.Join(job, "hashes")
-	if why := stageBuild(ctx, dir, cache, q); why != "" {
+	if why := stageBuild(ctx, root, dir, cache, q); why != "" {
 		return 0, why
 	}
 
-	return runOnHost(ctx, cfg.BuildHost, q, dir, cache, stdout, stderr)
+	return runOnHost(ctx, cfg.BuildHost, root, q, dir, cache, stdout, stderr)
 }
 
 func buildAgentCommand(ctx context.Context, host *config.BuildHost) *exec.Cmd {
@@ -161,7 +176,7 @@ func (r *Runner) removeBuildJob(ctx context.Context, name string) error {
 	return nil
 }
 
-func runOnHost(ctx context.Context, host *config.BuildHost, q BuildRequest, dir, cache string, stdout, stderr io.Writer) (int, string) {
+func runOnHost(ctx context.Context, host *config.BuildHost, root string, q BuildRequest, dir, cache string, stdout, stderr io.Writer) (int, string) {
 	ssh := buildAgentCommand(ctx, host)
 	in, err := ssh.StdinPipe()
 	if err != nil {
@@ -187,6 +202,10 @@ func runOnHost(ctx context.Context, host *config.BuildHost, q BuildRequest, dir,
 		return 0, reply.Type
 	case "ready":
 	default:
+		// An agent of an earlier version refuses the field it does not know.
+		if q.Dir != "" && reply.Type == "error" && strings.HasSuffix(reply.Error, `unknown field "dir"`) {
+			return 0, "version"
+		}
 		return 0, "absent"
 	}
 	if !sendBuild(ctx, host, dir, q) {
@@ -202,6 +221,9 @@ func runOnHost(ctx context.Context, host *config.BuildHost, q BuildRequest, dir,
 	if recv.Decode(&report) != nil {
 		return 0, "lost"
 	}
+	if report.Type == "folder" {
+		return 0, "folder"
+	}
 	local, err := Toolchain(q.Args[0], func(args []string) (string, error) {
 		b, err := ExecStdout(ctx, nil, args[0], args[1:]...)
 		return string(b), err
@@ -215,7 +237,7 @@ func runOnHost(ctx context.Context, host *config.BuildHost, q BuildRequest, dir,
 	}
 	fmt.Fprintln(stderr, "build: on the build host")
 	exit, ok := buildExit(recv, stdout, stderr)
-	if !ok || !receiveBuild(ctx, host, dir, q, exit) {
+	if !ok || !receiveBuild(ctx, host, root, dir, q, exit) {
 		return 0, "lost"
 	}
 	return exit, ""

@@ -244,6 +244,46 @@ func main() {
 	}
 }
 
+func TestBuildAgentRunsInTheFolder(t *testing.T) {
+	needSandbox(t)
+	a := testAgent(t)
+	j, outside := a.job("j"), t.TempDir()
+	begin := func(dir string) *buildClient {
+		t.Helper()
+		q := runArgs("j", "go", "run", ".")
+		q.Dir = dir
+		c := startBuild(t, a, q)
+		c.expect("ready")
+		put(t, filepath.Join(j.in, "api", "go.mod"), "module example.com/p\n\ngo 1.22\n")
+		put(t, filepath.Join(j.in, "api", "main.go"), "package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc main() {\n\tdir, _ := os.Getwd()\n\tfmt.Println(dir)\n}\n")
+		// The copy stores a link in its munged form.
+		for name, target := range map[string]string{"link": "api", "out": outside} {
+			p := filepath.Join(j.in, name)
+			if err := os.Symlink("/rsyncd-munged/"+target, p); err != nil && !errors.Is(err, os.ErrExist) {
+				t.Fatal(err)
+			}
+		}
+		c.send(BuildStep{Step: "toolchain"})
+		return c
+	}
+	c := begin("api")
+	c.expect("toolchain")
+	c.send(BuildStep{Step: "run"})
+	if output, code := c.finish(); code != 0 || !strings.HasSuffix(strings.TrimSpace(output), filepath.Join(j.tree, "api")) {
+		t.Fatalf("exit %d, output %s", code, output)
+	}
+	<-c.done
+	c.done <- nil
+	for _, dir := range []string{"link", "out", "link/..", "..", "../j", outside, "api/", "./api", "api/main.go", "missing"} {
+		c := begin(dir)
+		if m := c.read(); m.Type != "folder" {
+			t.Errorf("%q: got %q %s", dir, m.Type, m.Error)
+		}
+		<-c.done
+		c.done <- nil
+	}
+}
+
 func TestBuildAgentEndsTheSandboxWhenTheClientGoes(t *testing.T) {
 	needSandbox(t)
 	a := testAgent(t)
@@ -285,7 +325,7 @@ func TestBuildAgentFollowsNoLinkLeftInTheCache(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := a.command(context.Background(), j, []string{"go"}); err != nil {
+	if _, err := a.command(context.Background(), j, "", []string{"go"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"go-build", "target", "cargo-home", "tmp"} {

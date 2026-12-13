@@ -34,18 +34,18 @@ func credentialName(path string) bool {
 // stageBuild makes an isolated snapshot. Only the snapshot goes to rsync.
 // Changed regular files have a second name under scan/files so gitleaks
 // sees their original paths without reading unchanged content again.
-func stageBuild(ctx context.Context, dir, cache string, q BuildRequest) string {
+func stageBuild(ctx context.Context, root, dir, cache string, q BuildRequest) string {
 	const unknown = "secret: a file name"
 	ls := exec.CommandContext(ctx, "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate",
 		"--", ".", ":(exclude)"+workerDir, ":(exclude)"+reviewDirPrefix+"*")
 	// Git can omit an unreadable directory with a warning and exit zero.
 	var warnings bytes.Buffer
-	ls.Stderr = &warnings
+	ls.Dir, ls.Stderr = root, &warnings
 	files, err := ls.Output()
 	if err != nil || warnings.Len() != 0 {
 		return unknown
 	}
-	src, err := os.OpenRoot(".")
+	src, err := os.OpenRoot(root)
 	if err != nil {
 		return unknown
 	}
@@ -103,8 +103,17 @@ func stageBuild(ctx context.Context, dir, cache string, q BuildRequest) string {
 			return unknown
 		}
 	}
+	// A folder with nothing to copy is not there on the host. Check before
+	// running anything in the snapshot's copy of it.
+	if q.Dir != "" && !buildFolder(dst, q.Dir) {
+		return "folder"
+	}
 	if len(refused) == 0 {
 		if why := stageCargo(ctx, src, dst, locks, q); why != "" {
+			// The suggested command's paths are the root's.
+			if q.Dir != "" && strings.HasPrefix(why, "cargo: ") {
+				why += " from the worktree root"
+			}
 			return why
 		}
 	}
@@ -121,7 +130,7 @@ func scanBuildTree(ctx context.Context, dir, cache string, dst *os.Root, q Build
 		}
 	}
 	var names strings.Builder
-	names.WriteString(q.Job + "\n")
+	names.WriteString(q.Job + "\n" + q.Dir + "\n")
 	for _, p := range q.Out {
 		names.WriteString(p + "\n")
 	}

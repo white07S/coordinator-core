@@ -46,7 +46,7 @@ func TestBuildCargoGitChecksum(t *testing.T) {
 	buildTool(t, dir, "gitleaks", `print("[]")`)
 	job := t.TempDir()
 	q := BuildRequest{Args: []string{"cargo", "test", "--manifest-path", "api/Cargo.toml"}}
-	if why := stageBuild(t.Context(), job, "", q); why != "" {
+	if why := stageBuild(t.Context(), ".", job, "", q); why != "" {
 		t.Fatal(why)
 	}
 	data, err := os.ReadFile(filepath.Join(job, "tree", ".cargo/build-sources/library-0.1.0/.cargo-checksum.json"))
@@ -55,12 +55,30 @@ func TestBuildCargoGitChecksum(t *testing.T) {
 	}
 }
 
+// From a member's folder, Cargo finds the workspace whose lock to stage.
+func TestBuildCargoGitSubfolder(t *testing.T) {
+	_, dir, _ := cargoGitFixture(t)
+	buildTool(t, dir, "gitleaks", `print("[]")`)
+	for _, q := range []BuildRequest{
+		{Dir: "api/app", Args: []string{"cargo", "test"}},
+		{Dir: "api/app/src", Args: []string{"cargo", "test", "--manifest-path", "../Cargo.toml"}},
+	} {
+		job := t.TempDir()
+		if why := stageBuild(t.Context(), ".", job, "", q); why != "" {
+			t.Fatal(q.Dir, why)
+		}
+		if !exists(filepath.Join(job, "tree", ".cargo/build-sources/library-0.1.0/src/lib.rs")) {
+			t.Error(q.Dir, "the Git source was not staged")
+		}
+	}
+}
+
 func TestBuildCargoGitScan(t *testing.T) {
 	needBuildTools(t, "gitleaks")
 	cargoGitFixture(t)
 	job := t.TempDir()
 	q := BuildRequest{Args: []string{"cargo", "test", "--manifest-path", "api/Cargo.toml"}}
-	if why := stageBuild(t.Context(), job, "", q); why != "" {
+	if why := stageBuild(t.Context(), ".", job, "", q); why != "" {
 		t.Fatal(why)
 	}
 	for _, name := range []string{"src/token.rs", ".cargo-checksum.json"} {
@@ -271,7 +289,7 @@ func TestBuildCargoLockScope(t *testing.T) {
 		{"just", "cargo: unreadable lock file for fixtures/Cargo.toml. Run cargo fetch --locked --manifest-path fixtures/Cargo.toml"},
 	} {
 		q := BuildRequest{Args: []string{tc.command, "test"}}
-		if why := stageBuild(t.Context(), t.TempDir(), "", q); why != tc.want {
+		if why := stageBuild(t.Context(), ".", t.TempDir(), "", q); why != tc.want {
 			t.Errorf("%s staging: got %q, want %q", tc.command, why, tc.want)
 		}
 	}
@@ -280,7 +298,7 @@ func TestBuildCargoLockScope(t *testing.T) {
 	put(t, "private.pem", "local")
 	job := t.TempDir()
 	q := BuildRequest{Args: []string{"just", "test"}}
-	if why := stageBuild(t.Context(), job, "", q); why != "secret: private.pem" || exists(filepath.Join(job, "tree", "private.pem")) {
+	if why := stageBuild(t.Context(), ".", job, "", q); why != "secret: private.pem" || exists(filepath.Join(job, "tree", "private.pem")) {
 		t.Fatalf("credential file reached staging or was not refused: %q", why)
 	}
 }

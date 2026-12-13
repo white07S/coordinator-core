@@ -2008,6 +2008,13 @@ clean-up. It is part of the `coordinator` program, not a new service.
   a tool directly; that builds locally, which is safe.
 - First version: the command's first word is `go`, `cargo` or `just`. Anything else runs locally
   (`uv` and `npm` keep environments inside the tree that do not move between machines).
+- **Where a command runs:** in the folder of the job's tree that matches the one the client was
+  started in, inside the same sandbox. The request carries that folder relative to the worktree's
+  root (and nothing at the root); the whole worktree is copied and scanned either way, and the
+  toolchain check runs in that folder too. It must be a clean relative path to a real folder of the
+  tree, reached through no link; otherwise the agent answers "folder" and the command runs locally.
+  An agent from before the field refuses the request, which the client reports as `version`.
+  `--out` paths stay relative to the worktree's root.
 
 ### Transport and isolation
 
@@ -2094,8 +2101,9 @@ clean-up. It is part of the `coordinator` program, not a new service.
   and Cargo's `registry` under `copy/modules/`. These caches are copied without scanning and can
   include private packages. Cargo's home configuration, credentials and `git` folder never travel.
   - Before connecting, the client checks only the lock for the selected Cargo workspace.
-    It uses the root manifest by default and asks `cargo locate-project --workspace` which
-    workspace owns a nested `--manifest-path`. A `just` recipe can use several workspaces,
+    It uses the root manifest for a command started at the root without `--manifest-path`, and
+    otherwise asks `cargo locate-project --workspace`, from the command's folder, which
+    workspace owns the manifest. A `just` recipe can use several workspaces,
     so the client checks all locks and stages every workspace with a locked Git dependency.
     Go commands skip Cargo staging. A Git dependency in an ignored lock keeps the command local.
   - Run the local fetch without `--target` because metadata and vendoring need packages for

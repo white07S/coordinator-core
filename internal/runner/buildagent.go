@@ -6,7 +6,7 @@ package runner
 //	client: BuildRequest
 //	agent:  ready (the locks are held), or busy, full or error
 //	client: copies the tree into copy/jobs/<job>/in, then BuildStep "toolchain"
-//	agent:  toolchain, or error
+//	agent:  toolchain, folder (the request's dir is not a folder of the tree), or error
 //	client: BuildStep "run" (or closes its end: the command runs elsewhere)
 //	agent:  output..., then exit, or error when the host failed
 //
@@ -38,6 +38,7 @@ type BuildRequest struct {
 	Op   string   `json:"op"`             // BuildRun or BuildRemove
 	Job  string   `json:"job"`            // the worktree's name
 	Args []string `json:"args,omitempty"` // the command, run in the tree with no shell
+	Dir  string   `json:"dir,omitempty"`  // the folder of the tree it runs in; "" is the root
 	Out  []string `json:"out,omitempty"`  // files of the tree to return, relative to it
 }
 
@@ -54,7 +55,7 @@ type BuildStep struct {
 
 // BuildMessage is one message of the agent's.
 type BuildMessage struct {
-	Type      string            `json:"type"`                // ready, busy, full, removed, toolchain, output, exit or error
+	Type      string            `json:"type"`                // ready, busy, full, removed, folder, toolchain, output, exit or error
 	Stream    string            `json:"stream,omitempty"`    // output: stdout or stderr
 	Data      []byte            `json:"data,omitempty"`      // output
 	Exit      *int              `json:"exit,omitempty"`      // exit
@@ -294,8 +295,20 @@ func (a BuildAgent) run(ctx context.Context, q BuildRequest, steps <-chan string
 	if _, err := Exec(ctx, nil, "rsync", "-a", "--munge-links", j.in+"/", j.tree+"/"); err != nil {
 		return fmt.Errorf("the tree: %w", err)
 	}
+	if q.Dir != "" {
+		tree, err := os.OpenRoot(j.tree)
+		if err != nil {
+			return err
+		}
+		ok := buildFolder(tree, q.Dir)
+		tree.Close()
+		if !ok {
+			w.send(BuildMessage{Type: "folder"})
+			return nil
+		}
+	}
 	report, err := Toolchain(q.Args[0], func(args []string) (string, error) {
-		cmd, err := a.command(ctx, j, args)
+		cmd, err := a.command(ctx, j, q.Dir, args)
 		if err != nil {
 			return "", err
 		}
@@ -309,7 +322,7 @@ func (a BuildAgent) run(ctx context.Context, q BuildRequest, steps <-chan string
 	if ok, err := next("run"); !ok {
 		return err
 	}
-	cmd, err := a.command(ctx, j, q.Args)
+	cmd, err := a.command(ctx, j, q.Dir, q.Args)
 	if err != nil {
 		return err
 	}
@@ -340,8 +353,9 @@ func (a BuildAgent) run(ctx context.Context, q BuildRequest, steps <-chan string
 }
 
 // command wraps args in the job's sandbox: Sandboxed, with the rest of the root hidden, the
-// job's tree and cache writable, and the copied dependencies read-only.
-func (a BuildAgent) command(ctx context.Context, j jobDirs, args []string) (*exec.Cmd, error) {
+// job's tree and cache writable, and the copied dependencies read-only. It starts in the tree's
+// folder dir.
+func (a BuildAgent) command(ctx context.Context, j jobDirs, dir string, args []string) (*exec.Cmd, error) {
 	goCache, target := filepath.Join(j.cache, "go-build"), filepath.Join(j.cache, "target")
 	goTmp, cargoHome := filepath.Join(j.cache, "tmp"), filepath.Join(j.cache, "cargo-home")
 	registry := filepath.Join(cargoHome, "registry")
@@ -364,6 +378,7 @@ func (a BuildAgent) command(ctx context.Context, j jobDirs, args []string) (*exe
 	}
 	wrapped, ok := sandboxed(a.Home, j.tree, goCache, target, args, sandboxExtra{
 		hide:     a.Root,
+		dir:      dir,
 		writable: j.cache,
 		readOnly: [][2]string{
 			{a.modules("go"), a.modules("go")},
@@ -393,6 +408,16 @@ func buildFile(tree *os.Root, name string) (fs.FileInfo, error) {
 		}
 	}
 	return tree.Lstat(name)
+}
+
+// buildFolder reports whether name is a clean relative path to a folder of the tree, with no
+// link on the way.
+func buildFolder(tree *os.Root, name string) bool {
+	if name != filepath.Clean(name) || !filepath.IsLocal(name) {
+		return false
+	}
+	info, err := buildFile(tree, name)
+	return err == nil && info.IsDir()
 }
 
 // returnFiles copies only requested regular files. Both the agent collecting

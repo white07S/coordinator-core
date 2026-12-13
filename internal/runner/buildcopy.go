@@ -74,7 +74,7 @@ func sendBuild(ctx context.Context, h *config.BuildHost, dir string, q BuildRequ
 
 // Download to an empty folder, never into the worktree. Only an exit
 // confirmed by this job's result file authorizes installing its outputs.
-func receiveBuild(ctx context.Context, h *config.BuildHost, dir string, q BuildRequest, exit int) bool {
+func receiveBuild(ctx context.Context, h *config.BuildHost, root, dir string, q BuildRequest, exit int) bool {
 	dest := filepath.Join(dir, "returned")
 	if buildCopy(ctx, h, "-rtp", "--include=/result.json", "--include=/out/***", "--exclude=*", h.SSH+":jobs/"+q.Job+"/", dest+"/") != nil {
 		return false
@@ -87,5 +87,5 @@ func receiveBuild(ctx context.Context, h *config.BuildHost, dir string, q BuildR
 	if err != nil || errJSON != nil || json.Compact(&result, data) != nil || !bytes.Equal(result.Bytes(), want) {
 		return false
 	}
-	return returnFiles(filepath.Join(dest, "out"), ".", q.Out) == nil
+	return returnFiles(filepath.Join(dest, "out"), root, q.Out) == nil
 }
