@@ -260,9 +260,10 @@ it. Conflict rounds and requests from the built-in fast-forward landing gate wor
 
 At the conflict check, the dispatcher compares the base with the last cleanly reviewed head
 if the pull request still has that head and targets the same branch. This works even when
-branch protection reports `blocked`. If the head lacks commits from the base and GitHub
-confirms there is no conflict, the dispatcher requests the same merge-of-base round as the
-landing gate. Requested changes go first. The round waits for the claim's session and any
+branch protection reports `blocked`. If the two have diverged and GitHub confirms there is no
+conflict, the dispatcher requests the same merge-of-base round as the landing gate; a head the
+base already contains gets no request, and a comment posted while the dispatcher is off says
+that the round starts when it next runs. Requested changes go first. The round waits for the claim's session and any
 pending review to finish, and runs at most once per head. Before starting, the dispatcher
 checks again that the reviewed head and target branch still match and that the review is clean.
 

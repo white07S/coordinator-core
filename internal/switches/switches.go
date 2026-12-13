@@ -31,16 +31,26 @@ type State struct {
 func Get(ctx context.Context, s *store.Store, name string) (State, error) {
 	var st State
 	err := s.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `select is_on, by_whom, reason, to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
-			from switches where name = $1`, name).Scan(&st.On, &st.By, &st.Reason, &st.At)
-		if errors.Is(err, pgx.ErrNoRows) {
-			st = State{}
-			return nil
-		}
+		var err error
+		st, err = Read(ctx, tx, name)
 		return err
 	})
 	if err != nil {
 		return State{}, err // never "on" with an error
+	}
+	return st, nil
+}
+
+// Read is Get within tx.
+func Read(ctx context.Context, tx pgx.Tx, name string) (State, error) {
+	var st State
+	err := tx.QueryRow(ctx, `select is_on, by_whom, reason, to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+		from switches where name = $1`, name).Scan(&st.On, &st.By, &st.Reason, &st.At)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return State{}, nil
+	}
+	if err != nil {
+		return State{}, err
 	}
 	return st, nil
 }

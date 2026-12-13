@@ -172,7 +172,7 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 	var lander *prflow.Lander
 	if len(gh.Land) > 0 {
 		lander = &prflow.Lander{Store: s, Lease: lease, GitHub: client, Rules: gh.Land, WorkerLogin: gh.Worker,
-			Public: gh.IsPublic, Log: log}
+			Public: gh.IsPublic, Dispatcher: dc.Enabled, Log: log}
 		if notifier != nil && cfg.Notifier.Alertmanager != nil {
 			lander.Incidents, lander.Route = &notify.Incidents{Notifier: notifier}, cfg.Notifier.Alertmanager.Routes["dispatch"]
 		}

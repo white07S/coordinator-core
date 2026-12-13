@@ -9,7 +9,9 @@ Upgrading: apply database migration 0055, and restart the runner with the new `c
 Sessions already running keep their old hooks.
 
 - Dispatcher: set `merge_base` to `true` in a repository to update cleanly reviewed branches
-  that fall behind without a conflict, even with landing off. The default is `false`.
+  that fall behind without a conflict, even with landing off. The default is `false`. A round is
+  requested only when the branch and the base have diverged, and the comment that announces it
+  names no landing and says when a dispatcher that is off will start it.
 - Fix rounds: a Claude worker whose turn ended while a background command still runs no longer
   holds its round back. A round that has pushed and answered every finding is judged after
   `coordinator.dispatcher.end_after`; otherwise the claim shows `Changes held`, naming the session,
