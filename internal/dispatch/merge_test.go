@@ -17,10 +17,11 @@ import (
 
 func TestLandBehindBase(t *testing.T) {
 	for _, tc := range []struct {
-		name                       string
-		rounds                     int
-		conflict, finding, command bool
+		name                                 string
+		rounds                               int
+		conflict, finding, command, dispatch bool
 	}{
+		{name: "dispatcher requests the merge at the limit", rounds: 3, dispatch: true},
 		{name: "clean", rounds: 1}, {name: "settled findings", rounds: 1}, {name: "finding", rounds: 1, finding: true},
 		{name: "conflict", rounds: 1, conflict: true}, {name: "clean after second round", rounds: 2},
 		{name: "review command after first round", rounds: 1, command: true},
@@ -61,9 +62,15 @@ func TestLandBehindBase(t *testing.T) {
 			client := github.New("test", github.Options{BaseURL: f.URL(), WriteSpacing: time.Millisecond})
 			land := &prflow.Lander{Store: w.s, Lease: w.d.Lease, GitHub: client, WorkerLogin: workerLogin,
 				Rules: map[string]prflow.Rule{w.repo: {Method: prflow.LandFastForward, Name: "Example", Email: "user@example.com"}}}
-			for range 2 {
-				if err := land.Round(ctx); err != nil {
-					t.Fatal(err)
+			if tc.dispatch {
+				w.d.MergeBase = map[string]bool{w.repo: true}
+				w.pulls.comparisons = map[string]github.Comparison{"main..." + sha("1"): {Status: "diverged"}}
+				w.round()
+			} else {
+				for range 2 {
+					if err := land.Round(ctx); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			var requested string
@@ -188,15 +195,9 @@ func TestLandBehindBase(t *testing.T) {
 }
 
 func TestMergeRequestDoesNotRepeatAfterNoPush(t *testing.T) {
-	w, claim := reviewWorld(t)
-	var branch string
-	w.one(`select branch from claims where id=$1::uuid`, []any{&branch}, claim)
-	w.pulls.heads[branch] = sha("1")
-	w.exec(`update claims set merge_requested_head=$2 where id=$1::uuid`, claim, sha("1"))
-	w.exec(`insert into reviews (repo,pull,issue,claim_id,head_sha,base_ref,author_provider,reviewer_provider,state,verdict)
- values ($1,31,30,$2::uuid,$3,'main','claude','codex','posted','clean')`, w.repo, claim, sha("1"))
-	w.exec(`insert into review_loops (repo,pull,rounds,last_head) values ($1,31,1,$2)`, w.repo, sha("1"))
-	w.exec(`update dispatches set done_at=now()-interval '10 minutes'`)
+	w, claim, _ := reviewed(t, 1, "dropped")
+	w.d.MergeBase = map[string]bool{w.repo: true}
+	w.pulls.comparisons = map[string]github.Comparison{"main..." + sha("1"): {Status: "behind"}}
 	w.round()
 	starts := w.workStarts(w.sync(SyncRequest{}))
 	if len(starts) != 1 {
@@ -207,6 +208,7 @@ func TestMergeRequestDoesNotRepeatAfterNoPush(t *testing.T) {
 	w.exec(`update dispatches set done_at=now()-interval '10 minutes' where id=$1`, a.ID)
 	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: a.SessionID, Alive: false}}})
 	w.round()
+	w.exec(`update claims set conflict_checked_at = null where id = $1::uuid`, claim)
 	w.round()
 	if got := w.workStarts(w.sync(SyncRequest{})); len(got) != 0 {
 		t.Fatalf("repeated attempt: %+v", got)
@@ -221,6 +223,88 @@ func TestMergeRequestDoesNotRepeatAfterNoPush(t *testing.T) {
 	w.one(`select count(*) from outbox where idem_key = $1`, []any{&records}, fmt.Sprintf("merge-base:%s#31:%s:failed", w.repo, sha("1")))
 	if records != 1 {
 		t.Fatalf("failure records: %d", records)
+	}
+}
+
+func TestDispatchBaseMergeEligibility(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+	}{
+		{"up to date", "ahead"}, {"same commit", "identical"}, {"disabled", "diverged"},
+		{"unknown mergeability", "diverged"}, {"retargeted", "diverged"},
+		{"unreviewed push", "diverged"}, {"open finding", "diverged"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, claim, branch := reviewed(t, 1, "dropped")
+			w.d.MergeBase = map[string]bool{w.repo: tc.name != "disabled"}
+			switch tc.name {
+			case "unknown mergeability":
+				w.pulls.merge = github.MergeUnknown
+			case "retargeted":
+				w.pulls.pr.Base.Ref = "release"
+			case "unreviewed push":
+				w.push(branch, sha("2"))
+			case "open finding":
+				w.exec(`update review_findings set state = 'open' where repo = $1`, w.repo)
+			}
+			key := w.pulls.pr.Base.Ref + "..." + w.pulls.pr.Head.SHA
+			w.pulls.comparisons = map[string]github.Comparison{key: {Status: tc.status}}
+			w.round()
+			var requested bool
+			w.one(`select merge_requested_head is not null from claims where id = $1::uuid`, []any{&requested}, claim)
+			if requested || len(w.workStarts(w.sync(SyncRequest{}))) != 0 {
+				t.Fatal("unexpected base merge")
+			}
+		})
+	}
+}
+
+func TestPendingBaseMergeAfterRetarget(t *testing.T) {
+	w, claim, _ := reviewed(t, 1, "dropped")
+	w.d.MergeBase = map[string]bool{w.repo: true}
+	w.pulls.comparisons = map[string]github.Comparison{"main..." + sha("1"): {Status: "diverged"}}
+	if err := w.d.checkConflicts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var requested string
+	w.one(`select merge_requested_head from claims where id = $1::uuid`, []any{&requested}, claim)
+	if requested != sha("1") {
+		t.Fatal("no merge requested")
+	}
+	w.pulls.pr.Base.Ref = "release"
+	w.round()
+	if len(w.workStarts(w.sync(SyncRequest{}))) != 0 {
+		t.Fatal("merge started against a different base")
+	}
+}
+
+func TestRequestedChangesBeforeBaseMerge(t *testing.T) {
+	w, claim, _ := reviewed(t, 1, "dropped")
+	w.d.MergeBase = map[string]bool{w.repo: true}
+	w.pulls.comparisons = map[string]github.Comparison{"main..." + sha("1"): {Status: "diverged"}}
+	w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
+	w.round()
+	starts := w.workStarts(w.sync(SyncRequest{}))
+	var reason string
+	var requested bool
+	w.one(`select fix_reason, merge_requested_head is not null from claims where id = $1::uuid`, []any{&reason, &requested}, claim)
+	if len(starts) != 1 || reason != "changes" || requested {
+		t.Fatalf("starts %d, reason %q, merge requested %v", len(starts), reason, requested)
+	}
+	fix := starts[0]
+	w.sync(SyncRequest{Done: []DoneReport{{ID: fix.ID, OK: true}}})
+	// The owner withdraws the request while the session is still running.
+	w.exec(`update claims set changes_requested = false, conflict_checked_at = null where id = $1::uuid`, claim)
+	w.round()
+	if got := w.workStarts(w.sync(SyncRequest{})); len(got) != 0 {
+		t.Fatal("merge started alongside a changes round")
+	}
+	w.exec(`update dispatches set done_at = now() - interval '10 minutes' where id = $1`, fix.ID)
+	w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: fix.SessionID, Alive: false}}})
+	w.round()
+	w.one(`select fix_reason from claims where id = $1::uuid`, []any{&reason}, claim)
+	if reason != "merge" || len(w.workStarts(w.sync(SyncRequest{}))) != 1 {
+		t.Fatal("no merge after the changes round ended")
 	}
 }
 

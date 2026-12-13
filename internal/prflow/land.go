@@ -210,10 +210,7 @@ func (l *Lander) consider(ctx context.Context, c candidate) (unlanded, error) {
 			return err
 		}
 		if behind {
-			var attempted bool
-			err := tx.QueryRow(ctx, `update claims set merge_requested_head = $3
-				where repo = $1 and pull_number = $2 and closed_at is null and state = 'review'
-				returning coalesce(merge_attempted_head = $3, false)`, c.repo, c.pull, head).Scan(&attempted)
+			attempted, err := RequestBaseMerge(ctx, tx, c.repo, c.pull, head, pr.Base.Ref)
 			if err != nil {
 				return err
 			}
@@ -222,9 +219,7 @@ func (l *Lander) consider(ctx context.Context, c candidate) (unlanded, error) {
 			if attempted {
 				why = "the merge-of-base round ended without an updated head"
 			}
-			return outbox.Enqueue(ctx, tx, outbox.Write{Repo: c.repo, Issue: c.pull,
-				Key:     fmt.Sprintf("merge-base:%s#%d:%s", c.repo, c.pull, head),
-				Payload: outbox.Comment{Body: fmt.Sprintf("The reviewed head `%s` is behind `%s`. A merge-of-base round is requested: merge the base into the branch without rebasing or force-pushing. Once CI passes, the merge delta receives an independent review before landing.", head, pr.Base.Ref)}})
+			return nil
 		}
 		// The intents recorded for this head so far; the latest decides.
 		prefix := fmt.Sprintf("land:%s#%d:%s:%s:", c.repo, c.pull, head, method)
@@ -258,6 +253,21 @@ func (l *Lander) consider(ctx context.Context, c candidate) (unlanded, error) {
 			Payload: outbox.Land{Method: method, Head: head, Base: pr.Base.Ref, Evidence: l.evidence(c.repo, checks)}})
 	})
 	return unlanded{why: why, waiting: waiting}, err
+}
+
+// RequestBaseMerge records one request per reviewed head, whether detected by
+// the dispatcher or the landing gate. It reports whether a round already ran.
+func RequestBaseMerge(ctx context.Context, tx pgx.Tx, repo string, pull int, head, base string) (bool, error) {
+	var attempted bool
+	err := tx.QueryRow(ctx, `update claims set merge_requested_head = $3
+		where repo = $1 and pull_number = $2 and closed_at is null and state = 'review'
+		returning coalesce(merge_attempted_head = $3, false)`, repo, pull, head).Scan(&attempted)
+	if err != nil {
+		return false, err
+	}
+	return attempted, outbox.Enqueue(ctx, tx, outbox.Write{Repo: repo, Issue: pull,
+		Key:     fmt.Sprintf("merge-base:%s#%d:%s", repo, pull, head),
+		Payload: outbox.Comment{Body: fmt.Sprintf("The reviewed head `%s` is behind `%s`. A merge-of-base round is requested: merge the base into the branch without rebasing or force-pushing. Once CI passes, the merge delta receives an independent review before landing.", head, base)}})
 }
 
 // retargeted is why a pull request that passes the gate is still not the coordinator's to land:

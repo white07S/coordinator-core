@@ -22,25 +22,25 @@ const (
 	MergeUnknown MergeState = "unknown"
 )
 
-// PullMergeState asks GitHub whether a pull request conflicts with its base. Asking also makes
-// GitHub start computing it when it has not.
-func (c *Client) PullMergeState(ctx context.Context, repo Repo, pr int) (MergeState, error) {
+// PullMergeState returns the conflict state and the pull request from the same
+// snapshot, so callers can compare the head and base that GitHub checked.
+func (c *Client) PullMergeState(ctx context.Context, repo Repo, pr int) (MergeState, Pull, error) {
 	var out struct {
-		State          string `json:"state"`
+		Pull
 		Mergeable      *bool  `json:"mergeable"`
 		MergeableState string `json:"mergeable_state"`
 	}
 	if _, err := c.rest(ctx, http.MethodGet, fmt.Sprintf("%s/pulls/%d", repo.path(), pr), nil, &out); err != nil {
-		return MergeUnknown, err
+		return MergeUnknown, Pull{}, err
 	}
 	switch {
 	case out.State != "open":
-		return MergeClosed, nil
+		return MergeClosed, out.Pull, nil
 	case out.Mergeable == nil || out.MergeableState == "unknown":
-		return MergeUnknown, nil
+		return MergeUnknown, out.Pull, nil
 	case out.MergeableState == "dirty" || !*out.Mergeable:
-		return MergeConflict, nil
+		return MergeConflict, out.Pull, nil
 	default:
-		return MergeClean, nil
+		return MergeClean, out.Pull, nil
 	}
 }

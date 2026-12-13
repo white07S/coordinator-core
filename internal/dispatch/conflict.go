@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/white07S/coordinator-core/internal/github"
+	"github.com/white07S/coordinator-core/internal/prflow"
+	"github.com/white07S/coordinator-core/internal/reviews"
 	"github.com/white07S/coordinator-core/internal/store"
 )
 
@@ -49,14 +52,17 @@ var conflicted = `
 // dispatcher off too: the notice needs it.
 func (d *Dispatcher) checkConflicts(ctx context.Context) error {
 	type due struct {
-		claim, repo string
-		pull        int
+		claim, repo, reviewed string
+		pull                  int
 	}
 	var dues []due
 	if err := d.Store.InTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			select c.id::text, c.repo, c.pull_number
+			select c.id::text, c.repo, c.pull_number, coalesce(l.last_head, '')
 			  from claims c join sessions s on s.id = c.session_id
+			  left join review_loops l on l.repo = c.repo and l.pull = c.pull_number
+			    and not c.changes_requested and not l.review_current and l.stuck_at is null
+			    and l.last_head is distinct from c.merge_requested_head
 			 where c.closed_at is null and c.state = 'review' and c.pull_number is not null and c.fix_base_sha is null
 			   and s.gone_at is not null
 			   and (c.conflict_checked_at is null or c.conflict_checked_at < now() - make_interval(secs => $1))
@@ -67,7 +73,7 @@ func (d *Dispatcher) checkConflicts(ctx context.Context) error {
 		}
 		dues, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (due, error) {
 			var x due
-			return x, r.Scan(&x.claim, &x.repo, &x.pull)
+			return x, r.Scan(&x.claim, &x.repo, &x.pull, &x.reviewed)
 		})
 		return err
 	}); err != nil {
@@ -75,14 +81,14 @@ func (d *Dispatcher) checkConflicts(ctx context.Context) error {
 	}
 	var errs []error
 	for _, x := range dues {
-		state, err := d.GitHub.PullMergeState(ctx, github.Repo(x.repo), x.pull)
+		state, pr, err := d.GitHub.PullMergeState(ctx, github.Repo(x.repo), x.pull)
 		if err != nil {
 			// Asked again after conflictCheckEvery, like any other: a failing one neither hammers
 			// GitHub nor holds up the rest.
 			errs = append(errs, fmt.Errorf("%s pull %d: %w", x.repo, x.pull, err))
 			state = github.MergeUnknown
 		}
-		errs = append(errs, d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		err = d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			// A conflict gone before a round took it up (not one a round dealt with, whose push
 			// cleared conflict_seen_at) is a round skipped.
 			_, err := tx.Exec(ctx, `update claims set conflict_checked_at = now(),
@@ -94,18 +100,47 @@ func (d *Dispatcher) checkConflicts(ctx context.Context) error {
 				                           else conflict_seen_at end
 				 where id = $1::uuid and closed_at is null`, x.claim, string(state))
 			return err
-		}))
+		})
+		if err == nil && state == github.MergeClean && d.MergeBase[strings.ToLower(x.repo)] &&
+			x.reviewed != "" && pr.Head.SHA == x.reviewed && pr.Base.Ref != "" {
+			err = d.checkBase(ctx, x.repo, x.pull, pr.Head.SHA, pr.Base.Ref)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s pull %d: %w", x.repo, x.pull, err))
+		}
 	}
 	return errors.Join(errs...)
 }
 
-// mergePending uses the existing fix-session lifecycle for a passing landing gate
-// whose head is behind its base. Each requested head is attempted only once.
+// checkBase compares commits even when branch protection masks a missing base
+// as "blocked". Only a review against this same base can earn a merge-only review.
+func (d *Dispatcher) checkBase(ctx context.Context, repo string, pull int, head, base string) error {
+	comparison, err := d.GitHub.Compare(ctx, github.Repo(repo), base, head)
+	if err != nil {
+		return err
+	}
+	if comparison.Status != "diverged" && comparison.Status != "behind" {
+		return nil
+	}
+	return d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		clean, err := reviews.CleanHead(ctx, tx, repo, pull, head, base)
+		if err != nil || !clean {
+			return err
+		}
+		_, err = prflow.RequestBaseMerge(ctx, tx, repo, pull, head, base)
+		return err
+	})
+}
+
+// mergePending handles requests from both the dispatcher and the landing gate.
+// Each requested head is attempted only once.
 var mergePending = `
 	select c.id::text, c.repo, c.issue, c.branch, c.pull_number, null::timestamptz
 	  from claims c join sessions s on s.id = c.session_id
+	  join review_loops l on l.repo = c.repo and l.pull = c.pull_number
 	 where c.agent = $1 and c.closed_at is null and c.state = 'review' and not c.changes_requested
-	   and $2::text is not null and c.merge_requested_head is not null
+	   and $2::text is not null and c.merge_requested_head = l.last_head
+	   and not l.review_current and l.stuck_at is null
 	   and c.merge_requested_head is distinct from c.merge_attempted_head
 	   and c.conflict_seen_at is null
 	   and c.pull_number is not null and coalesce(c.branch, '') <> '' and c.fix_base_sha is null

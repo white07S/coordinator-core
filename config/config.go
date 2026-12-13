@@ -182,6 +182,8 @@ type GitHub struct {
 	// Land is how each repository's worker pull requests are landed once the merge gate passes:
 	// the repositories file's `land` and `identity` per repository (none without a file).
 	Land map[string]prflow.Rule `json:"-"`
+	// MergeBase opts repositories into updating reviewed heads independently of landing.
+	MergeBase map[string]bool `json:"-"`
 	// PublicOwnerLabel is the owner label a claim puts on its issue in a public repository, in
 	// place of `owner:<agent>`, which would name the agent; default "owner:agent".
 	PublicOwnerLabel string    `json:"public_owner_label,omitempty"`
@@ -472,6 +474,7 @@ func (g *GitHub) loadRepositories() error {
 			Weight    json.RawMessage `json:"weight"`
 			Public    bool            `json:"public"`
 			Land      string          `json:"land"`
+			MergeBase *bool           `json:"merge_base"`
 			Identity  *Identity       `json:"identity"`
 		} `json:"repositories"`
 	}
@@ -535,17 +538,29 @@ func (g *GitHub) loadRepositories() error {
 		bad := func(why string) error {
 			return fmt.Errorf("tracker.github.repositories_file %s: repositories.%s: %s", path, key, why)
 		}
-		switch r.Land {
-		case "", prflow.LandOff:
+		landing := r.Land != "" && r.Land != prflow.LandOff
+		if r.MergeBase == nil && !landing {
 			continue
-		case prflow.LandMerge, prflow.LandFastForward:
-		default:
-			return bad(fmt.Sprintf("land %q is not off, merge or fast-forward", r.Land))
 		}
 		if !slices.ContainsFunc(f.Watch, func(w string) bool { return strings.EqualFold(w, r.FullName) }) {
-			return bad("land needs the full_name of a watched repository")
+			return bad("land or merge_base needs the full_name of a watched repository")
 		}
 		name := strings.ToLower(r.FullName)
+		if r.MergeBase != nil {
+			if _, twice := g.MergeBase[name]; twice {
+				return bad("merge_base is set twice for " + r.FullName)
+			}
+			if g.MergeBase == nil {
+				g.MergeBase = map[string]bool{}
+			}
+			g.MergeBase[name] = *r.MergeBase
+		}
+		if !landing {
+			continue
+		}
+		if r.Land != prflow.LandMerge && r.Land != prflow.LandFastForward {
+			return bad(fmt.Sprintf("land %q is not off, merge or fast-forward", r.Land))
+		}
 		if _, twice := g.Land[name]; twice {
 			return bad("land is set twice for " + r.FullName)
 		}

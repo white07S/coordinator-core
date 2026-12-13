@@ -102,7 +102,7 @@ type GitHubReads interface {
 	BranchHead(ctx context.Context, repo github.Repo, branch string) (github.BranchTip, error)
 	PullFeedback(ctx context.Context, repo github.Repo, pr int) ([]github.Feedback, error)
 	LastLabelChange(ctx context.Context, repo github.Repo, number int, label string) (time.Time, error)
-	PullMergeState(ctx context.Context, repo github.Repo, pr int) (github.MergeState, error)
+	PullMergeState(ctx context.Context, repo github.Repo, pr int) (github.MergeState, github.Pull, error)
 }
 
 // Dispatcher is the leader part that decides. It always runs: disabled (Enabled false) it starts
@@ -127,6 +127,7 @@ type Dispatcher struct {
 	PublicIdentity *Identity
 	Workers        map[string]Worker // by provider
 	Places         Places            // how many sessions run at once, per repository and on the machine
+	MergeBase      map[string]bool   // update clean reviewed heads, by lower-case repository name
 	// IdleNotice: a working session idle this long without a pull request is a notice to the
 	// owner (it may be waiting for an answer). EndAfter: a session whose pull request is open,
 	// idle this long, is ended.

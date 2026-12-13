@@ -592,12 +592,16 @@ func TestPublicOwnerLabelIsNoAgents(t *testing.T) {
 func TestLandPolicy(t *testing.T) {
 	const identity = `{"name": "acme", "email": "1+acme@users.noreply.github.com"}`
 	for entry, want := range map[string]struct {
-		rule prflow.Rule
-		err  string
+		rule      prflow.Rule
+		mergeBase bool
+		err       string
 	}{
-		``:                  {},
-		`, "land": "off"`:   {},
-		`, "land": "merge"`: {rule: prflow.Rule{Method: "merge"}},
+		``:                                     {},
+		`, "merge_base": true`:                 {mergeBase: true},
+		`, "land": "off", "merge_base": false`: {},
+		`, "merge_base": "yes"`:                {err: "cannot unmarshal"},
+		`, "land": "off"`:                      {},
+		`, "land": "merge"`:                    {rule: prflow.Rule{Method: "merge"}},
 		`, "land": "fast-forward", "identity": ` + identity: {rule: prflow.Rule{Method: "fast-forward", Name: "acme", Email: "1+acme@users.noreply.github.com"}},
 		`, "land": "fast-forward", "public": true`:          {rule: prflow.Rule{Method: "fast-forward", Name: "pub", Email: "pub@example.com"}},
 		`, "land": "fast-forward"`:                          {err: "needs an identity"},
@@ -612,8 +616,8 @@ func TestLandPolicy(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), want.err) {
 				t.Errorf("%s: want %q, got %v", entry, want.err, err)
 			}
-		} else if err != nil || c.Tracker.GitHub.Land["acme/shop"] != want.rule {
-			t.Errorf("%s: %v %+v", entry, err, c.Tracker.GitHub.Land)
+		} else if gh := c.Tracker.GitHub; err != nil || gh.Land["acme/shop"] != want.rule || gh.MergeBase["acme/shop"] != want.mergeBase {
+			t.Errorf("%s: %v land %+v, merge_base %+v", entry, err, gh.Land, gh.MergeBase)
 		}
 	}
 }

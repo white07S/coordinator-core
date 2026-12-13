@@ -2,13 +2,14 @@
 
 Once a worker opens its pull request, its claim is **in review** and its session ends after
 `coordinator.dispatcher.end_after` of idleness (5 minutes by default). The worktree and branch
-stay. Four things can still bring the same worker back to the claim, or need you:
+stay. These situations can bring the same worker back to the claim or need your attention.
 
 | Situation | What triggers it | What the coordinator does | Notice | Status page |
 |---|---|---|---|---|
 | Workflow hand-off | the worker's commit changes `.github/workflows/` | the worker calls `handoff_push`; you push it | `worker-handoff-<repo>-<issue>`, at once | `Push (maintainer)` |
 | Changes requested | the label `changes-requested` on the issue | a fix round: the same worker, with the owner's review | none of its own | `Fixing #<pull>` |
 | Conflict with the base | GitHub reports the pull request as conflicting | a conflict round | `worker-conflict-<repo>-<issue>`, after 30 minutes | `Conflict #<pull>`, `Resolving #<pull>` |
+| Behind the base without a conflict | a cleanly reviewed head lacks commits from the base and `merge_base` is enabled | a merge-of-base round | a comment on the pull request | `Review #<pull>` |
 | Failed checks | the checks on the branch's head fail | a checks round, at most 2 per claim | `worker-checks-<repo>-<issue>`, after 30 minutes | `Checks red #<pull>`, `Fixing checks #<pull>` |
 
 In an incident name, `<repo>` is `owner/name` with the `/` replaced by `-`, and `<issue>` is the
@@ -249,6 +250,25 @@ Resolve it on the branch by hand (merge the base, push), or close the pull reque
 The status page shows `Conflict #<pull>` while it waits and `Resolving #<pull>` while a round
 runs.
 
+### Behind the base without a conflict
+
+If you fast-forward pull requests yourself, set `"merge_base": true` on the repository in
+the [repositories file](../../examples/github.json). For example, with `"land": "off"` and
+`"merge_base": true`, the dispatcher keeps the reviewed branch up to date and leaves landing
+to you. The default is `false` because the coordinator cannot tell how you land changes outside
+it. Conflict rounds and requests from the built-in fast-forward landing gate work either way.
+
+At the conflict check, the dispatcher compares the base with the last cleanly reviewed head
+if the pull request still has that head and targets the same branch. This works even when
+branch protection reports `blocked`. If the head lacks commits from the base and GitHub
+confirms there is no conflict, the dispatcher requests the same merge-of-base round as the
+landing gate. Requested changes go first. The round waits for the claim's session and any
+pending review to finish, and runs at most once per head. Before starting, the dispatcher
+checks again that the reviewed head and target branch still match and that the review is clean.
+
+After checks pass, a single merge of the base onto that reviewed head gets a merge-only
+review. It spends no review round, even at the round limit.
+
 ## Checks that fail after the worker ended
 
 The review stage waits for green checks, so a pull request whose checks fail after its session
@@ -289,7 +309,7 @@ paused first and the freed places go to new work. Otherwise:
 
 1. claims paused for urgent work resume;
 2. fix rounds, oldest activity first within each kind: **changes requested**, then
-   **conflicts**, then **failed checks**;
+   **conflicts**, then **failed checks**, then **merges of the base**;
 3. independent reviews of the other provider's pull requests;
 4. new work.
 

@@ -126,7 +126,7 @@ func build(cfg config.Config, s *store.Store, client *github.Client, notifier no
 	disp := &dispatch.Dispatcher{Enabled: dc.Enabled, Runner: dc.Runner, Store: s, Claims: claimSvc, Lease: lease,
 		GitHub: client, Models: dc.Models, ReviewModels: dc.ReviewModels, WorkRules: dc.Rules.Work, ReviewRules: dc.Rules.Review, PublicRules: dc.Rules.Public,
 		PublicIdentity: publicIdentity(cfg.Tracker.GitHub.PublicIdentity), Workers: dispatchWorkers(cfg),
-		Places: dispatchPlaces(cfg), IdleNotice: dc.IdleNotice.Duration,
+		Places: dispatchPlaces(cfg), MergeBase: gh.MergeBase, IdleNotice: dc.IdleNotice.Duration,
 		EndAfter: dc.EndAfter.Duration, Interval: dc.Interval.Duration, Log: log,
 		// The review stage: the machine user's pull requests, reviewed through /review.
 		WorkerLogin: gh.Worker, ReviewURL: "http://" + cfg.Server.Listen + "/review"}

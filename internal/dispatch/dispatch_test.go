@@ -107,12 +107,12 @@ func (p *pulls) ListIssueComments(context.Context, github.Repo, int, time.Time) 
 	return p.comments, nil
 }
 
-func (p *pulls) PullMergeState(context.Context, github.Repo, int) (github.MergeState, error) {
+func (p *pulls) PullMergeState(context.Context, github.Repo, int) (github.MergeState, github.Pull, error) {
 	p.asked++
 	if p.merge == "" {
-		return github.MergeClean, nil
+		return github.MergeClean, p.pr, nil
 	}
-	return p.merge, nil
+	return p.merge, p.pr, nil
 }
 
 func (p *pulls) BranchHead(_ context.Context, _ github.Repo, branch string) (github.BranchTip, error) {
