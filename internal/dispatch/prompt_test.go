@@ -66,6 +66,31 @@ func TestPromptInAPublicRepository(t *testing.T) {
 	}
 }
 
+func TestBaseMergeSubjects(t *testing.T) {
+	for _, tc := range []struct {
+		public  *Identity
+		subject string
+	}{
+		{&Identity{Name: "Example", Email: "user@example.com"}, "<area>: merge main"},
+		{nil, "#7: merge main"},
+	} {
+		p := Payload{Repo: "acme/shop", Issue: 7, Public: tc.public}
+		for round, prompt := range map[string]string{
+			"fix":         FixPrompt(p, Rules{}, 9, nil, ""),
+			"conflict":    ConflictPrompt(p, Rules{}, 9),
+			"behind base": mergeBasePrompt(p, Rules{}, 9, false),
+		} {
+			for _, want := range []string{"git merge -m", "origin/<baseRefName>", "git commit -m",
+				"explicit subject in the repository's commit format", "never Git's default",
+				"`" + tc.subject + "` with the actual base name", tc.subject + ", keep both changelog entries"} {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("%s (%s) prompt lacks %q", round, tc.subject, want)
+				}
+			}
+		}
+	}
+}
+
 // A checks round's prompt: the failed checks as data, cut when long, the public rules in a
 // public repository, and no other pull request.
 func TestChecksPrompt(t *testing.T) {

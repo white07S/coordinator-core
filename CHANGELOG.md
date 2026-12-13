@@ -9,6 +9,8 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
   of the worktree now runs in that folder on the build host instead of locally. `--out` paths
   stay relative to the worktree's root. Update the build host's `coordinator` with the client:
   an older one leaves commands from a subfolder local, with the reason `version`.
+- Prompts now ask workers merging the base to give the merge commit an explicit subject in
+  the repository's commit format.
 
 ## v0.2.16
 

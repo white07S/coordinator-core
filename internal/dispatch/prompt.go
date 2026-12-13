@@ -105,8 +105,8 @@ func FixPrompt(p Payload, rules Rules, pull int, review []github.Feedback, amend
 	b.WriteString(workAs(rules.Work, ", for changes requested:"))
 	fmt.Fprintf(&b, "1. Fix what the review asks on this branch, commit %s, and push. Do not "+
 		"open another pull request. If the pull request conflicts with its base (`gh pr view %d --repo %s --json "+
-		"mergeable,baseRefName`), first merge the base in (`git fetch origin && git merge origin/<baseRefName>`, "+
-		"never rebase or force-push) and resolve it keeping both sides' intent.\n", commitRule(p), pull, p.Repo)
+		"mergeable,baseRefName`), first merge the base in and resolve conflicts keeping both sides' intent. %s\n",
+		commitRule(p), pull, p.Repo, mergeInstructions(p))
 	fmt.Fprintf(&b, "2. If the review is the coordinator's independent review (its blocking findings are numbered F1, F2, "+
 		"...), answer every open blocking finding with the coordinator's tool answer_findings (claim_id %s, fence %d): "+
 		"fixed, with the commit that fixes it, or disputed, with your reason and evidence (a test, a command and its "+
@@ -198,13 +198,11 @@ func mergeBasePrompt(p Payload, rules Rules, pull int, conflict bool) string {
 		pull, why, p.Branch)
 	b.WriteString(publicBlock(p, rules))
 	b.WriteString(workAs(rules.Work, ":"))
-	fmt.Fprintf(&b, "1. Find the pull request's base branch (`gh pr view %d --repo %s --json baseRefName`), then fetch "+
-		"and merge it into this branch (`git fetch origin && git merge origin/<baseRefName>`; never rebase or "+
-		"force-push: the pull request's history stays). Resolve each conflict keeping what both sides meant: the "+
+	fmt.Fprintf(&b, "1. Find the pull request's base branch (`gh pr view %d --repo %s --json baseRefName`), then "+
+		"merge it into this branch. Commit %s. %s Resolve each conflict keeping what both sides meant: the "+
 		"other change is merged and stays; yours is fitted around it. Where they truly contradict, keep the merged "+
-		"side, adapt yours, and say so in the merge commit.\n", pull, p.Repo)
-	fmt.Fprintf(&b, "2. Build and test as the repository's AGENTS.md says. Commit the merge %s and push. Do not "+
-		"open another pull request.\n", commitRule(p))
+		"side, adapt yours, and say so in the merge commit.\n", pull, p.Repo, commitRule(p), mergeInstructions(p))
+	b.WriteString("2. Build and test as the repository's AGENTS.md says, then push this branch. Do not open another pull request.\n")
 	fmt.Fprintf(&b, "3. "+fixHeartbeat+"\n", p.ClaimID, p.Fence)
 	b.WriteString("4. Never add or remove labels, set board fields, comment on issues or merge.\n")
 	fmt.Fprintf(&b, "5. When it is pushed, check `gh pr view %d --repo %s --json mergeable` says MERGEABLE (it may "+
@@ -266,13 +264,26 @@ func workAs(rules, then string) string {
 	return reviewerNotes + "Work as " + rules + " says" + then + "\n"
 }
 
-// commitRule is how a worker writes its commit messages: "#<issue>: ..." in a private repository;
-// in a public one the usual "<area>: <what changed>", which reads well to strangers.
+func commitPrefix(p Payload) string {
+	if p.Public != nil {
+		return "<area>: "
+	}
+	return fmt.Sprintf("#%d: ", p.Issue)
+}
+
 func commitRule(p Payload) string {
 	if p.Public != nil {
-		return "with messages \"<area>: <what changed>\" (imperative, at most 72 characters, no trailers)"
+		return "with messages \"" + commitPrefix(p) + "<what changed>\" (imperative, at most 72 characters, no trailers)"
 	}
-	return fmt.Sprintf("with messages starting \"#%d: \"", p.Issue)
+	return "with messages starting \"" + commitPrefix(p) + "\""
+}
+
+func mergeInstructions(p Payload) string {
+	subject := commitPrefix(p) + "merge main"
+	return "For that merge, run `git fetch origin && git merge -m '<subject>' origin/<baseRefName>` " +
+		"(never rebase or force-push). Use an explicit subject in the repository's commit format, never Git's default. " +
+		"Use `" + subject + "` with the actual base name. After resolving conflicts, use `git commit -m '<subject>'` " +
+		"and say what you kept, for example `" + subject + ", keep both changelog entries`."
 }
 
 // publicBlock tells a session in a public repository that everything it writes there is public,
