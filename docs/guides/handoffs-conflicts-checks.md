@@ -199,7 +199,15 @@ conflict was first seen.
 **The round.** Just before it starts, the dispatcher asks GitHub again whether the pull request
 conflicts ([a round whose cause is gone](#a-round-whose-cause-is-gone)). The same agent, its worktree and branch, with a prompt to read the pull request's
 base branch (never assuming `main`), merge it in, resolve each conflict keeping both sides'
-intent, build and test, and push. It never rebases or force-pushes. A conflict round starts only:
+intent, build and test, and push. It never rebases or force-pushes.
+
+Whenever the worker merges the base, including during a fix round, it gives the merge commit
+an explicit subject in the repository's commit format, never Git's default. For a public
+repository, use `<area>: merge main` with the actual base branch name and say what the resolution
+kept, for example `docs: merge main, keep both changelog entries`. Private repositories keep
+the issue prefix, for example `#7: merge main`.
+
+A conflict round starts only:
 
 - when no changes are requested (that round goes first, and its prompt also says to merge the
   base when the pull request conflicts);

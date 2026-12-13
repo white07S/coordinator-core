@@ -5,6 +5,9 @@ until 1.0, a minor version may change configuration or behaviour, and says so he
 
 ## Unreleased
 
+- Prompts now ask workers merging the base to give the merge commit an explicit subject in
+  the repository's commit format.
+
 ## v0.2.16
 
 - runner: [builds on the offline host](docs/guides/operations.md#running-a-build) now use
