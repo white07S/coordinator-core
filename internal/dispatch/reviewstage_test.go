@@ -1014,17 +1014,19 @@ func TestFixRoundOfASessionStillAlive(t *testing.T) {
 		pushed, answered bool
 		judged, held     bool
 		resumed          bool   // it reports busy while the head is read
+		inFlight         bool   // its busy report is not yet committed when the round is judged
 		notice           string // part of the idle notice's title; empty: none
 	}{
-		{"waiting on background work", "waiting", 6, true, true, true, false, false, ""},
-		{"idle", "idle", 6, true, true, true, false, false, ""},
-		{"turn just ended", "waiting", 1, true, true, false, false, false, ""},
-		{"still busy", "busy", 60, true, true, false, false, false, ""},
-		{"finding unanswered", "waiting", 6, true, false, false, true, false, ""},
-		{"finding unanswered for long", "waiting", 31, true, false, false, true, false, "still waits on background work"},
-		{"nothing pushed", "waiting", 31, false, true, false, true, false, "still waits on background work"},
-		{"idle with nothing pushed", "idle", 31, false, true, false, true, false, "idle 31 minutes in a fix round"},
-		{"resumed while the head is read", "waiting", 6, true, true, false, false, true, ""},
+		{"waiting on background work", "waiting", 6, true, true, true, false, false, false, ""},
+		{"idle", "idle", 6, true, true, true, false, false, false, ""},
+		{"turn just ended", "waiting", 1, true, true, false, false, false, false, ""},
+		{"still busy", "busy", 60, true, true, false, false, false, false, ""},
+		{"finding unanswered", "waiting", 6, true, false, false, true, false, false, ""},
+		{"finding unanswered for long", "waiting", 31, true, false, false, true, false, false, "still waits on background work"},
+		{"nothing pushed", "waiting", 31, false, true, false, true, false, false, "still waits on background work"},
+		{"idle with nothing pushed", "idle", 31, false, true, false, true, false, false, "idle 31 minutes in a fix round"},
+		{"resumed while the head is read", "waiting", 6, true, true, false, false, true, false, ""},
+		{"busy report in flight", "waiting", 6, true, true, false, false, false, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, claim, branch, _, fid := findingWorld(t)
@@ -1049,6 +1051,25 @@ func TestFixRoundOfASessionStillAlive(t *testing.T) {
 			if tc.resumed {
 				w.pulls.onHead = func() {
 					w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: sid, Alive: true, Activity: "busy"}}})
+				}
+			}
+			if tc.inFlight {
+				var committed sync.WaitGroup
+				defer committed.Wait()
+				w.pulls.onHead = func() {
+					w.pulls.onHead = nil
+					written := make(chan struct{})
+					committed.Go(func() {
+						if err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+							_, err := tx.Exec(ctx, `update sessions set activity = 'busy', activity_at = now() where id = $1::uuid`, sid)
+							close(written)
+							time.Sleep(500 * time.Millisecond) // the round is judged meanwhile
+							return err
+						}); err != nil {
+							t.Error(err)
+						}
+					})
+					<-written
 				}
 			}
 			w.rec.sent = nil

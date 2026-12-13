@@ -405,11 +405,20 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 		}
 		answered := true
 		err = d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			// The session may have taken its turn up again while the head was read.
+			// The session may have taken its turn up again while the head was read. Its row stays
+			// locked until the round is answered, so a report that it is busy waits for this.
+			// Claim first, then session: heartbeat's order.
 			if !f.gone {
+				if _, err := tx.Exec(ctx, `select 1 from claims where id = $1::uuid for update`, f.claim); err != nil {
+					return err
+				}
 				var over bool
-				if err := tx.QueryRow(ctx, `select coalesce((select `+turnOverSQL+` from sessions s where s.id = $2::uuid), false)`,
-					d.endAfter().Seconds(), f.session).Scan(&over); err != nil || !over {
+				err := tx.QueryRow(ctx, `select coalesce(`+turnOverSQL+`, false) from sessions s where s.id = $2::uuid for update`,
+					d.endAfter().Seconds(), f.session).Scan(&over)
+				if errors.Is(err, pgx.ErrNoRows) || err == nil && !over {
+					return nil
+				}
+				if err != nil {
 					return err
 				}
 			}
