@@ -286,13 +286,17 @@ const unanswered = `exists (select 1 from review_findings u where u.repo = claim
 	and u.severity = 'blocking' and u.state = 'open'
 	and ` + reviews.UnansweredSQL + `)`
 
+// turnOverSQL is true for a session (row s) whose turn ended $1 seconds ago or more: it is idle,
+// or waits on background work.
+const turnOverSQL = `s.activity in ('idle', 'waiting') and s.activity_at < now() - make_interval(secs => $1)`
+
 // fixesPushed ends fix rounds. A conflict or checks round ends once its session has pushed: the
 // branch's head is a commit made after that session started. A changes round is judged when its
 // session is gone, as until then a push can be undone and a dispute overruled, or once its turn
 // has ended for EndAfter (idle, or waiting on background work that may never end). It succeeds,
 // and `changes-requested` is removed, with such a head and, for the review stage's request, every
-// blocking finding answered. A session still alive abandons nothing: the round stays under way (the
-// idle notice names the session). A
+// blocking finding answered. A session still alive abandons nothing here: the round stays under way,
+// and the claim says why (FixHolds). A
 // round whose session is gone without success is abandoned (after the owner's /review its request
 // is dropped too, and the head is reviewed as it is). Runs with the dispatcher off too.
 func (d *Dispatcher) fixesPushed(ctx context.Context) error {
@@ -307,8 +311,7 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 		rows, err := tx.Query(ctx, `select c.id::text, coalesce(c.session_id::text, ''), c.repo, c.branch, c.fix_base_sha, coalesce(c.fix_reason, 'changes'),
 			       (select x.done_at from dispatches x where x.session_id = c.session_id and x.kind = 'start' and x.state = 'done'),
 			       coalesce((select s.gone_at is not null from sessions s where s.id = c.session_id), true),
-			       coalesce((select s.activity in ('idle', 'waiting') and s.activity_at < now() - make_interval(secs => $1)
-			                   from sessions s where s.id = c.session_id), false)
+			       coalesce((select `+turnOverSQL+` from sessions s where s.id = c.session_id), false)
 			  from claims c where c.closed_at is null and c.state = 'review' and c.fix_base_sha is not null`,
 			d.endAfter().Seconds())
 		if err != nil {
@@ -402,6 +405,14 @@ func (d *Dispatcher) fixesPushed(ctx context.Context) error {
 		}
 		answered := true
 		err = d.guarded(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			// The session may have taken its turn up again while the head was read.
+			if !f.gone {
+				var over bool
+				if err := tx.QueryRow(ctx, `select coalesce((select `+turnOverSQL+` from sessions s where s.id = $2::uuid), false)`,
+					d.endAfter().Seconds(), f.session).Scan(&over); err != nil || !over {
+					return err
+				}
+			}
 			var err error
 			answered, err = answerFix(ctx, tx, f.claim, f.repo, &f.base)
 			return err

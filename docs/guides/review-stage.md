@@ -303,4 +303,6 @@ While such a claim waits for something other than a place, the status page shows
 unanswered) or `Changes held`, with the reason: the worker's last session has not ended, a write of
 the label is not delivered yet, the issue is outside the write scope, the provider has no budget
 or is paused after a failed start, another claim's Touches overlap, the claim has no branch, or no
-dispatcher worker holds the claim. In `/api/status` these are the claim's `waiting` and `held`.
+dispatcher worker holds the claim. `Changes held` also shows on a round under way whose session
+[ended its turn](handoffs-conflicts-checks.md#a-session-that-stays-after-its-turn) without finishing
+it. In `/api/status` these are the claim's `waiting` and `held`.

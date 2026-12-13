@@ -54,7 +54,7 @@ function ClaimChip({ c, at }: { c: Claim; at: string }) {
       </Chip>
     );
   if (c.fixing === "conflict") return <Chip state="warn" title="The worker is merging the base and resolving the conflicts">{`Resolving${pr}`}</Chip>;
-  if (c.fixing === "changes") return <Chip state="ready" title="The worker is fixing the owner's review">{`Fixing${pr}`}</Chip>;
+  if (c.fixing === "changes" && !c.held) return <Chip state="ready" title="The worker is fixing the owner's review">{`Fixing${pr}`}</Chip>;
   if (c.fixing === "checks") return <Chip state="warn" title="The worker is making the failed checks pass">{`Fixing checks${pr}`}</Chip>;
   if (c.waiting) {
     const why = { unstarted: "did not start", unpushed: "ended without a new head", unanswered: "ended with a finding unanswered" }[c.waiting];

@@ -1730,8 +1730,8 @@ watches, ends and cleans up what runs.
   0021). The round is judged when its session is gone, or once its turn has ended for
   `end_after` (`idle` or `waiting`): when a commit made after the fix session started is the head
   and no blocking finding it owes is unanswered, the fix is pushed and the coordinator removes
-  `changes-requested` (`fix_pushed_at`), with the dispatcher off too. A session still alive never
-  has its round abandoned. A round
+  `changes-requested` (`fix_pushed_at`), with the dispatcher off too. Until then a round whose
+  session is alive stays under way, and `held` on the claim says why once its turn is over. A round
   that ends without that (the session gone, its start failed) is abandoned (`fix_abandoned_at`,
   0022): the label stays. Another round starts only when GitHub's label events say the owner put
   the label back after the last round ended (a mirror snapshot older than the label's removal

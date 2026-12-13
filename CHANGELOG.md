@@ -10,9 +10,8 @@ Sessions already running keep their old hooks.
 
 - Fix rounds: a Claude worker whose turn ended while a background command still runs no longer
   holds its round back. A round that has pushed and answered every finding is judged after
-  `coordinator.dispatcher.end_after`; otherwise the `worker-idle` notice names the session after
-  `idle_notice`, now also for fix rounds. Sessions show this state as `waiting`. Worker prompts
-  warn against waits that cannot end.
+  `coordinator.dispatcher.end_after`; otherwise the claim shows `Changes held`, naming the session,
+  and the `worker-idle` notice names it after `idle_notice`, now also for fix rounds. Sessions show this state as `waiting`. Worker prompts warn against waits that cannot end.
 - runner: [`coordinator build`](docs/guides/operations.md#running-a-build) started in a subfolder
   of the worktree now runs in that folder on the build host instead of locally. `--out` paths
   stay relative to the worktree's root. Update the build host's `coordinator` with the client:

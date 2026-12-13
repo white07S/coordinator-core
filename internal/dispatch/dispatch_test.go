@@ -33,6 +33,7 @@ type pulls struct {
 	err    error
 	heads  map[string]string // branch -> head sha
 	old    bool              // the head's commit is an old one (a force-push back)
+	onHead func()            // set: runs while a branch's head is read
 	review []github.Feedback
 	label  time.Time         // the label's last change on GitHub
 	merge  github.MergeState // the pull requests' merge state ("" is clean)
@@ -115,6 +116,9 @@ func (p *pulls) PullMergeState(context.Context, github.Repo, int) (github.MergeS
 }
 
 func (p *pulls) BranchHead(_ context.Context, _ github.Repo, branch string) (github.BranchTip, error) {
+	if p.onHead != nil {
+		p.onHead()
+	}
 	at := time.Now()
 	if p.old {
 		at = at.Add(-24 * time.Hour)

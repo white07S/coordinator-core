@@ -357,7 +357,7 @@ func commandHook(command string) []any {
 
 // waitingMark is the file that says the session's last turn ended with background work left.
 func (c *Claude) waitingMark(sessionID string) string {
-	return filepath.Join(c.StateDir, "waiting", sessionID)
+	return filepath.Join(c.StateDir, "sessions", sessionID, "waiting") // removed with the session's files
 }
 
 // StopHook is a worker's Stop hook: Claude Code gives it a JSON object on stdin whose

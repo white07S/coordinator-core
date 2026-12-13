@@ -51,12 +51,15 @@ workers are told not to write one). `claude agents` calls such a session busy, s
 
 A round for requested changes whose session has been `idle` or `waiting` for `end_after` is
 judged as done as soon as it has pushed and every finding it owes is answered: the label is
-removed and the new head reviewed, while the session stays as it is. A session that is still
-alive never has its round abandoned. With nothing pushed, or a finding unanswered, the round
-stays under way, and after `idle_notice` (30 minutes) `worker-idle-<repo>-<issue>` names the
-session. Open it and tell it to stop the background work, or end it; the round is then judged
-like any other. The same notice fires for a session `waiting` that long outside a round, for
-example one that left a command running after opening its pull request.
+removed and the new head reviewed. With nothing pushed, or a finding unanswered, the round stays
+under way, and the claim shows `Changes held`, naming the session: open it and let it finish, or
+end it; the round is then judged like any other. After `idle_notice` (30 minutes)
+`worker-idle-<repo>-<issue>` names the session too. The same notice fires for a session `waiting`
+that long outside a round, for example one that left a command running after opening its pull
+request.
+
+A `waiting` session is left as it is. An `idle` one in review is ended after `end_after`, as
+before, so its round is then judged as one whose session is gone.
 
 ## A round whose cause is gone
 

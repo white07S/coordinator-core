@@ -874,6 +874,21 @@ func TestAnsweredFindingsKeepTheRequest(t *testing.T) {
 	}
 }
 
+// findingWorld is a reviewWorld whose posted review asked for changes with one blocking finding.
+func findingWorld(t *testing.T) (w *world, claim, branch, review, finding string) {
+	t.Helper()
+	w, claim = reviewWorld(t)
+	w.one(`select branch from claims where id = $1::uuid`, []any{&branch}, claim)
+	w.pulls.heads[branch] = sha("1")
+	w.one(`insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, verdict)
+		values ($1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 'posted', 'changes') returning id::text`, []any{&review}, w.repo, claim, sha("1"))
+	w.one(`insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, fingerprint)
+		values ($1, 31, 1, $2::uuid, 1, 'blocking', 'b.go', 'x', 'rule', 'r', 'fp') returning id::text`, []any{&finding}, w.repo, review)
+	w.exec(`insert into review_loops (repo, pull, rounds, last_head, requested_at, requested_seen)
+		values ($1, 31, 1, $2, now(), true)`, w.repo, sha("1"))
+	return w, claim, branch, review, finding
+}
+
 // A fix round ends the changes request when its session ends with a new head and every blocking
 // finding answered, or every finding has been settled without a push. The label and flag go,
 // and the current head is reviewed. Otherwise both stay and the claim records why.
@@ -888,17 +903,7 @@ func TestFixRoundClearsChangesRequested(t *testing.T) {
 		{"drop during fix", "drop during", ""}, {"drop after fix", "drop after", ""},
 		{"all dropped without push", "drop all", ""}, {"all dropped after fix", "drop all after", ""}} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, claim := reviewWorld(t)
-			var branch string
-			w.one(`select branch from claims where id = $1::uuid`, []any{&branch}, claim)
-			w.pulls.heads[branch] = sha("1")
-			var rid, fid string
-			w.one(`insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, verdict)
-				values ($1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 'posted', 'changes') returning id::text`, []any{&rid}, w.repo, claim, sha("1"))
-			w.one(`insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, fingerprint)
-				values ($1, 31, 1, $2::uuid, 1, 'blocking', 'b.go', 'x', 'rule', 'r', 'fp') returning id::text`, []any{&fid}, w.repo, rid)
-			w.exec(`insert into review_loops (repo, pull, rounds, last_head, requested_at, requested_seen)
-				values ($1, 31, 1, $2, now(), true)`, w.repo, sha("1"))
+			w, claim, branch, rid, fid := findingWorld(t)
 			var arbiter string
 			if strings.HasPrefix(tc.after, "drop") {
 				var disputed string
@@ -999,36 +1004,30 @@ func TestFixRoundClearsChangesRequested(t *testing.T) {
 
 // A fix round whose session stays alive after its turn (a background command that never ends) is
 // judged once the turn has been over for EndAfter and the push answers the request; its new head
-// is then reviewed. Otherwise the round stays under way, nothing is abandoned, and the idle notice
-// names the session.
+// is then reviewed. Otherwise the round stays under way, nothing is abandoned, and once the turn is
+// over the claim names the session and what to do. A session that takes its turn up again while the
+// head is read is not judged.
 func TestFixRoundOfASessionStillAlive(t *testing.T) {
 	for _, tc := range []struct {
 		name, activity   string
 		quiet            int // minutes since the turn ended
 		pushed, answered bool
-		judged           bool
+		judged, held     bool
+		resumed          bool   // it reports busy while the head is read
 		notice           string // part of the idle notice's title; empty: none
 	}{
-		{"waiting on background work", "waiting", 6, true, true, true, ""},
-		{"idle", "idle", 6, true, true, true, ""},
-		{"turn just ended", "waiting", 1, true, true, false, ""},
-		{"still busy", "busy", 60, true, true, false, ""},
-		{"finding unanswered", "waiting", 31, true, false, false, "still waits on background work"},
-		{"nothing pushed", "waiting", 31, false, true, false, "still waits on background work"},
-		{"idle with nothing pushed", "idle", 31, false, true, false, "idle 31 minutes in a fix round"},
+		{"waiting on background work", "waiting", 6, true, true, true, false, false, ""},
+		{"idle", "idle", 6, true, true, true, false, false, ""},
+		{"turn just ended", "waiting", 1, true, true, false, false, false, ""},
+		{"still busy", "busy", 60, true, true, false, false, false, ""},
+		{"finding unanswered", "waiting", 6, true, false, false, true, false, ""},
+		{"finding unanswered for long", "waiting", 31, true, false, false, true, false, "still waits on background work"},
+		{"nothing pushed", "waiting", 31, false, true, false, true, false, "still waits on background work"},
+		{"idle with nothing pushed", "idle", 31, false, true, false, true, false, "idle 31 minutes in a fix round"},
+		{"resumed while the head is read", "waiting", 6, true, true, false, false, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, claim := reviewWorld(t)
-			var branch string
-			w.one(`select branch from claims where id = $1::uuid`, []any{&branch}, claim)
-			w.pulls.heads[branch] = sha("1")
-			var rid, fid string
-			w.one(`insert into reviews (repo, pull, issue, claim_id, head_sha, base_ref, author_provider, reviewer_provider, state, verdict)
-				values ($1, 31, 30, $2::uuid, $3, 'main', 'claude', 'codex', 'posted', 'changes') returning id::text`, []any{&rid}, w.repo, claim, sha("1"))
-			w.one(`insert into review_findings (repo, pull, n, review_id, round, severity, file, claim, proof_kind, proof, fingerprint)
-				values ($1, 31, 1, $2::uuid, 1, 'blocking', 'b.go', 'x', 'rule', 'r', 'fp') returning id::text`, []any{&fid}, w.repo, rid)
-			w.exec(`insert into review_loops (repo, pull, rounds, last_head, requested_at, requested_seen)
-				values ($1, 31, 1, $2, now(), true)`, w.repo, sha("1"))
+			w, claim, branch, _, fid := findingWorld(t)
 			w.exec(`update claims set changes_requested = true where id = $1::uuid`, claim)
 			w.exec(`update dispatches set done_at = now() - interval '10 minutes'`)
 			deliver, labelled := w.github(30, "changes-requested")
@@ -1047,6 +1046,11 @@ func TestFixRoundOfASessionStillAlive(t *testing.T) {
 			}
 			w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: sid, Alive: true, Activity: tc.activity}}})
 			w.exec(`update sessions set activity_at = now() - make_interval(mins => $2) where id = $1::uuid`, sid, tc.quiet)
+			if tc.resumed {
+				w.pulls.onHead = func() {
+					w.sync(SyncRequest{Sessions: []SessionReport{{SessionID: sid, Alive: true, Activity: "busy"}}})
+				}
+			}
 			w.rec.sent = nil
 			w.round()
 			deliver()
@@ -1062,6 +1066,21 @@ func TestFixRoundOfASessionStillAlive(t *testing.T) {
 			if underWay == tc.judged || requested == tc.judged || labelled() == tc.judged || (reviews == 1) != tc.judged || abandoned {
 				t.Fatalf("under way %v, requested %v, labelled %v, reviews of the new head %d, abandoned %v",
 					underWay, requested, labelled(), reviews, abandoned)
+			}
+			var held string
+			if err := w.s.InTx(context.Background(), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+				list, err := w.d.FixHolds(ctx, tx)
+				for _, h := range list {
+					if h.Repo == w.repo {
+						held = h.Why
+					}
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(held, "ended its turn and the round is not done"); got != tc.held || !tc.held && held != "" {
+				t.Fatalf("held %q, want one: %v", held, tc.held)
 			}
 			var titles []string
 			for _, n := range w.mine() {
